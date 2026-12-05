@@ -21,8 +21,14 @@ export function initialDuty({ officerId, start, duty }) {
     description: duty?.description || '',
     durationMinutes: duty?.durationMinutes ?? 60,
     deadline: toPlanningInput(duty?.deadline),
+    slaDue: toPlanningInput(duty?.slaDue),
+    priority: duty?.priority ?? '',
+    requiresFocus: duty?.requiresFocus ?? false,
     startAt: toPlanningInput(duty?.startAt || start),
     endAt: toPlanningInput(duty?.endAt || (start && new Date(+start + 60 * 60_000))),
+    windowStart: toPlanningInput(duty?.windowStart),
+    windowEnd: toPlanningInput(duty?.windowEnd),
+    requiresOutlook: duty?.requiresOutlook ?? false,
     location: duty?.location || '',
     shareLocation: duty?.shareLocation ?? false,
     factors: duty?.factors || {},
@@ -33,11 +39,30 @@ export function initialDuty({ officerId, start, duty }) {
 export function dutyPayload(form) {
   const startAt = form.type === 'fixed' ? fromPlanningInput(form.startAt) : null
   const endAt = form.type === 'fixed' ? fromPlanningInput(form.endAt) : null
+  const windowStart = fromPlanningInput(form.windowStart)
+  const windowEnd = fromPlanningInput(form.windowEnd)
+  const deadline = fromPlanningInput(form.deadline)
+  const slaDue = fromPlanningInput(form.slaDue)
+  const cutoff = [deadline, slaDue].filter(Boolean).sort()[0]
+  const durationMinutes = Number(form.durationMinutes)
   if (form.type === 'fixed' && (!startAt || !endAt || endAt <= startAt)) {
     throw new Error('Enter a start time and an end time after it.')
   }
+  if (windowStart || windowEnd) {
+    const latest = cutoff && cutoff < windowEnd ? cutoff : windowEnd
+    if (!windowStart || !windowEnd || Date.parse(latest) - Date.parse(windowStart) < durationMinutes * 60_000) {
+      throw new Error('The appointment window must fit the estimated duration before the deadline.')
+    }
+    if (startAt && (startAt < windowStart || endAt > latest)) {
+      throw new Error('The fixed booking must stay inside the appointment window and end by its deadline.')
+    }
+  }
+  if (startAt && Date.parse(endAt) - Date.parse(startAt) < durationMinutes * 60_000) {
+    throw new Error('The booked time is shorter than the estimated duration.')
+  }
   return {
-    ...form, startAt, endAt, deadline: fromPlanningInput(form.deadline), durationMinutes: Number(form.durationMinutes),
+    ...form, startAt, endAt, deadline, slaDue, priority: form.priority || null, durationMinutes, windowStart, windowEnd,
+    requiresOutlook: form.type === 'fixed' && form.requiresOutlook,
   }
 }
 

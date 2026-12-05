@@ -66,12 +66,30 @@ export default function AssignDutyDialog({ options, officers, categories, priori
                     <Field label="Ends (Singapore time)" required>
                       <Input {...bind('endAt')} type="datetime-local" required />
                     </Field>
-                    <p className="planning-form-wide small muted">Fixed duties are protected. Check availability before booking.</p>
+                    <Checkbox className="planning-form-wide" label="Booking requires verified Outlook availability"
+                      checked={form.requiresOutlook} onChange={(_, data) => set('requiresOutlook', data.checked === true)} />
                   </>
                 )}
+                <Field label="Appointment window opens (Singapore time)">
+                  <Input {...bind('windowStart')} type="datetime-local" required={Boolean(form.windowEnd)} />
+                </Field>
+                <Field label="Appointment window closes (Singapore time)">
+                  <Input {...bind('windowEnd')} type="datetime-local" required={Boolean(form.windowStart)} />
+                </Field>
                 <Field label="Deadline (Singapore time)">
                   <Input {...bind('deadline')} type="datetime-local" />
                 </Field>
+                <Field label="SLA deadline (Singapore time)">
+                  <Input {...bind('slaDue')} type="datetime-local" />
+                </Field>
+                <Field label="Manual priority">
+                  <Select {...bind('priority')}>
+                    <option value="">None recorded</option>
+                    {['Critical', 'High', 'Medium', 'Low'].map((value) => <option key={value}>{value}</option>)}
+                  </Select>
+                </Field>
+                {form.type === 'flexible' && <Checkbox label="Prefer focus time" checked={form.requiresFocus}
+                  onChange={(_, data) => set('requiresFocus', data.checked === true)} />}
                 <Field label="Location">
                   <Input {...bind('location')} maxLength={250} />
                 </Field>

@@ -3,6 +3,8 @@ import { rateLimit } from 'express-rate-limit'
 import { ACTIONS } from './activity.js'
 import { UUID, calendarRange, dutyChange, dutyInput } from './duties.js'
 import { adminContext, cleanCaseContext } from './guardrails.js'
+import { preferencesInput } from './planningAvailability.js'
+import { scheduleRange } from './smartSchedule.js'
 import { KINDS, cleanTeamName } from './teams.js'
 
 const ROLES = ['admin', 'manager', 'member']
@@ -27,6 +29,10 @@ const ALLOWED_METHODS = {
   '/teams/:id/members/:userId': ['DELETE'],
   '/my-teams': ['GET'],
   '/planning/calendar': ['GET'],
+  '/planning/preferences': ['GET', 'PUT'],
+  '/planning/availability': ['GET'],
+  '/planning/drafts': ['GET', 'POST'],
+  '/planning/drafts/:id': ['PATCH'],
   '/planning/assignments': ['POST'],
   '/planning/assignments/:id': ['PATCH'],
   '/activity': ['GET'],
@@ -96,6 +102,7 @@ export function createApp({ verifyToken, users, duties, requestsPerWindow = 300,
     }
     const { created, firstVisitToday, ...user } = await users.upsertFromToken(identity)
     req.user = user
+    req.planningAuth = { officerId: user.id, tenantId: identity.tenantId, assertion: token }
     req.visit = { created, firstVisitToday }
     if (created) await recordVisit(user, 'signed_up', { role: user.role, status: user.status })
     next()
@@ -193,6 +200,38 @@ export function createApp({ verifyToken, users, duties, requestsPerWindow = 300,
 
   api.get('/planning/calendar', authenticate, allow('member', 'manager'), async (req, res) => {
     res.json(await duties.list(req.user, calendarRange(req.query)))
+  })
+
+  api.get('/planning/preferences', authenticate, allow('member', 'manager'), async (req, res) => {
+    res.json(await duties.preferences(req.user))
+  })
+
+  api.put('/planning/preferences', authenticate, allow('member', 'manager'), async (req, res) => {
+    if (Object.hasOwn(req.body ?? {}, 'officerId')) return fail(res, 400, 'Schedule preferences apply to your own account.')
+    res.json(await duties.savePreferences(req.user, preferencesInput(req.body)))
+  })
+
+  api.get('/planning/availability', authenticate, allow('member', 'manager'), async (req, res) => {
+    res.json(await duties.availability(req.user, calendarRange(req.query), req.planningAuth))
+  })
+
+  api.get('/planning/drafts', authenticate, allow('member', 'manager'), async (req, res) => {
+    res.json({ draft: await duties.activeDraft(req.user) })
+  })
+
+  api.post('/planning/drafts', authenticate, allow('member', 'manager'), async (req, res) => {
+    const previousDraftId = req.body?.previousDraftId ?? null
+    if (previousDraftId !== null && (typeof previousDraftId !== 'string' || !UUID.test(previousDraftId))) {
+      return fail(res, 400, 'Provide a valid previous draft ID.')
+    }
+    res.status(201).json({ draft: await duties.generateDraft(req.user, { ...scheduleRange(req.body ?? {}), previousDraftId }, req.planningAuth) })
+  })
+
+  api.patch('/planning/drafts/:id', authenticate, allow('member', 'manager'), async (req, res) => {
+    if (!UUID.test(req.params.id)) return fail(res, 404, 'Schedule draft not found.')
+    const action = req.body?.action
+    if (!['accept', 'discard'].includes(action)) return fail(res, 400, 'Choose whether to accept or discard the draft.')
+    res.json(await duties.resolveDraft(req.user, req.params.id, action, req.planningAuth))
   })
 
   api.post('/planning/assignments', authenticate, allow('manager'), async (req, res) => {

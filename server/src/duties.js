@@ -44,7 +44,8 @@ export function calendarRange(query) {
 export function dutyInput(body) {
   const {
     officerId, category, type, durationMinutes, shareLocation = false, factors = {},
-    startAt, endAt, deadline, title, description, location, remarks,
+    startAt, endAt, windowStart, windowEnd, requiresOutlook = false, deadline, title, description, location, remarks,
+    slaDue, priority = null, requiresFocus = false,
   } = body ?? {}
   if (typeof officerId !== 'string' || !UUID.test(officerId)) invalid('Choose an officer.')
   if (!CATEGORIES.includes(category)) invalid('Choose a duty category.')
@@ -59,6 +60,22 @@ export function dutyInput(body) {
   const start = fixed ? instant(startAt, 'Start time', true) : null
   const end = fixed ? instant(endAt, 'End time', true) : null
   if (fixed && end <= start) invalid('End time must be after start time.')
+  if (typeof requiresOutlook !== 'boolean' || (requiresOutlook && !fixed)) invalid('Outlook verification applies only to fixed appointments.')
+  const hasWindow = windowStart != null || windowEnd != null
+  const earliest = hasWindow ? instant(windowStart, 'Appointment window start', true) : null
+  const latest = hasWindow ? instant(windowEnd, 'Appointment window end', true) : null
+  const due = instant(deadline, 'Deadline')
+  const sla = instant(slaDue, 'SLA deadline')
+  const cutoff = [due, sla].filter(Boolean).sort()[0]
+  if (priority !== null && !['Critical', 'High', 'Medium', 'Low'].includes(priority)) invalid('Choose a valid manual priority.')
+  if (typeof requiresFocus !== 'boolean') invalid('Choose whether this duty needs focus time.')
+  const durationMs = durationMinutes * 60_000
+  if (hasWindow && Date.parse(cutoff && cutoff < latest ? cutoff : latest) - Date.parse(earliest) < durationMs) {
+    invalid('The appointment window must fit the estimated duration before the deadline.')
+  }
+  if (fixed && Date.parse(end) - Date.parse(start) < durationMs) invalid('The booked time is shorter than the estimated duration.')
+  if (fixed && hasWindow && (start < earliest || end > latest)) invalid('The fixed booking must stay inside the appointment window.')
+  if (fixed && hasWindow && cutoff && end > cutoff) invalid('The appointment must end by its deadline.')
   return {
     officerId, category, type, durationMinutes, shareLocation,
     title: text(title, 'Title', 160, true),
@@ -66,9 +83,13 @@ export function dutyInput(body) {
     location: text(location, 'Location', 250),
     remarks: text(remarks, 'Remarks', 2000),
     factors: Object.fromEntries(PRIORITY_FACTORS.map(({ key, label }) => [key, text(factors[key], label, 500)])),
-    deadline: instant(deadline, 'Deadline'),
+    deadline: due,
+    slaDue: sla, priority, requiresFocus,
     startAt: start,
     endAt: end,
+    windowStart: earliest,
+    windowEnd: latest,
+    requiresOutlook,
   }
 }
 

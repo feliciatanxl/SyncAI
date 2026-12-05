@@ -3,6 +3,37 @@
   container: planning / inline-size;
 }
 
+.planning-draft-actions.planning-draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+}
+
+.planning-event[data-source="proposed-duty"] {
+  background: var(--colorPalettePurpleBackground2);
+  border-inline-start: 3px dashed var(--colorPalettePurpleForeground2);
+  color: var(--colorNeutralForeground1);
+}
+
+.planning-event[data-source="accepted-duty"] {
+  background: var(--colorPaletteGreenBackground2);
+  border-inline-start: 3px solid var(--colorPaletteGreenForeground2);
+  color: var(--colorNeutralForeground1);
+}
+
+.planning-event-label {
+  font-weight: 400;
+}
+
+.planning-preference-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  margin: 0;
+  padding: .5rem;
+}
+
 .planning-page > .page-hero {
   padding-block: 18px;
   margin-block-end: 14px;

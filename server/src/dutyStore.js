@@ -1,4 +1,6 @@
 import { CATEGORIES, PRIORITY_FACTORS } from './duties.js'
+import { buildAvailability, DEFAULT_PREFERENCES, validateFixedAvailability } from './planningAvailability.js'
+import { createScheduleWorkflow, acceptedEntries, lockOfficer } from './scheduleWorkflow.js'
 import { RuleError } from './teams.js'
 
 const officerName = "COALESCE(NULLIF(o.display_name, ''), 'Officer')"
@@ -7,7 +9,8 @@ const fields = `
   a.type, a.start_at AS "startAt", a.end_at AS "endAt",
   d.title, d.category, a.cancelled_at AS "cancelledAt",
   CASE WHEN a.cancelled_at IS NOT NULL THEN 'cancelled'
-       WHEN a.type = 'fixed' THEN 'protected' ELSE 'unscheduled' END AS status,
+       WHEN a.type = 'fixed' THEN 'protected'
+       WHEN scheduled.id IS NOT NULL THEN 'scheduled' ELSE 'unscheduled' END AS status,
   CASE WHEN access.full_details OR d.share_location THEN d.location END AS location,
   CASE WHEN access.full_details THEN d.description END AS description,
   CASE WHEN access.full_details THEN d.deadline END AS deadline,
@@ -15,6 +18,12 @@ const fields = `
   CASE WHEN access.full_details THEN d.share_location END AS "shareLocation",
   CASE WHEN access.full_details THEN d.priority_factors END AS factors,
   CASE WHEN access.full_details THEN d.remarks END AS remarks,
+  CASE WHEN access.full_details THEN lower(a.appointment_window) END AS "windowStart",
+  CASE WHEN access.full_details THEN upper(a.appointment_window) END AS "windowEnd",
+  CASE WHEN access.full_details THEN a.requires_outlook END AS "requiresOutlook",
+  CASE WHEN access.full_details THEN d.sla_due END AS "slaDue",
+  CASE WHEN access.full_details THEN d.manual_priority END AS priority,
+  CASE WHEN access.full_details THEN d.requires_focus END AS "requiresFocus",
   CASE WHEN access.can_manage THEN a.team_id END AS "teamId",
   CASE WHEN access.can_manage THEN a.revision END AS revision,
   access.can_manage AS "canManage"
@@ -45,7 +54,7 @@ function requireTeam(team) {
 
 function dutyValues(input) {
   return [input.title, input.description, input.category, input.durationMinutes, input.deadline,
-    input.location, input.shareLocation, input.factors, input.remarks]
+    input.location, input.shareLocation, input.factors, input.remarks, input.slaDue, input.priority, input.requiresFocus]
 }
 
 async function record(db, assignment, actorId, action, previousOfficerId = null) {
@@ -56,7 +65,35 @@ async function record(db, assignment, actorId, action, previousOfficerId = null)
   return { id: assignment.id, revision: assignment.revision }
 }
 
-export function createDutyStore(pool) {
+async function activePlanner(db, officerId, lock = false) {
+  const { rowCount } = await db.query(
+    "SELECT id FROM users WHERE id = $1 AND status = 'active' AND role IN ('member', 'manager')" + (lock ? ' FOR SHARE' : ''),
+    [officerId],
+  )
+  if (!rowCount) throw new RuleError(403, 'planning_forbidden', 'You do not have access to planning.')
+}
+
+async function getPreferences(db, officerId) {
+  const { rows: [row] } = await db.query('SELECT preferences FROM schedule_preferences WHERE officer_id = $1', [officerId])
+  return row?.preferences ?? DEFAULT_PREFERENCES
+}
+
+async function fixedCommitments(db, officerId, { start, end }, exclude = null) {
+  const { rows } = await db.query(`
+    SELECT start_at AS start, end_at AS "end" FROM duty_assignments
+    WHERE officer_id = $1 AND type = 'fixed' AND cancelled_at IS NULL
+      AND start_at < $3 AND end_at > $2 AND ($4::uuid IS NULL OR id <> $4)
+  `, [officerId, start, end, exclude])
+  return rows
+}
+
+function windowSql(first, last) {
+  const start = '$' + first
+  const end = '$' + last
+  return "CASE WHEN " + start + "::timestamptz IS NOT NULL THEN tstzrange(" + start + ", " + end + ", '[)') END"
+}
+
+export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
   async function transaction(work, begin = 'BEGIN') {
     const db = await pool.connect()
     try {
@@ -72,7 +109,45 @@ export function createDutyStore(pool) {
     }
   }
 
+  async function verifyBooking(db, input, id) {
+    if (input.type !== 'fixed') return
+    const range = { start: input.startAt, end: input.endAt }
+    const fixed = await fixedCommitments(db, input.officerId, range, id)
+    const accepted = await acceptedEntries(db, input.officerId, range)
+    validateFixedAvailability(range, [...fixed, ...accepted.map(({ startAt: start, endAt: end }) => ({ start, end }))],
+      await readOutlook(input.officerId, range), input.requiresOutlook)
+  }
+
   return {
+    ...createScheduleWorkflow({ transaction, activePlanner, getPreferences, fixedCommitments, readOutlook }),
+    preferences(actor) {
+      return transaction(async (db) => {
+        await activePlanner(db, actor.id)
+        return getPreferences(db, actor.id)
+      }, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    },
+    savePreferences(actor, preferences) {
+      return transaction(async (db) => {
+        await activePlanner(db, actor.id, true)
+        await lockOfficer(db, actor.id)
+        await db.query(`
+          INSERT INTO schedule_preferences (officer_id, preferences) VALUES ($1, $2)
+          ON CONFLICT (officer_id) DO UPDATE SET preferences = EXCLUDED.preferences, updated_at = now()
+        `, [actor.id, preferences])
+        return preferences
+      })
+    },
+    availability(actor, range, auth) {
+      return transaction(async (db) => {
+        await activePlanner(db, actor.id)
+        const preferences = await getPreferences(db, actor.id)
+        const fixed = await fixedCommitments(db, actor.id, range)
+        const accepted = await acceptedEntries(db, actor.id, range)
+        return buildAvailability({ range, preferences, fixed,
+          accepted: accepted.map(({ startAt: start, endAt: end }) => ({ start, end })),
+          outlook: await readOutlook(actor.id, range, auth) })
+      }, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    },
     list(actor, { start, end }) {
       return transaction(async (db) => {
         const { rows: [current] } = await db.query("SELECT role FROM users WHERE id = $1 AND status = 'active'", [actor.id])
@@ -94,6 +169,7 @@ export function createDutyStore(pool) {
           FROM duty_assignments a
           JOIN duties d ON d.id = a.duty_id
           JOIN users o ON o.id = a.officer_id
+          LEFT JOIN schedule_entries scheduled ON scheduled.assignment_id = a.id AND scheduled.active
           CROSS JOIN LATERAL (
             SELECT (o.role = 'member' AND o.status = 'active' AND EXISTS (
               SELECT 1 FROM team_memberships viewer
@@ -113,36 +189,55 @@ export function createDutyStore(pool) {
             )
           ORDER BY a.start_at NULLS LAST, d.deadline NULLS LAST, d.title, a.id
         `, [actor.id, kind, start, end])
-        return { officers, assignments, categories: CATEGORIES, priorityFactors: PRIORITY_FACTORS }
+        return { officers, assignments, accepted: await acceptedEntries(db, actor.id, { start, end }),
+          categories: CATEGORIES, priorityFactors: PRIORITY_FACTORS }
       }, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
     },
 
     create(actor, input) {
       return transaction(async (db) => {
         const team = requireTeam(await authorisedTeam(db, actor.id, input.officerId))
+        await lockOfficer(db, input.officerId)
+        await verifyBooking(db, input)
         const { rows: [duty] } = await db.query(`
-          INSERT INTO duties (title, description, category, duration_minutes, deadline, location, share_location, priority_factors, remarks)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id
+          INSERT INTO duties (title, description, category, duration_minutes, deadline, location, share_location, priority_factors, remarks,
+            sla_due, manual_priority, requires_focus)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id
         `, dutyValues(input))
         const { rows: [assignment] } = await db.query(`
-          INSERT INTO duty_assignments (duty_id, team_id, officer_id, assigned_by, type, start_at, end_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, officer_id, revision
-        `, [duty.id, team, input.officerId, actor.id, input.type, input.startAt, input.endAt])
+          INSERT INTO duty_assignments (duty_id, team_id, officer_id, assigned_by, type, start_at, end_at, appointment_window, requires_outlook)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, ${windowSql(8, 9)}, $10) RETURNING id, officer_id, revision
+        `, [duty.id, team, input.officerId, actor.id, input.type, input.startAt, input.endAt, input.windowStart, input.windowEnd, input.requiresOutlook])
         return record(db, assignment, actor.id, 'created')
       })
     },
 
     update(actor, id, { revision, cancel, input }) {
       return transaction(async (db) => {
+        const { rows: [target] } = await db.query(`
+          SELECT a.officer_id FROM duty_assignments a
+          JOIN team_memberships lead ON lead.team_id = a.team_id AND lead.user_id = $1 AND lead.kind = 'manager'
+          WHERE a.id = $2
+        `, [actor.id, id])
+        if (!target) throw notFound()
+        for (const officerId of new Set([target.officer_id, input?.officerId ?? target.officer_id].sort())) {
+          await lockOfficer(db, officerId)
+        }
         const { rows: [current] } = await db.query(`
           SELECT a.* FROM duty_assignments a
           JOIN team_memberships lead ON lead.team_id = a.team_id AND lead.user_id = $1 AND lead.kind = 'manager'
           WHERE a.id = $2 FOR UPDATE OF a
         `, [actor.id, id])
         if (!current || !await authorisedTeam(db, actor.id, current.officer_id, current.team_id)) throw notFound()
-        if (current.revision !== revision || current.cancelled_at) {
+        if (current.revision !== revision || current.cancelled_at || current.officer_id !== target.officer_id) {
           throw new RuleError(409, 'assignment_changed', 'This assignment has changed. Refresh the calendar and try again.')
         }
+        if (!cancel && current.officer_id !== input.officerId) {
+          requireTeam(await authorisedTeam(db, actor.id, input.officerId, current.team_id))
+        }
+        // Retain accepted history in its draft. Changed work goes back to the backlog
+        // so a previously accepted slot never silently represents a different duty.
+        await db.query('UPDATE schedule_entries SET active = false WHERE assignment_id = $1 AND active', [id])
         if (cancel) {
           const { rows: [assignment] } = await db.query(`
             UPDATE duty_assignments SET cancelled_at = now(), revision = revision + 1, updated_at = now()
@@ -150,18 +245,20 @@ export function createDutyStore(pool) {
           `, [id])
           return record(db, assignment, actor.id, 'cancelled')
         }
-        if (current.officer_id !== input.officerId) {
-          requireTeam(await authorisedTeam(db, actor.id, input.officerId, current.team_id))
-        }
+        const bookingChanged = current.officer_id !== input.officerId || current.type !== input.type
+          || current.start_at?.toISOString() !== input.startAt || current.end_at?.toISOString() !== input.endAt
+          || current.requires_outlook !== input.requiresOutlook
+        if (bookingChanged) await verifyBooking(db, input, id)
         await db.query(`
           UPDATE duties SET title = $1, description = $2, category = $3, duration_minutes = $4, deadline = $5,
-            location = $6, share_location = $7, priority_factors = $8, remarks = $9 WHERE id = $10
+            location = $6, share_location = $7, priority_factors = $8, remarks = $9,
+            sla_due = $10, manual_priority = $11, requires_focus = $12 WHERE id = $13
         `, [...dutyValues(input), current.duty_id])
         const { rows: [assignment] } = await db.query(`
           UPDATE duty_assignments SET officer_id = $2, type = $3, start_at = $4, end_at = $5,
-            revision = revision + 1, updated_at = now()
+            appointment_window = ${windowSql(6, 7)}, requires_outlook = $8, revision = revision + 1, updated_at = now()
           WHERE id = $1 RETURNING id, officer_id, revision
-        `, [id, input.officerId, input.type, input.startAt, input.endAt])
+        `, [id, input.officerId, input.type, input.startAt, input.endAt, input.windowStart, input.windowEnd, input.requiresOutlook])
         return record(db, assignment, actor.id, 'updated', current.officer_id)
       })
     },

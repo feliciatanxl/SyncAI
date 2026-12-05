@@ -3,6 +3,7 @@ import { createTokenVerifier } from './auth.js'
 import { createAssistant } from './assistant.js'
 import { createPool, createUserStore, migrate } from './db.js'
 import { createDutyStore } from './dutyStore.js'
+import { createPlanningOutlook } from './planningOutlook.js'
 
 const env = process.env
 const list = (value) => (value || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
@@ -29,7 +30,9 @@ const users = createUserStore(pool, { adminEmails })
 const app = createApp({
   verifyToken: createTokenVerifier({ clientId: env.ENTRA_CLIENT_ID, allowedTenants }),
   users,
-  duties: createDutyStore(pool),
+  duties: createDutyStore(pool, { readOutlook: createPlanningOutlook({
+    clientId: env.ENTRA_CLIENT_ID, clientSecret: env.ENTRA_PLANNING_CLIENT_SECRET,
+  }) }),
   trustProxy: Number(env.TRUST_PROXY) || 0,
   assistant: createAssistant({ apiKey: env.GROQ_API_KEY }),
 })
