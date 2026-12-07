@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Avatar, Badge, Tooltip } from '@fluentui/react-components'
+import { Avatar, Badge, Button, Spinner, Tooltip } from '@fluentui/react-components'
+import { ArrowTrending16Regular } from '@fluentui/react-icons'
 import { useLocale, useT } from '../../lib/i18n.js'
 import { caseStage, deadlineCountdown, formatDuration, STAGES } from './caseLogic.js'
 
@@ -37,60 +38,92 @@ export function CountBadge({ n, urgent }) {
   return <span className={`case-count-badge${urgent && n ? ' is-urgent' : ''}`} aria-label={t('cases.items', { n })}>{n}</span>
 }
 
-// Clicking anywhere on a row or card opens the case; its own buttons keep their own action.
-// Mouse convenience only: the View case button stays the keyboard and screen-reader route.
 const openOnClick = (open) => (e) => { if (!e.target.closest('button, a, input, select, textarea')) open() }
 
 export const fmtDate = (iso, locale) => (iso ? new Date(iso).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' }) : '')
 
-// List view: a table on wide screens, stacked cards on phones (see .case-table in site.css).
-export function CaseTable({ cases, followUpCount, officerName, now, onOpen }) {
+// List view: a table on wide screens, stacked cards on phones.
+export function CaseTable({ cases, followUpCount, officerName, now, onOpen, onMove }) {
   const t = useT()
   return (
     <div className="case-table-wrap">
-    <table className="case-table">
-      <thead>
-        <tr>
-          <th scope="col">{t('cases.col.case')}</th>
-          <th scope="col">{t('cases.col.location')}</th>
-          <th scope="col">{t('cases.col.officer')}</th>
-          <th scope="col">{t('cases.col.urgency')}</th>
-          <th scope="col">{t('cases.col.stage')}</th>
-          <th scope="col">{t('cases.col.deadline')}</th>
-          <th scope="col">{t('cases.col.followUps')}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {cases.map((c) => (
-          <tr
-            key={c.id}
-            className={`case-clickable urgency-${c.urgency}`}
-            onClick={openOnClick(() => onOpen(c.id))}
-            // Rows are the way into a case: focusable, and Enter or Space opens it.
-            tabIndex={0}
-            onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onOpen(c.id) } }}
-          >
-            <td data-label={t('cases.col.case')}>
-              <div className="case-cell-main"><span className="case-id">{c.number}</span><strong className="case-title">{c.title}</strong><span className="muted small">{c.category}</span></div>
-            </td>
-            <td data-label={t('cases.col.location')}><div>{[c.block, c.unit].filter(Boolean).join(' · ')}<br /><span className="muted small">{c.estate}</span></div></td>
-            <td data-label={t('cases.col.officer')}><Tooltip content={officerName(c.ownerId)} relationship="label"><Avatar size={24} name={officerName(c.ownerId)} color="colorful" role="img" tabIndex={0} /></Tooltip></td>
-            <td data-label={t('cases.col.urgency')}><UrgencyBadge urgency={c.urgency} /></td>
-            <td data-label={t('cases.col.stage')}><StageBadge stage={caseStage(c)} /></td>
-            <td data-label={t('cases.col.deadline')}><div className="case-cell-main"><Countdown due={c.deadline} now={now} /><DueDate due={c.deadline} /></div></td>
-            <td data-label={t('cases.col.followUps')}><span className={`case-fu-pill${followUpCount(c) ? ' has' : ''}`}>{followUpCount(c)}</span></td>
+      <table className="case-table">
+        <thead>
+          <tr>
+            <th scope="col">{t('cases.col.case')}</th>
+            <th scope="col">{t('cases.col.location')}</th>
+            <th scope="col">{t('cases.col.officer')}</th>
+            <th scope="col">{t('cases.col.urgency')}</th>
+            <th scope="col">{t('cases.col.stage')}</th>
+            <th scope="col">{t('cases.col.deadline')}</th>
+            <th scope="col">{t('cases.col.followUps')}</th>
+            <th scope="col">{t('cases.col.actions')}</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {cases.map((c) => {
+            const stage = caseStage(c)
+            return (
+              <tr
+                key={c.id}
+                className={`case-clickable urgency-${c.urgency}`}
+                onClick={openOnClick(() => onOpen(c.id))}
+                tabIndex={0}
+                onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onOpen(c.id) } }}
+              >
+                <td data-label={t('cases.col.case')}>
+                  <div className="case-cell-main">
+                    <span>
+                      <span className="case-id">{c.number}</span>
+                      {c.archivedAt && <Badge appearance="tint" color="subtle" size="small">{t('cases.archivedBadge')}</Badge>}
+                    </span>
+                    <strong className="case-title">{c.title}</strong>
+                    <span className="muted small">{c.category}</span>
+                  </div>
+                </td>
+                <td data-label={t('cases.col.location')}>
+                  <div>{[c.block, c.unit].filter(Boolean).join(' · ') || '—'}<br /><span className="muted small">{c.estate}</span></div>
+                </td>
+                <td data-label={t('cases.col.officer')}>
+                  <Tooltip content={officerName(c.ownerId)} relationship="label">
+                    <Avatar size={24} name={officerName(c.ownerId)} color="colorful" role="img" tabIndex={0} />
+                  </Tooltip>
+                </td>
+                <td data-label={t('cases.col.urgency')}><UrgencyBadge urgency={c.urgency} /></td>
+                <td data-label={t('cases.col.stage')}><StageBadge stage={stage} /></td>
+                <td data-label={t('cases.col.deadline')}>
+                  <div className="case-cell-main">
+                    <Countdown due={c.deadline} now={now} />
+                    <DueDate due={c.deadline} />
+                    {c.followUpDue && <span className="muted small">{t('cases.followUpDueLabel')}: <DueDate due={c.followUpDue} /></span>}
+                  </div>
+                </td>
+                <td data-label={t('cases.col.followUps')}>
+                  <span className={`case-fu-pill${followUpCount(c) ? ' has' : ''}`}>{followUpCount(c)}</span>
+                </td>
+                <td data-label={t('cases.col.actions')} className="case-actions">
+                  <Button size="small" appearance="subtle" onClick={() => onOpen(c.id)} aria-label={t('cases.viewNamed', { case: c.number })}>
+                    {t('cases.ws.view')}
+                  </Button>
+                  {!c.archivedAt && stage !== 'closed' && onMove && (
+                    <Button size="small" appearance="subtle" icon={<ArrowTrending16Regular />} onClick={() => onMove(c.id)} aria-label={t('cases.moveNamed', { case: c.number })}>
+                      {t('cases.ws.move')}
+                    </Button>
+                  )}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
     </div>
   )
 }
 
 // Kanban: five columns, each case in exactly one (caseStage).
 // Cards can be dragged onto another column; onDrop(caseId, stage) runs the same checks as the Move button,
-// Keyboard and touch users move a case from its details (Move stage), as HTML5 drag-and-drop has neither.
-export function CaseBoard({ cases, followUpCount, officerName, now, onOpen, onDrop }) {
+// and every non-closed card also provides a keyboard- and mobile-accessible Move button.
+export function CaseBoard({ cases, followUpCount, officerName, now, movingId, onOpen, onMove, onDrop }) {
   const t = useT()
   const [dragId, setDragId] = useState(null)
   const [over, setOver] = useState(null)
@@ -113,28 +146,47 @@ export function CaseBoard({ cases, followUpCount, officerName, now, onOpen, onDr
             <h3 id={`col-${stage}`}>{t(`cases.stage.${stage}`)} <span className="case-column-count">{column.length}</span></h3>
             {column.length === 0 ? <p className="muted small">{t('cases.columnEmpty')}</p> : (
               <ul>
-                {column.map((c) => (
-                  <li
-                    key={c.id}
-                    className={`case-card case-clickable urgency-${c.urgency}${dragId === c.id ? ' is-dragging' : ''}`}
-                    draggable
-                    onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.number); setDragId(c.id) }}
-                    onDragEnd={end}
-                    onClick={openOnClick(() => onOpen(c.id))}
-                    tabIndex={0}
-                    onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onOpen(c.id) } }}
-                    title={t('cases.dragHint')}
-                  >
-                    <div className="case-card-top"><span className="case-id">{c.number}</span><UrgencyBadge urgency={c.urgency} /></div>
-                    <strong className="case-title">{c.title}</strong>
-                    <span className="muted small">{c.block} · {officerName(c.ownerId)}</span>
-                    <div className="case-card-meta small">
-                      <Countdown due={c.deadline} now={now} />
-                      {followUpCount(c) > 0 && <span>{t('cases.followUpCount', { n: followUpCount(c) })}</span>}
-                    </div>
-                    {c.pendingRequest && <Badge appearance="tint" color="warning">{t('cases.awaitingDecision')}</Badge>}
-                  </li>
-                ))}
+                {column.map((c) => {
+                  const isMoving = movingId === c.id
+                  return (
+                    <li
+                      key={c.id}
+                      className={`case-card case-clickable urgency-${c.urgency}${dragId === c.id ? ' is-dragging' : ''}${isMoving ? ' is-moving' : ''}`}
+                      draggable={!c.archivedAt && !isMoving}
+                      aria-busy={isMoving || undefined}
+                      onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.number); setDragId(c.id) }}
+                      onDragEnd={end}
+                      onClick={openOnClick(() => onOpen(c.id))}
+                      tabIndex={0}
+                      onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onOpen(c.id) } }}
+                      title={t('cases.dragHint')}
+                    >
+                      <div className="case-card-top"><span className="case-id">{c.number}</span><UrgencyBadge urgency={c.urgency} /></div>
+                      <strong className="case-title">{c.title}</strong>
+                      <span className="muted small">{[c.estate, c.block].filter(Boolean).join(' ')} · {officerName(c.ownerId)}</span>
+                      <div className="case-card-meta small">
+                        <Countdown due={c.deadline} now={now} />
+                        {followUpCount(c) > 0 && <span>{t('cases.followUpCount', { n: followUpCount(c) })}</span>}
+                      </div>
+                      {isMoving && (
+                        <div className="case-card-meta small"><Spinner size="tiny" label={t('cases.moving')} /></div>
+                      )}
+                      {c.pendingRequest && <Badge appearance="tint" color="warning">{t('cases.awaitingDecision')}</Badge>}
+                      {!c.archivedAt && (
+                        <div className="case-card-actions">
+                          <Button size="small" appearance="subtle" onClick={() => onOpen(c.id)} aria-label={t('cases.viewNamed', { case: c.number })}>
+                            {t('cases.ws.view')}
+                          </Button>
+                          {stage !== 'closed' && onMove && (
+                            <Button size="small" appearance="subtle" disabled={isMoving} icon={<ArrowTrending16Regular />} onClick={() => onMove(c.id)} aria-label={t('cases.moveNamed', { case: c.number })}>
+                              {t('cases.ws.move')}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  )
+                })}
               </ul>
             )}
           </section>

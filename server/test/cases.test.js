@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { after, before, beforeEach, describe, test } from 'node:test'
 import { createApp } from '../src/app.js'
+import { createAssistant } from '../src/assistant.js'
 import { createCaseStore } from '../src/cases.js'
 import { createPool, createUserStore, migrate, verifySchema } from '../src/db.js'
 import { databaseHost } from '../src/dbTarget.js'
@@ -17,7 +18,7 @@ const skip = !url ? 'TEST_DATABASE_URL not set'
     : !/test/i.test(new URL(url).pathname) ? 'TEST_DATABASE_URL database name must contain "test"' : false
 
 describe('Case API (PostgreSQL)', { skip }, () => {
-  let pool, server, base
+  let pool, server, base, sentToGroq
   const ids = {}
 
   // Bearer token = "tenant/object" of a user row; the real Entra check is replaced, everything else is real.
@@ -26,13 +27,22 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     return { tenantId, objectId, email: `${objectId}@example.test`, displayName: objectId }
   }
   const call = async (who, method, path, body, headers = {}) => {
+    const isForm = body instanceof FormData
     const res = await fetch(`${base}/api${path}`, {
       method,
-      headers: { ...(who && { authorization: `Bearer t/${who}` }), ...(body !== undefined && { 'content-type': 'application/json' }), ...headers },
-      body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+      headers: {
+        ...(who && { authorization: `Bearer t/${who}` }),
+        ...(!isForm && body !== undefined && !headers['content-type'] && { 'content-type': 'application/json' }),
+        ...headers,
+      },
+      body: body === undefined ? undefined : (isForm || typeof body === 'string') ? body : JSON.stringify(body),
     })
-    const text = await res.text()
-    return { status: res.status, body: text ? JSON.parse(text) : null }
+    const ct = res.headers.get('content-type') || ''
+    if (ct.includes('application/json') || res.status === 204) {
+      const text = await res.text()
+      return { status: res.status, headers: res.headers, body: text ? JSON.parse(text) : null }
+    }
+    return { status: res.status, headers: res.headers, buffer: Buffer.from(await res.arrayBuffer()) }
   }
   const q = async (sql, params) => (await pool.query(sql, params)).rows
 
@@ -40,7 +50,14 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     pool = createPool(url)
     await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public')
     await migrate(pool)
-    const app = createApp({ verifyToken, users: createUserStore(pool), cases: createCaseStore(pool) })
+    const assistant = createAssistant({
+      apiKey: 'test-groq-key',
+      fetchImpl: async (_u, init) => {
+        sentToGroq = JSON.parse(init.body)
+        return new Response(JSON.stringify({ choices: [{ message: { content: 'Case summary generated from status counts.' } }] }), { status: 200 })
+      },
+    })
+    const app = createApp({ verifyToken, users: createUserStore(pool), cases: createCaseStore(pool), assistant })
     server = app.listen(0)
     base = `http://localhost:${server.address().port}`
   })
@@ -50,7 +67,8 @@ describe('Case API (PostgreSQL)', { skip }, () => {
   })
 
   beforeEach(async () => {
-    await pool.query('TRUNCATE case_history, case_events, case_evidence, case_checkpoints, case_blockers, case_contacts, cases, team_memberships, teams, activity, users CASCADE')
+    sentToGroq = null
+    await pool.query('TRUNCATE user_notification_reads, case_evidence_files, case_history, case_events, case_evidence, case_checkpoints, case_blockers, case_contacts, cases, team_memberships, teams, activity, users CASCADE')
     const user = async (name, role, status = 'active') => {
       ids[name] = (await q(`INSERT INTO users (tenant_id, object_id, email, display_name, role, status) VALUES ('t', $1, $2, $1, $3, $4) RETURNING id`, [name, `${name}@example.test`, role, status]))[0].id
     }
@@ -86,7 +104,9 @@ describe('Case API (PostgreSQL)', { skip }, () => {
   test('migrations are recorded once and re-running them changes nothing', async () => {
     await migrate(pool)
     assert.deepEqual(await q('SELECT version, name FROM schema_migrations ORDER BY version'), [
-      { version: 1, name: 'case_action_centre_v1' }, { version: 2, name: 'activity_event_idempotency' },
+      { version: 1, name: 'case_action_centre_v1' },
+      { version: 2, name: 'activity_event_idempotency' },
+      { version: 3, name: 'case_action_centre_v2_crud' },
     ])
     assert.equal((await q('SELECT count(*)::int AS n FROM users'))[0].n, 9)
   })
@@ -399,6 +419,231 @@ describe('Case API (PostgreSQL)', { skip }, () => {
   test('a team with cases cannot be deleted', async () => {
     await pool.query('DELETE FROM team_memberships WHERE team_id = $1', [ids.teamB])
     assert.equal((await call('admin', 'DELETE', `/teams/${ids.teamB}`)).status, 409)
+  })
+
+  // ---- Edit, Reassign, Archive & Duplicate Submission ----
+  test('duplicate case creation retries with the same requestId return the single created case', async () => {
+    const requestId = randomUUID()
+    const [r1, r2] = await Promise.all([
+      call('mgrA', 'POST', '/cases', draft({ requestId })),
+      call('mgrA', 'POST', '/cases', draft({ requestId })),
+    ])
+    assert.ok([200, 201].includes(r1.status) && [200, 201].includes(r2.status))
+    assert.equal(r1.body.id, r2.body.id)
+    assert.equal(r1.body.number, r2.body.number)
+    assert.equal((await q('SELECT count(*)::int AS n FROM cases WHERE client_request_id = $1', [requestId]))[0].n, 1)
+  })
+
+  test('managers edit permitted fields with concurrency checks, history snapshots and privacy-safe audit; members cannot edit', async () => {
+    const current = (await call('mgrA', 'GET', `/cases/${ids.A1}`)).body
+    // Members cannot edit cases
+    assert.equal((await call('offA', 'PATCH', `/cases/${ids.A1}`, { title: 'Officer edit', expectedVersion: current.version })).status, 403)
+    // Mass assignment of stage/ownerId/teamId is refused
+    assert.equal((await call('mgrA', 'PATCH', `/cases/${ids.A1}`, { stage: 'closed', expectedVersion: current.version })).status, 400)
+    // Consequential change (urgency / deadline) requires reason
+    assert.equal((await call('mgrA', 'PATCH', `/cases/${ids.A1}`, { urgency: 'critical', expectedVersion: current.version })).status, 400)
+    // Cross-team case is invisible
+    assert.equal((await call('mgrB', 'PATCH', `/cases/${ids.A1}`, { title: 'Sneaky', expectedVersion: current.version })).status, 404)
+
+    const newDeadline = new Date(Date.now() + 3 * 86_400_000).toISOString()
+    const edited = await call('mgrA', 'PATCH', `/cases/${ids.A1}`, {
+      title: 'Updated ceiling leak', block: 'Blk 211', urgency: 'critical', deadline: newDeadline,
+      reason: 'Joint site assessment escalated urgency', expectedVersion: current.version,
+    })
+    assert.equal(edited.status, 200)
+    assert.equal(edited.body.title, 'Updated ceiling leak')
+    assert.equal(edited.body.block, 'Blk 211')
+    assert.equal(edited.body.version, current.version + 1)
+    assert.ok(edited.body.history.some((h) => h.field === 'Title' && h.before === 'Case A1' && h.after === 'Updated ceiling leak'))
+    assert.ok(edited.body.history.some((h) => h.field === 'Urgency' && h.before === 'High' && h.after === 'Critical'))
+
+    // Stale expectedVersion detects concurrent modification
+    const conflict = await call('mgrA', 'PATCH', `/cases/${ids.A1}`, { title: 'Lost update', expectedVersion: current.version })
+    assert.equal(conflict.status, 409)
+    assert.equal(conflict.body.code, 'concurrent_modification')
+  })
+
+  test('managers reassign within their team with history; members and cross-team officers are refused', async () => {
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/assignee`, { toOfficerId: ids.offA2, reason: 'Handover' })).status, 403)
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A1}/assignee`, { toOfficerId: ids.offB, reason: 'Wrong team' })).status, 400)
+    const res = await call('mgrA', 'POST', `/cases/${ids.A1}/assignee`, { toOfficerId: ids.offA2, reason: 'Officer on leave' })
+    assert.equal(res.status, 200)
+    assert.equal(res.body.ownerId, ids.offA2)
+    assert.ok(res.body.history.some((h) => h.field === 'Assigned officer' && h.before === 'offA' && h.after === 'offA2' && h.reason === 'Officer on leave'))
+  })
+
+  test('archive prevents bypassing closure rules and preserves history until restored', async () => {
+    // Open / blocked / incomplete cases cannot be archived
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A1}/archive`, { reason: 'Skip closure' })).status, 409)
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A2}/archive`, { reason: 'Blocked' })).status, 409)
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A3}/archive`, { reason: 'Member try' })).status, 403)
+
+    // Close A3 properly first, then archive
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A3}/stage`, { target: 'ready_for_closure' })).status, 200)
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A3}/stage`, { target: 'closed' })).status, 200)
+    const archived = await call('mgrA', 'POST', `/cases/${ids.A3}/archive`, { reason: 'Completed and filed for quarter' })
+    assert.equal(archived.status, 200)
+    assert.ok(archived.body.archivedAt)
+    assert.equal(archived.body.archiveReason, 'Completed and filed for quarter')
+
+    // Excluded from default active list, included in archived filter and direct GET
+    const activeList = (await call('mgrA', 'GET', '/cases')).body
+    assert.ok(!activeList.cases.some((c) => c.id === ids.A3))
+    assert.equal(activeList.archivedCount, 1)
+    const archivedList = (await call('mgrA', 'GET', '/cases?archived=archived')).body
+    assert.deepEqual(archivedList.cases.map((c) => c.id), [ids.A3])
+
+    // Restoring returns it to active list while preserving audit trail
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A3}/restore`, { reason: 'Member try' })).status, 403)
+    const restored = await call('mgrA', 'POST', `/cases/${ids.A3}/restore`, { reason: 'Audit follow-up needed' })
+    assert.equal(restored.status, 200)
+    assert.equal(restored.body.archivedAt, null)
+    assert.ok(restored.body.history.some((h) => h.field === 'Archive status' && h.after === 'Active'))
+  })
+
+  // ---- Blockers & Checkpoints CRUD ----
+  test('blockers can be added, updated, resolved (recalculating stage) and withdrawn with audit trail', async () => {
+    // Move case stage to pending_external first, then record blocker and resolve it
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/stage`, { target: 'pending_external', reason: 'Waiting on quote' })).status, 200)
+    const added = await call('offA', 'POST', `/cases/${ids.A1}/blockers`, {
+      title: 'Awaiting SP Power quote', responsibleParty: 'SP Group', partyType: 'agency',
+    })
+    assert.equal(added.status, 201)
+    assert.equal(added.body.blockers.length, 1)
+    const blockerId = added.body.blockers[0].id
+
+    const updated = await call('offA', 'PATCH', `/cases/${ids.A1}/blockers/${blockerId}`, {
+      title: 'Awaiting contractor revised quote', partyType: 'contractor', reason: 'Vendor assigned',
+    })
+    assert.equal(updated.status, 200)
+    assert.equal(updated.body.blockers[0].partyType, 'contractor')
+
+    // Resolving last blocker automatically moves pending_external back to in_progress
+    const resolved = await call('offA', 'POST', `/cases/${ids.A1}/blockers/${blockerId}/resolve`, {
+      resolutionNote: 'Revised quote received and approved',
+    })
+    assert.equal(resolved.status, 200)
+    assert.equal(resolved.body.blockers[0].resolved, true)
+    assert.equal(resolved.body.stage, 'in_progress')
+
+    // Adding another blocker and withdrawing it keeps audit trail without deleting DB row
+    const second = await call('mgrA', 'POST', `/cases/${ids.A1}/blockers`, { title: 'Duplicate entry', partyType: 'internal' })
+    const secondId = second.body.blockers.find((b) => b.title === 'Duplicate entry').id
+    const withdrawn = await call('mgrA', 'POST', `/cases/${ids.A1}/blockers/${secondId}/withdraw`, { reason: 'Entered on wrong case' })
+    assert.equal(withdrawn.status, 200)
+    assert.ok(withdrawn.body.blockers.find((b) => b.id === secondId).withdrawnAt)
+    assert.equal((await q('SELECT count(*)::int AS n FROM case_blockers WHERE case_id = $1', [ids.A1]))[0].n, 2)
+  })
+
+  test('checkpoints enforce dependencies, cycle prevention, manager sign-off and closure integrity', async () => {
+    const c1 = await call('offA', 'POST', `/cases/${ids.A1}/checkpoints`, {
+      kind: 'inspection', title: 'Initial moisture check', requiredForClosure: true, requiresManager: false,
+    })
+    assert.equal(c1.status, 201)
+    const cp1Id = c1.body.checkpoints[0].id
+
+    const c2 = await call('mgrA', 'POST', `/cases/${ids.A1}/checkpoints`, {
+      kind: 'contractor', title: 'Final repair sign-off', requiredForClosure: true, requiresManager: true, dependsOnId: cp1Id,
+    })
+    assert.equal(c2.status, 201)
+    const cp2Id = c2.body.checkpoints.find((x) => x.title === 'Final repair sign-off').id
+
+    // Circular dependency rejected
+    assert.equal((await call('mgrA', 'PATCH', `/cases/${ids.A1}/checkpoints/${cp1Id}`, { dependsOnId: cp2Id })).status, 409)
+    // Member cannot weaken mandatory checkpoint or withdraw it
+    assert.equal((await call('offA', 'PATCH', `/cases/${ids.A1}/checkpoints/${cp1Id}`, { requiredForClosure: false, reason: 'skip' })).status, 403)
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/checkpoints/${cp1Id}/withdraw`, { reason: 'skip' })).status, 403)
+    // Cannot complete cp2 while prerequisite cp1 is incomplete
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A1}/checkpoints/${cp2Id}/complete`, { completed: true, notes: 'ok' })).status, 409)
+    // Inspection checkpoint requires completion notes
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/checkpoints/${cp1Id}/complete`, { completed: true })).status, 400)
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/checkpoints/${cp1Id}/complete`, { completed: true, notes: 'Moisture meter 45%' })).status, 200)
+    // Member cannot complete manager-only checkpoint
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/checkpoints/${cp2Id}/complete`, { completed: true, notes: 'ok' })).status, 403)
+    // Manager completes cp2 then reopens with reason
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A1}/checkpoints/${cp2Id}/complete`, { completed: true, notes: 'Verified on site' })).status, 200)
+    const reopened = await call('mgrA', 'POST', `/cases/${ids.A1}/checkpoints/${cp2Id}/complete`, { completed: false, reason: 'Need additional photo' })
+    assert.equal(reopened.status, 200)
+    assert.equal(reopened.body.checkpoints.find((x) => x.id === cp2Id).completed, false)
+  })
+
+  // ---- Evidence Attachments CRUD ----
+  test('evidence uploads validate magic bytes, enforce download scope, support verification and stay out of admin activity', async () => {
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
+    const fd = new FormData()
+    fd.append('title', 'Private unit seepage photo')
+    fd.append('description', 'Resident unit #05-12 master bath ceiling')
+    fd.append('type', 'Photo')
+    fd.append('requiredForClosure', 'true')
+    fd.append('file', new Blob([pngBytes], { type: 'image/png' }), 'seepage_unit_0512.png')
+
+    const uploaded = await call('offA', 'POST', `/cases/${ids.A1}/evidence`, fd)
+    assert.equal(uploaded.status, 201)
+    const ev = uploaded.body.evidence[0]
+    assert.equal(ev.status, 'pending_review')
+    assert.equal(ev.hasFile, true)
+
+    // Disguised executable rejected
+    const badFd = new FormData()
+    badFd.append('title', 'Bad upload')
+    badFd.append('file', new Blob([Buffer.from('MZ\x90\x00')], { type: 'image/png' }), 'malware.png')
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/evidence`, badFd)).status, 400)
+
+    // Download authorised for team, 404 cross-team, 403 admin
+    const dl = await call('offA', 'GET', `/cases/${ids.A1}/evidence/${ev.id}/file`)
+    assert.equal(dl.status, 200)
+    assert.deepEqual(dl.buffer, pngBytes)
+    assert.equal((await call('mgrB', 'GET', `/cases/${ids.A1}/evidence/${ev.id}/file`)).status, 404)
+    assert.equal((await call('admin', 'GET', `/cases/${ids.A1}/evidence/${ev.id}/file`)).status, 403)
+
+    // Members cannot verify; managers verify
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/evidence/${ev.id}/verify`, { decision: 'verify' })).status, 403)
+    const verified = await call('mgrA', 'POST', `/cases/${ids.A1}/evidence/${ev.id}/verify`, { decision: 'verify' })
+    assert.equal(verified.status, 200)
+    assert.equal(verified.body.evidence[0].status, 'verified')
+
+    // Admin activity feed contains NO filenames, resident descriptions, or file contents
+    const feed = (await call('admin', 'GET', '/activity')).body
+    assert.doesNotMatch(JSON.stringify(feed), /seepage_unit_0512|#05-12|Private unit/)
+  })
+
+  // ---- Notifications & Privacy-Safe AI Case Brief ----
+  test('notifications are persisted per user and AI case brief excludes PII from Groq', async () => {
+    const n1 = await call('offA', 'GET', '/notifications')
+    assert.equal(n1.status, 200)
+    assert.ok(n1.body.items.length > 0)
+    const firstId = n1.body.items[0].id
+    assert.equal(n1.body.items[0].read, false)
+    assert.equal((await call('offA', 'POST', '/notifications/read', { ids: [firstId] })).status, 200)
+    const n2 = await call('offA', 'GET', '/notifications')
+    assert.equal(n2.body.items.find((x) => x.id === firstId).read, true)
+    assert.equal(n2.body.unreadCount, n1.body.unreadCount - 1)
+
+    // Add private note & check AI Case Brief sends zero PII to Groq
+    await call('offA', 'POST', `/cases/${ids.A1}/notes`, { text: 'Spoke to Mdm Tan 91234567 at Blk 211 #05-12' })
+    const brief = await call('offA', 'POST', `/cases/${ids.A1}/brief`, { language: 'en' })
+    assert.equal(brief.status, 200)
+    assert.equal(brief.body.aiSource, 'groq')
+    assert.ok(Array.isArray(brief.body.recordedFacts))
+    assert.ok(Array.isArray(brief.body.calculatedFindings))
+    assert.ok(Array.isArray(brief.body.missingInfo))
+    assert.ok(Array.isArray(brief.body.recommendations))
+    const groqPayload = JSON.stringify(sentToGroq)
+    assert.doesNotMatch(groqPayload, /Mdm Tan|91234567|#05-12|Fictional resident/)
+  })
+
+  // ---- Query filters & empty database states ----
+  test('list filters work cleanly and empty database returns clean empty payloads', async () => {
+    const filtered = await call('mgrA', 'GET', `/cases?q=A2&urgency=high&stage=pending_external`)
+    assert.equal(filtered.status, 200)
+    assert.deepEqual(filtered.body.cases.map((c) => c.number), ['A2'])
+    assert.equal((await call('mgrA', 'GET', '/cases?urgency=bogus')).status, 400)
+
+    await pool.query('TRUNCATE case_history, case_events, case_evidence, case_checkpoints, case_blockers, case_contacts, cases CASCADE')
+    const emptyCases = await call('mgrA', 'GET', '/cases')
+    assert.equal(emptyCases.status, 200)
+    assert.deepEqual(emptyCases.body.cases, [])
+    assert.equal((await call('mgrA', 'GET', '/notifications')).body.items.length, 0)
   })
 })
 

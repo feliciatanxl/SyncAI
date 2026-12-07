@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Badge, Button } from '@fluentui/react-components'
 import {
   ArrowRight16Regular, BrainCircuit24Regular, BriefcaseSearch20Regular, ChatSparkle20Regular, CalendarLtr20Regular, CalendarLtr24Regular, Grid20Regular, PeopleTeam20Regular,
@@ -43,12 +43,28 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
   const current = ids.includes(section) ? section : 'overview'
   const active = me.status === 'active'
   const name = me.displayName || me.email || t('app.unnamed')
-  const notifications = useCaseNotifications(me, getToken, current)
+  const [casesVersion, setCasesVersion] = useState(0)
+  const [caseLink, setCaseLink] = useState(null)
+  const notifState = useCaseNotifications(me, getToken, current, casesVersion)
+
+  const openFromNotification = (nextSection, notif) => {
+    setSection(nextSection)
+    if (notif?.caseId) {
+      setCaseLink({ caseId: notif.caseId, tab: notif.tab || 'timeline', seq: Date.now() + Math.random() })
+    }
+  }
 
   return (
     <PortalShell
       userId={me.id}
-      notifications={notifications}
+      notifications={notifState.items}
+      notificationProps={{
+        onOpen: openFromNotification,
+        onMarkRead: notifState.markRead,
+        loading: notifState.loading,
+        error: notifState.error,
+        onRetry: notifState.retry,
+      }}
       tag={active ? t(`role.${me.role}`) : t(`status.${me.status}`)}
       sections={ids.map((id) => ({ id, icon: ICONS[id] }))}
       section={current}
@@ -58,7 +74,7 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
       {current === 'overview' ? (
         <Overview me={me} name={name} goTo={setSection} />
       ) : current === 'cases' ? (
-        <CaseActionCentre me={me} getToken={getToken} />
+        <CaseActionCentre me={me} getToken={getToken} deepLink={caseLink} onCasesChanged={() => setCasesVersion((v) => v + 1)} />
       ) : current === 'tasks' ? (
         <ComingSoon icon={<TaskListLtr24Regular />} title={t('nav.tasks')} heading={t('member.tasks.heading')} text={t('member.tasks.text')}>
           <MicrosoftToDo me={me} />
@@ -198,23 +214,67 @@ function ComingSoon({ icon, title, heading, text, children }) {
   )
 }
 
-// Bell items from the cases this person can see, re-read when they switch sections. People without the Case Action
-// Centre get an empty list; if cases can't be loaded (no case API yet), the bell simply has nothing to show.
-function useCaseNotifications(me, getToken, section) {
+// Actionable in-app notifications backed by Express/PostgreSQL `/api/notifications` + `/api/notifications/read`.
+// People without the Case Action Centre get an empty list. Errors are surfaced honestly in the bell popover.
+function useCaseNotifications(me, getToken, section, casesVersion) {
   const t = useT()
-  const [items, setItems] = useState([])
+  const [raw, setRaw] = useState([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState(null)
+  const [reloadTick, setReloadTick] = useState(0)
+  const mode = caseDataMode()
+
   useEffect(() => {
-    setItems([])
+    setRaw([])
+    setError(null)
     if (!canUseCaseCentre(me)) return
     let live = true
-    createCaseService({ mode: caseDataMode(), me, getToken }).list().then(
-      (data) => live && setItems(caseNotifications(visibleCases(data.cases, me, data.managedOfficerIds), me)),
-      () => live && setItems([]),
+    setLoading(true)
+    const service = createCaseService({ mode, me, getToken })
+    const promise = mode === 'api' && service.listNotifications
+      ? service.listNotifications().then((res) => res.items ?? [])
+      : service.list().then((data) => caseNotifications(visibleCases(data.cases, me, data.managedOfficerIds), me))
+    promise.then(
+      (list) => {
+        if (!live) return
+        setRaw(list)
+        setLoading(false)
+      },
+      (err) => {
+        if (!live) return
+        setRaw([])
+        setError(err)
+        setLoading(false)
+      },
     )
     return () => { live = false }
-  }, [me, getToken, section])
-  return items.map((n) => ({
-    id: n.id, title: t(n.key, n.vars), detail: n.caseTitle, section: 'cases', tone: n.tone,
-    tag: t(n.key.replace('notif.case.', 'notif.tag.')), action: t('notif.viewCase'),
+  }, [me, getToken, section, casesVersion, reloadTick, mode])
+
+  const markRead = useCallback((ids) => {
+    if (mode !== 'api' || !canUseCaseCentre(me)) return
+    const idSet = new Set(ids)
+    setRaw((prev) => prev.map((n) => (idSet.has(n.id) ? { ...n, read: true } : n)))
+    createCaseService({ mode, me, getToken }).markNotificationsRead(ids).catch(() => {})
+  }, [mode, me, getToken])
+
+  const items = raw.map((n) => ({
+    id: n.id,
+    title: t(n.key, n.vars),
+    detail: n.caseTitle,
+    section: 'cases',
+    caseId: n.caseId,
+    tab: n.tab || 'timeline',
+    tone: n.tone,
+    tag: t(n.tagKey || n.key.replace('notif.case.', 'notif.tag.')),
+    action: t('notif.viewCase'),
+    ...(typeof n.read === 'boolean' && { read: n.read }),
   }))
+
+  return {
+    items,
+    loading,
+    error,
+    markRead: mode === 'api' ? markRead : undefined,
+    retry: () => setReloadTick((x) => x + 1),
+  }
 }

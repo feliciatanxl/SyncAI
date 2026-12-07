@@ -114,7 +114,13 @@
 .pt-num { width: 20px; height: 20px; flex-shrink: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--colorBrandBackground); color: var(--colorNeutralForegroundOnBrand); font-size: 0.75rem; font-weight: 700; }
 .pt-disclaimer { padding: 12px 14px; border-radius: 8px; background: var(--colorNeutralBackground3); font-size: 0.75rem; line-height: 1.45; color: var(--colorNeutralForeground3); }
 .pt-disclaimer strong { display: block; margin-bottom: 2px; color: var(--colorNeutralForeground2); }
-@media (max-width: 560px) { .pt-before-after { grid-template-columns: 1fr; } .pt-arrow { transform: rotate(90deg); justify-self: center; } }
+@media (max-width: 560px) {
+  .pt-before-after { grid-template-columns: 1fr; }
+  .pt-arrow { transform: rotate(90deg); justify-self: center; }
+  .pt-select { max-width: none; }
+  .pt-evidence-grid { grid-template-columns: minmax(0, 1fr); }
+  .pt-btn { min-height: 34px; }
+}
 
 /* One spacing scale for every tab: 16px between blocks, 12px under section headers, 10px between list rows, 16px card padding. */
 .pt-stack, .pt-gap16, .pt-gap18, .pt-gap20, .fu-list { gap: 16px; }

@@ -2,7 +2,11 @@
 export const ACTIONS = [
   'signed_up', 'signed_in', 'opened', 'signed_out', 'account_switched', 'approved', 'declined', 'role_changed', 'access_off', 'access_on', 'status_changed',
   'team_created', 'team_renamed', 'team_deleted', 'team_member_added', 'team_member_removed',
-  'case_created', 'case_note_added', 'case_communication_logged', 'case_stage_changed',
+  'case_created', 'case_updated', 'case_assignee_changed', 'case_archived', 'case_restored',
+  'case_note_added', 'case_communication_logged', 'case_stage_changed',
+  'case_blocker_added', 'case_blocker_updated', 'case_blocker_resolved', 'case_blocker_withdrawn',
+  'case_checkpoint_added', 'case_checkpoint_updated', 'case_checkpoint_completed', 'case_checkpoint_reopened', 'case_checkpoint_withdrawn',
+  'case_evidence_added', 'case_evidence_updated', 'case_evidence_verified', 'case_evidence_rejected', 'case_evidence_withdrawn',
   'assistant_helpful', 'assistant_not_helpful', 'assistant_blocked', 'assistant_masked',
 ]
 

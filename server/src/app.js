@@ -1,6 +1,8 @@
 import express from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { ACTIONS } from './activity.js'
+import { GROQ_MODEL } from './assistant.js'
+import { readMultipartFormData } from './evidenceFiles.js'
 import { adminContext, cleanCaseContext } from './guardrails.js'
 import { KINDS, cleanTeamName } from './teams.js'
 
@@ -31,12 +33,31 @@ const ALLOWED_METHODS = {
   '/assistant': ['POST'],
   '/assistant/feedback': ['POST'],
   '/cases': ['GET', 'POST'],
-  '/cases/:id': ['GET'],
+  '/cases/:id': ['GET', 'PATCH'],
+  '/cases/:id/assignee': ['POST'],
+  '/cases/:id/archive': ['POST'],
+  '/cases/:id/restore': ['POST'],
   '/cases/:id/notes': ['POST'],
   '/cases/:id/communications': ['POST'],
   '/cases/:id/stage': ['POST'],
+  '/cases/:id/blockers': ['POST'],
+  '/cases/:id/blockers/:blockerId': ['PATCH'],
+  '/cases/:id/blockers/:blockerId/resolve': ['POST'],
+  '/cases/:id/blockers/:blockerId/withdraw': ['POST'],
+  '/cases/:id/checkpoints': ['POST'],
+  '/cases/:id/checkpoints/:checkpointId': ['PATCH'],
+  '/cases/:id/checkpoints/:checkpointId/complete': ['POST'],
+  '/cases/:id/checkpoints/:checkpointId/withdraw': ['POST'],
+  '/cases/:id/evidence': ['POST'],
+  '/cases/:id/evidence/:evidenceId': ['PATCH'],
+  '/cases/:id/evidence/:evidenceId/file': ['GET', 'POST'],
+  '/cases/:id/evidence/:evidenceId/verify': ['POST'],
+  '/cases/:id/evidence/:evidenceId/withdraw': ['POST'],
+  '/cases/:id/brief': ['POST'],
   '/cases/:id/request/decision': ['POST'],
   '/cases/:id/reassignment': ['POST'],
+  '/notifications': ['GET'],
+  '/notifications/read': ['POST'],
 }
 
 // `requestsPerWindow` is per IP address over 15 minutes; every API call checks a token and may write to the database.
@@ -61,10 +82,10 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
     })
     next()
   })
-  // Writes only accept JSON: anything else is 415, not silently read as an empty body.
+  // Writes only accept JSON (except case evidence upload routes which accept multipart/form-data).
   app.use((req, res, next) => {
-    // req.is() is null without a body and false for a body of another type.
-    if (['POST', 'PUT', 'PATCH'].includes(req.method) && req.is('application/json') === false) {
+    const isUploadRoute = req.method === 'POST' && /^\/api\/cases\/[^/]+\/evidence(?:\/[^/]+\/file)?\/?$/.test(req.path)
+    if (['POST', 'PUT', 'PATCH'].includes(req.method) && !isUploadRoute && req.is('application/json') === false) {
       return fail(res, 415, 'Send the request body as application/json.')
     }
     next()
@@ -259,15 +280,113 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
     if (req.params.id !== undefined && !UUID.test(req.params.id)) return fail(res, 404, 'Case not found.')
     next()
   }]
-  api.get('/cases', ...caseAccess, async (req, res) => res.json(await cases.list(req.user)))
-  api.post('/cases', ...caseAccess, async (req, res) => res.status(201).json(await cases.create(req.user, req.body)))
+  api.get('/cases', ...caseAccess, async (req, res) => res.json(await cases.list(req.user, req.query)))
+  api.post('/cases', ...caseAccess, async (req, res) => {
+    const saved = await cases.create(req.user, req.body)
+    const { deduplicated, ...payload } = saved
+    res.status(deduplicated ? 200 : 201).json(payload)
+  })
   api.get('/cases/:id', ...caseAccess, async (req, res) => {
     const kase = await cases.get(req.user, req.params.id)
     return kase ? res.json(kase) : fail(res, 404, 'Case not found.')
   })
+  api.patch('/cases/:id', ...caseAccess, async (req, res) => res.json(await cases.update(req.user, req.params.id, req.body)))
+  api.post('/cases/:id/assignee', ...caseAccess, async (req, res) => res.json(await cases.changeAssignee(req.user, req.params.id, req.body)))
+  api.post('/cases/:id/archive', ...caseAccess, async (req, res) => res.json(await cases.archive(req.user, req.params.id, req.body)))
+  api.post('/cases/:id/restore', ...caseAccess, async (req, res) => res.json(await cases.restore(req.user, req.params.id, req.body)))
   api.post('/cases/:id/notes', ...caseAccess, async (req, res) => res.json(await cases.addNote(req.user, req.params.id, req.body)))
   api.post('/cases/:id/communications', ...caseAccess, async (req, res) => res.json(await cases.logCommunication(req.user, req.params.id, req.body)))
   api.post('/cases/:id/stage', ...caseAccess, async (req, res) => res.json(await cases.moveStage(req.user, req.params.id, req.body)))
+
+  // Blockers CRUD
+  api.post('/cases/:id/blockers', ...caseAccess, async (req, res) => res.status(201).json(await cases.addBlocker(req.user, req.params.id, req.body)))
+  api.patch('/cases/:id/blockers/:blockerId', ...caseAccess, async (req, res) => res.json(await cases.updateBlocker(req.user, req.params.id, req.params.blockerId, req.body)))
+  api.post('/cases/:id/blockers/:blockerId/resolve', ...caseAccess, async (req, res) => res.json(await cases.resolveBlocker(req.user, req.params.id, req.params.blockerId, req.body)))
+  api.post('/cases/:id/blockers/:blockerId/withdraw', ...caseAccess, async (req, res) => res.json(await cases.withdrawBlocker(req.user, req.params.id, req.params.blockerId, req.body)))
+
+  // Checkpoints CRUD
+  api.post('/cases/:id/checkpoints', ...caseAccess, async (req, res) => res.status(201).json(await cases.addCheckpoint(req.user, req.params.id, req.body)))
+  api.patch('/cases/:id/checkpoints/:checkpointId', ...caseAccess, async (req, res) => res.json(await cases.updateCheckpoint(req.user, req.params.id, req.params.checkpointId, req.body)))
+  api.post('/cases/:id/checkpoints/:checkpointId/complete', ...caseAccess, async (req, res) => res.json(await cases.completeCheckpoint(req.user, req.params.id, req.params.checkpointId, req.body)))
+  api.post('/cases/:id/checkpoints/:checkpointId/withdraw', ...caseAccess, async (req, res) => res.json(await cases.withdrawCheckpoint(req.user, req.params.id, req.params.checkpointId, req.body)))
+
+  // Evidence attachment CRUD (multipart file upload + metadata)
+  async function extractUploadedFile(fd) {
+    const entry = fd.get('file')
+    if (!entry || typeof entry === 'string') return null
+    const buf = Buffer.from(await entry.arrayBuffer())
+    return { buffer: buf, originalName: entry.name || 'attachment', declaredType: entry.type || '' }
+  }
+  api.post('/cases/:id/evidence', ...caseAccess, async (req, res) => {
+    if (req.is('multipart/form-data')) {
+      const fd = await readMultipartFormData(req)
+      const file = await extractUploadedFile(fd)
+      const body = {
+        title: fd.get('title'),
+        description: fd.get('description') ?? '',
+        type: fd.get('type') || 'Document',
+        requiredForClosure: fd.get('requiredForClosure') !== 'false',
+        status: fd.get('status') || undefined,
+      }
+      return res.status(201).json(await cases.addEvidence(req.user, req.params.id, body, file))
+    }
+    if (req.is('application/json') === false) return fail(res, 415, 'Send JSON or multipart/form-data.')
+    return res.status(201).json(await cases.addEvidence(req.user, req.params.id, req.body, null))
+  })
+  api.post('/cases/:id/evidence/:evidenceId/file', ...caseAccess, async (req, res) => {
+    const fd = await readMultipartFormData(req)
+    const file = await extractUploadedFile(fd)
+    if (!file) return fail(res, 400, 'Select a file to upload.')
+    return res.json(await cases.uploadEvidenceFile(req.user, req.params.id, req.params.evidenceId, file))
+  })
+  api.get('/cases/:id/evidence/:evidenceId/file', ...caseAccess, async (req, res) => {
+    const file = await cases.getEvidenceFile(req.user, req.params.id, req.params.evidenceId)
+    if (!file) return fail(res, 404, 'Evidence attachment not found.')
+    res.set({
+      'Content-Type': file.contentType,
+      'Content-Length': String(file.sizeBytes),
+      'Content-Disposition': `attachment; filename="${file.fileName || 'evidence'}"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy': "default-src 'none'",
+    })
+    res.send(file.data)
+  })
+  api.patch('/cases/:id/evidence/:evidenceId', ...caseAccess, async (req, res) => res.json(await cases.updateEvidence(req.user, req.params.id, req.params.evidenceId, req.body)))
+  api.post('/cases/:id/evidence/:evidenceId/verify', ...caseAccess, async (req, res) => res.json(await cases.verifyEvidence(req.user, req.params.id, req.params.evidenceId, req.body)))
+  api.post('/cases/:id/evidence/:evidenceId/withdraw', ...caseAccess, async (req, res) => res.json(await cases.withdrawEvidence(req.user, req.params.id, req.params.evidenceId, req.body)))
+
+  // Privacy-safe AI Case Brief (Groq with deterministic fallback)
+  api.post('/cases/:id/brief', ...caseAccess, async (req, res) => {
+    const brief = await cases.getBriefInput(req.user, req.params.id)
+    if (!brief) return fail(res, 404, 'Case not found.')
+    const language = ['en', 'zh', 'ms', 'ta'].includes(req.body?.language) ? req.body.language : 'en'
+    let aiSummary = null
+    let aiSource = 'deterministic_fallback'
+    let fallbackReason = 'AI service is not configured.'
+    if (assistant?.configured && assistant.summarizeCaseBrief) {
+      try {
+        aiSummary = await assistant.summarizeCaseBrief(brief.sanitizedForAi, { language })
+        aiSource = 'groq'
+        fallbackReason = null
+      } catch (err) {
+        fallbackReason = err.message || 'AI service unavailable; using deterministic brief.'
+      }
+    }
+    const { sanitizedForAi: _omitted, ...publicBrief } = brief
+    res.json({ ...publicBrief, aiSummary, aiSource, model: aiSummary ? GROQ_MODEL : null, fallbackReason })
+  })
+
+  // Persistent operational notifications
+  api.get('/notifications', authenticate, allow('manager', 'member'), async (req, res) => {
+    if (!cases) return fail(res, 503, 'The case service is not available.')
+    res.json(await cases.listNotifications(req.user))
+  })
+  api.post('/notifications/read', authenticate, allow('manager', 'member'), async (req, res) => {
+    if (!cases) return fail(res, 503, 'The case service is not available.')
+    res.json(await cases.markNotificationsRead(req.user, req.body?.ids))
+  })
+
   // Approvals and reassignment have no backend workflow yet: refused plainly, never simulated.
   const notYet = (what) => (_req, res) => res.status(501).json({ message: `${what} is not available yet.`, code: 'not_available' })
   api.post('/cases/:id/request/decision', ...caseAccess, notYet('Deciding case requests'))

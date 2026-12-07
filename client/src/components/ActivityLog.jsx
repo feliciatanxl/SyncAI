@@ -13,7 +13,13 @@ const CATEGORIES = {
   auth: ['signed_up', 'signed_in', 'opened', 'signed_out', 'account_switched'],
   people: ['approved', 'declined', 'role_changed', 'access_off', 'access_on', 'status_changed'],
   teams: ['team_created', 'team_renamed', 'team_deleted', 'team_member_added', 'team_member_removed'],
-  cases: ['case_created', 'case_note_added', 'case_communication_logged', 'case_stage_changed'],
+  cases: [
+    'case_created', 'case_updated', 'case_assignee_changed', 'case_archived', 'case_restored',
+    'case_note_added', 'case_communication_logged', 'case_stage_changed',
+    'case_blocker_added', 'case_blocker_updated', 'case_blocker_resolved', 'case_blocker_withdrawn',
+    'case_checkpoint_added', 'case_checkpoint_updated', 'case_checkpoint_completed', 'case_checkpoint_reopened', 'case_checkpoint_withdrawn',
+    'case_evidence_added', 'case_evidence_updated', 'case_evidence_verified', 'case_evidence_rejected', 'case_evidence_withdrawn',
+  ],
   ai: ['assistant_helpful', 'assistant_not_helpful', 'assistant_blocked', 'assistant_masked'],
 }
 const ICON = {
@@ -23,9 +29,27 @@ const ICON = {
   signed_out: <SignOut20Regular />,
   account_switched: <PersonEdit20Regular />,
   case_created: <Add20Regular />,
+  case_updated: <Document20Regular />,
+  case_assignee_changed: <PersonEdit20Regular />,
+  case_archived: <LockClosed20Regular />,
+  case_restored: <LockOpen20Regular />,
   case_note_added: <Document20Regular />,
   case_communication_logged: <Chat20Regular />,
   case_stage_changed: <Checkmark20Regular />,
+  case_blocker_added: <ShieldTask20Regular />,
+  case_blocker_updated: <Document20Regular />,
+  case_blocker_resolved: <Checkmark20Regular />,
+  case_blocker_withdrawn: <DismissCircle20Regular />,
+  case_checkpoint_added: <Add20Regular />,
+  case_checkpoint_updated: <Document20Regular />,
+  case_checkpoint_completed: <Checkmark20Regular />,
+  case_checkpoint_reopened: <ArrowClockwise20Regular />,
+  case_checkpoint_withdrawn: <DismissCircle20Regular />,
+  case_evidence_added: <Add20Regular />,
+  case_evidence_updated: <Document20Regular />,
+  case_evidence_verified: <Checkmark20Regular />,
+  case_evidence_rejected: <DismissCircle20Regular />,
+  case_evidence_withdrawn: <DismissCircle20Regular />,
   approved: <Checkmark20Regular />,
   declined: <DismissCircle20Regular />,
   role_changed: <PersonEdit20Regular />,
@@ -42,7 +66,15 @@ const ICON = {
   assistant_blocked: <ShieldTask20Regular />,
   assistant_masked: <LockClosed20Regular />,
 }
-const TONE = { approved: 'tone-good', access_on: 'tone-good', declined: 'tone-bad', access_off: 'tone-bad', role_changed: 'tone-info', status_changed: 'tone-info', team_created: 'tone-info', team_member_added: 'tone-good', team_member_removed: 'tone-bad', team_deleted: 'tone-bad' }
+const TONE = {
+  approved: 'tone-good', access_on: 'tone-good', declined: 'tone-bad', access_off: 'tone-bad',
+  role_changed: 'tone-info', status_changed: 'tone-info', team_created: 'tone-info',
+  team_member_added: 'tone-good', team_member_removed: 'tone-bad', team_deleted: 'tone-bad',
+  case_created: 'tone-info', case_updated: 'tone-info', case_assignee_changed: 'tone-info',
+  case_archived: 'tone-bad', case_restored: 'tone-good', case_stage_changed: 'tone-info',
+  case_blocker_resolved: 'tone-good', case_checkpoint_completed: 'tone-good',
+  case_evidence_verified: 'tone-good', case_evidence_rejected: 'tone-bad',
+}
 const PAGE = 50
 
 // The audit trail for admins: who signed in and who changed whose access, newest first, grouped by day.

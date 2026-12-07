@@ -1,16 +1,8 @@
 // The one place the Case Action Centre reads and writes cases. Components only use the methods below, so the
 // demo adapter can be swapped for the Express/PostgreSQL one without touching them.
 //
-//   list()                                  -> { cases, officers, managedOfficerIds, teams, categories }
-//   create(fields)                          -> case   (API only; teams/officers as listed in `teams`)
-//   addNote(caseId, text)                   -> case
-//   logCommunication(caseId, { channel, direction, party, summary }) -> case
-//   moveStage(caseId, target, reason)       -> case   (creates an approval request when one is needed)
-//   decideRequest(caseId, approve, note)    -> case   (manager only)
-//   requestReassignment(caseId, toOfficerId, reason) -> case
-//
 // There is no fallback between adapters: if the API fails, the page shows the error, never demo cases.
-import { apiRequest } from '../../lib/api.js'
+import { apiDownload, apiRequest } from '../../lib/api.js'
 import { caseStage, checkTransition } from './caseLogic.js'
 import { demoCases, demoOfficers } from './demoCases.js'
 
@@ -23,17 +15,48 @@ export function createCaseService({ mode, me, getToken }) {
   return mode === 'demo' ? createDemoCaseService(me) : createApiCaseService(getToken)
 }
 
+function queryString(params = {}) {
+  const sp = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '') sp.set(k, String(v))
+  }
+  const q = sp.toString()
+  return q ? `?${q}` : ''
+}
+
 // The Express/PostgreSQL case API (server/src/cases.js). The server scopes every call to the signed-in person's
-// teams and re-checks stage rules; approvals and reassignment answer 501 until their backend workflow exists.
+// teams and re-checks workflow rules; teammate-owned approvals, Smart Planning and Ripple APIs report 501 / unavailable until integrated.
 export function createApiCaseService(getToken) {
   const call = (path, method, body) => apiRequest(path, { method, body, getToken })
   return {
     mode: 'api',
-    list: () => call('/cases', 'GET'),
+    list: (params) => call(`/cases${queryString(params)}`, 'GET'),
+    get: (id) => call(`/cases/${encodeURIComponent(id)}`, 'GET'),
     create: (fields) => call('/cases', 'POST', fields),
+    update: (id, fields) => call(`/cases/${encodeURIComponent(id)}`, 'PATCH', fields),
+    changeAssignee: (id, toOfficerId, reason, expectedVersion) => call(`/cases/${encodeURIComponent(id)}/assignee`, 'POST', { toOfficerId, reason, expectedVersion }),
+    archive: (id, reason, expectedVersion) => call(`/cases/${encodeURIComponent(id)}/archive`, 'POST', { reason, expectedVersion }),
+    restore: (id, reason, expectedVersion) => call(`/cases/${encodeURIComponent(id)}/restore`, 'POST', { reason, expectedVersion }),
     addNote: (id, text) => call(`/cases/${encodeURIComponent(id)}/notes`, 'POST', { text }),
     logCommunication: (id, entry) => call(`/cases/${encodeURIComponent(id)}/communications`, 'POST', entry),
-    moveStage: (id, target, reason) => call(`/cases/${encodeURIComponent(id)}/stage`, 'POST', { target, reason }),
+    moveStage: (id, target, reason, expectedVersion) => call(`/cases/${encodeURIComponent(id)}/stage`, 'POST', { target, reason, expectedVersion }),
+    addBlocker: (id, fields) => call(`/cases/${encodeURIComponent(id)}/blockers`, 'POST', fields),
+    updateBlocker: (id, blockerId, fields) => call(`/cases/${encodeURIComponent(id)}/blockers/${encodeURIComponent(blockerId)}`, 'PATCH', fields),
+    resolveBlocker: (id, blockerId, resolutionNote) => call(`/cases/${encodeURIComponent(id)}/blockers/${encodeURIComponent(blockerId)}/resolve`, 'POST', { resolutionNote }),
+    withdrawBlocker: (id, blockerId, reason) => call(`/cases/${encodeURIComponent(id)}/blockers/${encodeURIComponent(blockerId)}/withdraw`, 'POST', { reason }),
+    addCheckpoint: (id, fields) => call(`/cases/${encodeURIComponent(id)}/checkpoints`, 'POST', fields),
+    updateCheckpoint: (id, checkpointId, fields) => call(`/cases/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}`, 'PATCH', fields),
+    completeCheckpoint: (id, checkpointId, body) => call(`/cases/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}/complete`, 'POST', body),
+    withdrawCheckpoint: (id, checkpointId, reason) => call(`/cases/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}/withdraw`, 'POST', { reason }),
+    addEvidence: (id, fieldsOrFormData) => call(`/cases/${encodeURIComponent(id)}/evidence`, 'POST', fieldsOrFormData),
+    uploadEvidenceFile: (id, evidenceId, formData) => call(`/cases/${encodeURIComponent(id)}/evidence/${encodeURIComponent(evidenceId)}/file`, 'POST', formData),
+    downloadEvidenceFile: (id, evidenceId) => apiDownload(`/cases/${encodeURIComponent(id)}/evidence/${encodeURIComponent(evidenceId)}/file`, { getToken }),
+    updateEvidence: (id, evidenceId, fields) => call(`/cases/${encodeURIComponent(id)}/evidence/${encodeURIComponent(evidenceId)}`, 'PATCH', fields),
+    verifyEvidence: (id, evidenceId, decision, reason) => call(`/cases/${encodeURIComponent(id)}/evidence/${encodeURIComponent(evidenceId)}/verify`, 'POST', { decision, reason }),
+    withdrawEvidence: (id, evidenceId, reason) => call(`/cases/${encodeURIComponent(id)}/evidence/${encodeURIComponent(evidenceId)}/withdraw`, 'POST', { reason }),
+    generateBrief: (id, language) => call(`/cases/${encodeURIComponent(id)}/brief`, 'POST', { language }),
+    listNotifications: () => call('/notifications', 'GET'),
+    markNotificationsRead: (ids) => call('/notifications/read', 'POST', { ids }),
     decideRequest: (id, approve, note) => call(`/cases/${encodeURIComponent(id)}/request/decision`, 'POST', { approve, note }),
     requestReassignment: (id, toOfficerId, reason) => call(`/cases/${encodeURIComponent(id)}/reassignment`, 'POST', { toOfficerId, reason }),
   }
@@ -45,20 +68,19 @@ const STAGE_LABEL = { open: 'Open', in_progress: 'In progress', pending_external
 export function createDemoCaseService(me, now = () => new Date()) {
   const officers = demoOfficers(me)
   const managedOfficerIds = me.role === 'manager' ? officers.map((o) => o.id) : []
-  let cases = demoCases(me, now())
+  let cases = demoCases(me, now()).map((c) => ({ ...c, version: 1, archivedAt: null, block: c.block ?? '' }))
   let seq = 0
   const nextId = (p) => `${p}-${++seq}`
   const name = me.displayName || me.email || 'You'
   const officerName = (id) => officers.find((o) => o.id === id)?.name ?? id
 
-  // Every write goes through here: scope check, then an immutable update.
-  // async, so every refusal is a rejected promise like the API adapter's.
   async function update(id, fn) {
     const c = cases.find((x) => x.id === id)
     if (!c) throw new Error('Case not found.')
     const manager = me.role === 'manager'
     if (c.ownerId !== me.id && !(manager && managedOfficerIds.includes(c.ownerId))) throw new Error('You cannot change this case.')
     const next = fn(structuredClone(c))
+    next.version = (next.version ?? 1) + 1
     cases = cases.map((x) => (x.id === id ? next : x))
     return structuredClone(next)
   }
@@ -71,10 +93,24 @@ export function createDemoCaseService(me, now = () => new Date()) {
 
   return {
     mode: 'demo',
-    list: () => Promise.resolve(structuredClone({ cases, officers, managedOfficerIds })),
+    list: (params = {}) => {
+      const archived = params.archived === 'archived'
+      const list = cases.filter((c) => (archived ? Boolean(c.archivedAt) : !c.archivedAt))
+      return Promise.resolve(structuredClone({
+        cases: list,
+        archivedCount: cases.filter((c) => Boolean(c.archivedAt)).length,
+        officers,
+        managedOfficerIds,
+        integrations: { tasksApi: false, approvalsApi: true, rippleApi: false },
+      }))
+    },
     addNote: (id, text) => update(id, (c) => (log(c, 'Progress note', requireText(text, 'A note'), 'Manual note'), c)),
     logCommunication: (id, entry) => update(id, (c) => {
-      c.communications.push({ id: nextId('cm'), at: now().toISOString(), channel: `${entry.channel} (simulated)`, direction: entry.direction, party: entry.party, summary: requireText(entry.summary, 'A summary') })
+      c.communications.push({
+        id: nextId('cm'), at: now().toISOString(), channel: `${entry.channel} (simulated)`, direction: entry.direction,
+        party: entry.party, summary: requireText(entry.summary, 'A summary'), outcome: entry.outcome || null,
+        followUpCommitment: entry.followUpCommitment || null, followUpDue: entry.followUpDue || null,
+      })
       return c
     }),
     moveStage: (id, target, reason = '') => update(id, (c) => {
@@ -110,13 +146,53 @@ export function createDemoCaseService(me, now = () => new Date()) {
       if (c.pendingRequest) throw new Error('A request on this case is already waiting for a decision.')
       if (!officers.some((o) => o.id === toOfficerId) || toOfficerId === c.ownerId) throw new Error('Choose a different officer.')
       if (me.role === 'manager') {
-        // Managers reassign within their team directly; it is still recorded with their reason.
         history(c, 'Assigned officer', officerName(c.ownerId), officerName(toOfficerId), requireText(reason, 'A reason'))
         c.ownerId = toOfficerId
         return c
       }
       c.pendingRequest = { type: 'reassignment', toOfficerId, by: name, at: now().toISOString(), reason: requireText(reason, 'A reason') }
       log(c, 'Reassignment requested', `To ${officerName(toOfficerId)}: ${reason.trim()}`, 'Approval request')
+      return c
+    }),
+    changeAssignee: (id, toOfficerId, reason) => update(id, (c) => {
+      if (me.role !== 'manager') throw new Error('Only a manager can reassign directly.')
+      history(c, 'Assigned officer', officerName(c.ownerId), officerName(toOfficerId), requireText(reason, 'A reason'))
+      c.ownerId = toOfficerId
+      return c
+    }),
+    update: (id, fields) => update(id, (c) => {
+      Object.assign(c, fields)
+      history(c, 'Title', c.title, fields.title ?? c.title, fields.reason || 'Updated')
+      return c
+    }),
+    archive: (id, reason) => update(id, (c) => {
+      c.archivedAt = now().toISOString()
+      c.archiveReason = requireText(reason, 'Reason')
+      history(c, 'Archive status', 'Active', 'Archived', reason)
+      return c
+    }),
+    restore: (id, reason) => update(id, (c) => {
+      c.archivedAt = null
+      c.archiveReason = null
+      history(c, 'Archive status', 'Archived', 'Active', requireText(reason, 'Reason'))
+      return c
+    }),
+    addBlocker: (id, fields) => update(id, (c) => {
+      c.blockers.push({ id: nextId('blk'), ...fields, resolved: false, recordedAt: now().toISOString() })
+      return c
+    }),
+    resolveBlocker: (id, blockerId, resolutionNote) => update(id, (c) => {
+      const b = c.blockers.find((x) => x.id === blockerId)
+      if (b) { b.resolved = true; b.resolutionNote = resolutionNote; b.resolvedAt = now().toISOString() }
+      return c
+    }),
+    addCheckpoint: (id, fields) => update(id, (c) => {
+      c.checkpoints.push({ id: nextId('cp'), ...fields, completed: false })
+      return c
+    }),
+    completeCheckpoint: (id, checkpointId, { completed = true, notes = '' }) => update(id, (c) => {
+      const cp = c.checkpoints.find((x) => x.id === checkpointId)
+      if (cp) { cp.completed = completed; cp.completionNotes = notes; cp.completedAt = completed ? now().toISOString() : null }
       return c
     }),
   }

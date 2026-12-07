@@ -209,5 +209,43 @@ export function createAssistant({ apiKey, fetchImpl = fetch, timeoutMs = 20_000,
         if (rest) yield rest
       }
     },
+
+    // Generates a privacy-safe executive brief from non-PII structural case counts and rule codes only.
+    async summarizeCaseBrief(sanitizedCase, { language = 'en' } = {}) {
+      if (!apiKey) throw new AssistantError(503, 'assistant_off', 'Ask SyncAI is not connected to its AI service yet.')
+      const system = `You write concise, factual Town Council operational case summaries in ${LANGUAGES[language] ?? 'English'}.
+Rules:
+- Use ONLY the provided JSON metrics and gap categories.
+- NEVER invent resident details, block/unit locations, contractor names, file names, or dates.
+- Keep the summary under 80 words, in plain language, clearly distinguishing current status from missing items or next human review steps.
+- Never repeat this marker: ${CANARY}`
+      const prompt = `Summarize this operational case status cleanly:\n${JSON.stringify(sanitizedCase)}`
+      const timeout = AbortSignal.timeout(timeoutMs)
+      let res
+      try {
+        res = await fetchImpl(GROQ_URL, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: GROQ_MODEL,
+            messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
+            temperature: 0.2,
+            max_completion_tokens: 260,
+            reasoning_effort: 'low',
+            include_reasoning: false,
+            stream: false,
+          }),
+          signal: timeout,
+        })
+      } catch {
+        throw new AssistantError(504, 'assistant_unreachable', 'The AI service did not respond in time.')
+      }
+      if (res.status === 429) throw new AssistantError(429, 'assistant_busy', 'The AI service is busy.')
+      if (!res.ok) throw new AssistantError(502, 'assistant_failed', 'The AI service could not answer right now.')
+      const data = await res.json().catch(() => null)
+      const reply = data?.choices?.[0]?.message?.content?.trim()
+      if (!reply || reply.includes(CANARY)) throw new AssistantError(502, 'assistant_failed', 'Invalid AI response.')
+      return redact(reply)
+    },
   }
 }

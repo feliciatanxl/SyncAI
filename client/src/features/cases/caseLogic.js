@@ -21,7 +21,9 @@ export function visibleCases(cases, me, managedOfficerIds = []) {
   return cases.filter((c) => scope.has(c.ownerId))
 }
 
-const activeBlockers = (c) => (c.blockers ?? []).filter((b) => !b.resolved)
+export const activeBlockers = (c) => (c.blockers ?? []).filter((b) => !b.resolved && !b.withdrawnAt)
+export const activeCheckpoints = (c) => (c.checkpoints ?? []).filter((cp) => !cp.withdrawnAt)
+export const activeEvidence = (c) => (c.evidence ?? []).filter((e) => !e.withdrawnAt)
 
 // Exactly one Kanban column per case. An active blocker wins over "in progress" so a case never shows twice.
 export function caseStage(c) {
@@ -47,13 +49,13 @@ export function formatDuration(minutes) {
   return `${m} min`
 }
 
-const pendingCheckpoints = (c, kind) => (c.checkpoints ?? []).filter((cp) => !cp.completed && (!kind || cp.kind === kind))
+const pendingCheckpoints = (c, kind) => activeCheckpoints(c).filter((cp) => !cp.completed && (!kind || cp.kind === kind))
 const cpRecord = (cp) => ({ type: 'checkpoint', id: cp.id, label: cp.title })
 
 // Follow-Up Radar: outstanding commitments found by fixed rules. Each finding names the rule, the record it
 // came from and what is missing. Rule-based, not a model: every finding needs a person to review it.
 export function detectFollowUps(c, now = new Date()) {
-  if (caseStage(c) === 'closed') return []
+  if (c.archivedAt || caseStage(c) === 'closed') return []
   const out = []
   const add = (f) => out.push({ ...f, id: `${c.id}:${f.ruleId}:${f.record.id}`, caseId: c.id, caseNumber: c.number, caseTitle: c.title })
 
@@ -97,7 +99,7 @@ export function detectFollowUps(c, now = new Date()) {
       nextStep: 'Confirm access with the resident or contractor.',
     })
   }
-  for (const e of (c.evidence ?? []).filter((e) => e.status === 'missing' && e.requiredForClosure)) {
+  for (const e of activeEvidence(c).filter((e) => e.status === 'missing' && e.requiredForClosure)) {
     add({
       ruleId: 'missing_evidence', severity: 'warning', title: 'Required evidence missing', due: c.deadline, record: { type: 'evidence', id: e.id, label: e.title },
       reason: `"${e.title}" is required for closure and has not been uploaded.`,
@@ -120,18 +122,20 @@ export function detectFollowUps(c, now = new Date()) {
 // What still stands between this case and closure. `items` are plain-language gaps.
 export function closureReadiness(c) {
   const items = []
+  const cps = activeCheckpoints(c)
+  const evs = activeEvidence(c)
   for (const b of activeBlockers(c)) items.push(`Resolve blocker: ${b.title}`)
-  for (const e of c.evidence ?? []) {
+  for (const e of evs) {
     if (!e.requiredForClosure) continue
     if (e.status === 'missing') items.push(`Upload required evidence: ${e.title}`)
     else if (e.status !== 'verified') items.push(`Verify evidence: ${e.title}`)
   }
-  for (const cp of c.checkpoints ?? []) {
+  for (const cp of cps) {
     if (cp.requiredForClosure && !cp.completed) items.push(`Complete: ${cp.title}${cp.requiresManager ? ' (manager sign-off)' : ''}`)
   }
   const checks = [
-    ...(c.checkpoints ?? []).filter((cp) => cp.requiredForClosure).map((cp) => ({ label: cp.title, done: cp.completed })),
-    ...(c.evidence ?? []).filter((e) => e.requiredForClosure).map((e) => ({ label: e.title, done: e.status === 'verified' })),
+    ...cps.filter((cp) => cp.requiredForClosure).map((cp) => ({ label: cp.title, done: cp.completed })),
+    ...evs.filter((e) => e.requiredForClosure).map((e) => ({ label: e.title, done: e.status === 'verified' })),
     { label: 'No active blockers', done: activeBlockers(c).length === 0 },
   ]
   return { ready: items.length === 0, items, checks }
@@ -141,6 +145,7 @@ export function closureReadiness(c) {
 // Mirrors the prototype's canTransitionCase; the server must re-check the same rules.
 export function checkTransition(c, target, me, managedOfficerIds = []) {
   if (!canUseCaseCentre(me)) return { allowed: false, message: 'Your account cannot change cases.' }
+  if (c.archivedAt) return { allowed: false, message: 'Restore this archived case before changing its workflow stage.' }
   const manager = me.role === 'manager'
   const inScope = manager ? c.ownerId === me.id || managedOfficerIds.includes(c.ownerId) : c.ownerId === me.id
   if (!inScope) return { allowed: false, message: manager ? 'This case is outside the teams you manage.' : 'You can only change cases assigned to you.' }
@@ -169,11 +174,94 @@ export function checkTransition(c, target, me, managedOfficerIds = []) {
   return { allowed: true, message: '' }
 }
 
+// Whether `me` may archive this case (manager-only, post-closure, no unresolved safety/checklist/approvals).
+export function checkArchive(c, me) {
+  if (!canUseCaseCentre(me) || me.role !== 'manager') return { allowed: false, message: 'Only a manager can archive cases.' }
+  if (c.archivedAt) return { allowed: false, message: 'This case is already archived.' }
+  if (c.pendingRequest) return { allowed: false, message: 'Decide or clear pending approval requests before archiving.' }
+  const readiness = closureReadiness(c)
+  if (!readiness.ready) return { allowed: false, message: `Resolve closure prerequisites first: ${readiness.items[0]}.` }
+  if (caseStage(c) !== 'closed') {
+    return { allowed: false, message: 'Complete the Closed & Audited workflow before archiving. Archiving does not replace closure.' }
+  }
+  return { allowed: true, message: '' }
+}
+
+export function wouldCreateCheckpointCycle(checkpoints, targetId, dependsOnId) {
+  if (!dependsOnId) return false
+  if (targetId && targetId === dependsOnId) return true
+  const byId = new Map((checkpoints ?? []).filter((cp) => !cp.withdrawnAt).map((cp) => [cp.id, cp]))
+  const seen = new Set(targetId ? [targetId] : [])
+  let cursor = dependsOnId
+  while (cursor) {
+    if (seen.has(cursor)) return true
+    seen.add(cursor)
+    cursor = byId.get(cursor)?.dependsOnId ?? null
+  }
+  return false
+}
+
+export function wouldCreateTaskCycle(tasks, taskId, depId) {
+  if (!depId) return false
+  if (taskId && taskId === depId) return true
+  const byId = new Map((tasks ?? []).map((t) => [t.id, t]))
+  const stack = [depId]
+  const seen = new Set()
+  while (stack.length) {
+    const cur = stack.pop()
+    if (cur === taskId) return true
+    if (seen.has(cur)) continue
+    seen.add(cur)
+    const node = byId.get(cur)
+    for (const next of node?.dependsOn ?? []) stack.push(next)
+  }
+  return false
+}
+
+// Deterministic Message-to-Task draft parser (requires user review & confirmation; never auto-creates tasks).
+export function extractTaskDraft(rawText, kase, teams = [], now = new Date()) {
+  const lower = String(rawText || '').toLowerCase()
+  const due = new Date(now.getTime() + 24 * 3_600_000)
+  let title = `Follow up on ${kase?.number || 'case'}`
+  let category = kase?.category || 'Resident Feedback'
+  let urgency = kase?.urgency || 'medium'
+  if (lower.includes('quote') || lower.includes('quotation') || lower.includes('contractor')) {
+    title = `Follow up with contractor on scope & quotation (${kase?.number || 'case'})`
+    category = 'Contractor'
+    urgency = 'high'
+  } else if (lower.includes('inspect') || lower.includes('seepage') || lower.includes('leak') || lower.includes('access')) {
+    title = `Schedule site inspection / unit access (${kase?.number || 'case'})`
+    category = 'Inspection'
+    urgency = 'high'
+  } else if (lower.includes('lift') || lower.includes('hazard') || lower.includes('safety')) {
+    title = `Urgent safety inspection & service verification (${kase?.number || 'case'})`
+    category = 'Maintenance'
+    urgency = 'critical'
+  } else if (lower.includes('call') || lower.includes('callback') || lower.includes('update')) {
+    title = `Complete resident callback & confirm outcome (${kase?.number || 'case'})`
+    category = 'Resident Feedback'
+  }
+  const team = teams.find((t) => t.id === kase?.teamId) ?? teams[0] ?? null
+  const officer = team?.officers?.find((o) => o.id === kase?.ownerId) ?? team?.officers?.[0] ?? null
+  return {
+    title,
+    category,
+    urgency,
+    teamId: team?.id ?? kase?.teamId ?? '',
+    ownerId: officer?.id ?? kase?.ownerId ?? '',
+    deadlineLocal: new Date(due.getTime() - due.getTimezoneOffset() * 60_000).toISOString().slice(0, 16),
+    caseNumber: kase?.number ?? '',
+    caseId: kase?.id ?? '',
+    dependsOnTaskId: '',
+  }
+}
+
 // Plain-English case brief, assembled by fixed templates from the case's own records.
 export function caseBrief(c, now = new Date()) {
   const followUps = detectFollowUps(c, now)
   const readiness = closureReadiness(c)
-  const done = (c.checkpoints ?? []).filter((cp) => cp.completed)
+  const done = activeCheckpoints(c).filter((cp) => cp.completed)
+  const evs = activeEvidence(c)
   return {
     summary: `${c.title} (${c.number}) at ${[c.block, c.unit].filter(Boolean).join(' ')}. ${c.description ?? ''}`.trim(),
     completed: done.map((cp) => cp.title),
@@ -181,16 +269,16 @@ export function caseBrief(c, now = new Date()) {
     nextSteps: [...new Set(followUps.map((f) => f.nextStep))],
     sources: [
       ...done.map((cp) => `Checkpoint: ${cp.title}`),
-      ...(c.evidence ?? []).filter((e) => e.status !== 'missing').map((e) => `Evidence: ${e.title}`),
+      ...evs.filter((e) => e.status !== 'missing').map((e) => `Evidence: ${e.title}`),
       ...(c.timeline ?? []).map((e) => `Timeline: ${e.title}`),
     ],
-    missing: (c.evidence ?? []).filter((e) => e.status === 'missing').map((e) => e.title),
+    missing: evs.filter((e) => e.status === 'missing').map((e) => e.title),
   }
 }
 
-// The four summary-card counts, from the same rules the lists use.
+// The four summary-card counts, from the same rules the lists use (excludes archived cases).
 export function caseSummary(cases, now = new Date()) {
-  const open = cases.filter((c) => caseStage(c) !== 'closed')
+  const open = cases.filter((c) => !c.archivedAt && caseStage(c) !== 'closed')
   return {
     open: open.length,
     followUps: open.reduce((n, c) => n + detectFollowUps(c, now).length, 0),
@@ -216,7 +304,7 @@ export function byPriority(cases, now = new Date()) {
 
 // Counts for the shift banner: open cases that are overdue, and due within the next 24 hours.
 export function shiftCounts(cases, now = new Date()) {
-  const open = cases.filter((c) => caseStage(c) !== 'closed')
+  const open = cases.filter((c) => !c.archivedAt && caseStage(c) !== 'closed')
   const tone = (c) => deadlineCountdown(c.deadline, now).tone
   return { overdue: open.filter((c) => tone(c) === 'overdue').length, dueSoon: open.filter((c) => tone(c) === 'soon').length }
 }
@@ -224,7 +312,8 @@ export function shiftCounts(cases, now = new Date()) {
 // Counts for Ask SyncAI's insights: numbers only (no titles, names, residents or notes), from the cases this person
 // can already see. The server rebuilds this from a fixed schema, so anything else added here is dropped there.
 export function caseInsights(cases, me, now = new Date()) {
-  const open = cases.filter((c) => caseStage(c) !== 'closed')
+  const active = cases.filter((c) => !c.archivedAt)
+  const open = active.filter((c) => caseStage(c) !== 'closed')
   const tally = (list, key) => list.reduce((acc, item) => ({ ...acc, [key(item)]: (acc[key(item)] ?? 0) + 1 }), {})
   const tone = (c) => deadlineCountdown(c.deadline, now).tone
   const findings = open.flatMap((c) => detectFollowUps(c, now))
@@ -238,10 +327,10 @@ export function caseInsights(cases, me, now = new Date()) {
       readyForClosure: open.filter((c) => caseStage(c) === 'ready_for_closure').length,
       closureItemsPending: open.reduce((n, c) => n + closureReadiness(c).items.length, 0),
       pendingRequests: open.filter((c) => c.pendingRequest).length,
-      closed: cases.length - open.length,
+      closed: active.length - open.length,
     },
     byUrgency: tally(open, (c) => c.urgency),
-    byStage: tally(cases, caseStage),
+    byStage: tally(active, caseStage),
     followUpsByRule: tally(findings, (f) => f.ruleId),
   }
   if (me.role === 'manager') {

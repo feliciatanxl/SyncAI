@@ -1,19 +1,22 @@
-// The case dialog's section tabs, ported from the prototype (prototype/js/pages/cases.js, renderJourney*Tab).
-// Layout and wording follow the prototype; buttons only appear where the client has a real action behind them.
+// Case dialog section tabs backed by real PostgreSQL API actions (with demo mode compatibility).
 import { useState } from 'react'
 import './caseTabs.css'
 import { MessageBar, MessageBarBody } from '@fluentui/react-components'
 import {
-  Add12Regular, ArrowRight16Regular, Chat12Regular, Checkmark12Regular, Checkmark16Regular, Clock12Regular, Clock16Regular, Copy16Regular,
-  Edit16Regular, Folder16Regular, Info16Regular, TextBulletListLtr16Regular, People16Regular, PersonAdd16Regular, Sparkle12Regular,
-  TableSimple16Regular, TargetArrow16Regular, Warning12Regular, Warning16Regular,
+  Add12Regular, ArrowDownload16Regular, ArrowRight16Regular, ArrowUpload16Regular, Chat12Regular, Checkmark12Regular, Checkmark16Regular,
+  Clock12Regular, Clock16Regular, Copy16Regular, Delete16Regular, Edit16Regular, Folder16Regular, Info16Regular,
+  People16Regular, PersonAdd16Regular, Sparkle12Regular, TableSimple16Regular, TargetArrow16Regular,
+  TextBulletListLtr16Regular, Warning12Regular, Warning16Regular,
 } from '@fluentui/react-icons'
-import { useLocale } from '../../lib/i18n.js'
-import { caseBrief, caseStage, closureReadiness, detectFollowUps } from './caseLogic.js'
-import { Countdown, fmtDate } from './CaseViews.jsx'
+import { useLocale, useT } from '../../lib/i18n.js'
+import { SINGAPORE } from '../../lib/time.js'
+import {
+  activeBlockers, activeCheckpoints, activeEvidence, caseBrief, caseStage, closureReadiness,
+  detectFollowUps, extractTaskDraft, wouldCreateCheckpointCycle, wouldCreateTaskCycle,
+} from './caseLogic.js'
+import { Countdown } from './CaseViews.jsx'
 import { explainFinding } from './followUpExplain.js'
 
-// Shared submit handling for the small forms: busy flag, error message, reset on success.
 export function useAction() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -35,46 +38,131 @@ export function useAction() {
 
 export const ErrorBar = ({ error }) => error && <MessageBar intent="error" className="case-form-error"><MessageBarBody>{error}</MessageBarBody></MessageBar>
 const byNewest = (list) => [...(list ?? [])].sort((a, b) => new Date(b.at) - new Date(a.at))
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 const copy = (text) => navigator.clipboard?.writeText(text).catch(() => {})
+const fmtSgDate = (iso, locale) => (iso ? new Date(iso).toLocaleString(locale, { timeZone: SINGAPORE, dateStyle: 'medium', timeStyle: 'short' }) : '')
+const toLocalInput = (iso) => {
+  if (!iso) return ''
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? '' : new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+}
+const toIso = (local) => (local ? new Date(local).toISOString() : null)
 
 const NOTE_CATEGORIES = ['Inspection Update', 'Resident Contact', 'Contractor Follow-up', 'Site Observation', 'Repair Progress']
+const PARTY_TYPES = ['resident', 'contractor', 'agency', 'internal']
+const CHECKPOINT_KINDS = ['inspection', 'resident', 'contractor', 'appointment', 'other']
+const EVIDENCE_TYPES = ['Photo', 'Document', 'Report', 'Inspection Report', 'Completion Record', 'Resident Acknowledgement']
+const COMM_CHANNELS = ['Phone', 'Email', 'SMS', 'In person', 'WhatsApp (manual)', 'Teams (manual)', 'Telegram (manual)']
+const COMM_OUTCOMES = ['', 'Connected', 'No answer', 'Left message', 'Confirmed', 'Pending reply', 'Escalated']
+const EVIDENCE_TYPE = { Photo: 'Inspection Photo', Document: 'Document', Report: 'Inspection Report' }
 
-export function TimelineTab({ kase, actions }) {
+export function TimelineTab({ kase, actions, integrations }) {
+  const t = useT()
   const locale = useLocale()
   const [category, setCategory] = useState(NOTE_CATEGORIES[0])
   const [text, setText] = useState('')
   const { busy, error, run } = useAction()
   const events = byNewest(kase.timeline)
+  const locked = Boolean(kase.archivedAt)
+  const cps = activeCheckpoints(kase)
+  const cpTitle = (id) => cps.find((c) => c.id === id)?.title
+  const cpDeps = cps.filter((cp) => cp.dependsOnId || cps.some((other) => other.dependsOnId === cp.id))
+  const tasks = kase.taskRefs ?? []
+  const tasksApiReady = integrations?.tasksApi === true
+
   const submit = async (e) => {
     e.preventDefault()
+    if (!actions?.addNote) return
     if (await run(() => actions.addNote(kase.id, `${category}: ${text.trim()}`))) setText('')
   }
+
   return (
     <div className="pt-stack">
-      <div className="pt-box">
-        <div className="pt-row pt-mb8">
-          <strong className="pt-title-sm"><Edit16Regular /> Add Operational Progress Note</strong>
-          <span className="small muted">Updates case timeline &amp; shared audit state</span>
-        </div>
-        <form className="pt-form" onSubmit={submit}>
-          <select className="pt-input pt-select" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Note category">
-            {NOTE_CATEGORIES.map((c) => <option key={c}>{c}</option>)}
-          </select>
-          <textarea className="pt-input" rows={2} required value={text} onChange={(e) => setText(e.target.value)} aria-label="Progress note"
-            placeholder="Record progress note (e.g. resident access confirmed, repair completed, water tested)..." />
-          <div className="pt-actions-end">
-            <button type="submit" className="pt-btn pt-primary" disabled={busy || !text.trim()}><Add12Regular /> Add Note to Timeline</button>
+      {!locked && (
+        <div className="pt-box">
+          <div className="pt-row pt-mb8">
+            <strong className="pt-title-sm"><Edit16Regular /> {t('cases.tab.notesTitle')}</strong>
+            <span className="small muted">{t('cases.tab.notesSub')}</span>
           </div>
-          <ErrorBar error={error} />
-        </form>
+          <form className="pt-form" onSubmit={submit}>
+            <select className="pt-input pt-select" value={category} onChange={(e) => setCategory(e.target.value)} aria-label={t('cases.tab.notesCategory')}>
+              {NOTE_CATEGORIES.map((c) => <option key={c}>{c}</option>)}
+            </select>
+            <textarea
+              className="pt-input"
+              rows={2}
+              required
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              aria-label="Progress note"
+              placeholder={t('cases.tab.notesPlaceholder')}
+            />
+            <div className="pt-actions-end">
+              <button type="submit" className="pt-btn pt-primary" disabled={busy || !text.trim()}>
+                <Add12Regular /> {t('cases.tab.notesSubmit')}
+              </button>
+            </div>
+            <ErrorBar error={error} />
+          </form>
+        </div>
+      )}
+
+      <div className="pt-section">
+        <div className="pt-row pt-mb8">
+          <div>
+            <h4 className="pt-h4">{t('cases.tab.tasksTitle')}</h4>
+            <p className="small muted pt-mt2">{t('cases.tab.tasksSub')}</p>
+          </div>
+          <span className="pt-tag pt-tag-neutral">{tasks.length}</span>
+        </div>
+        {cpDeps.length > 0 && (
+          <ul className="pt-ul pt-mb10">
+            {cpDeps.map((cp) => {
+              const downstream = cps.filter((d) => d.dependsOnId === cp.id).map((d) => d.title)
+              return (
+                <li key={cp.id} className="pt-cp pt-cp-sm">
+                  <div className="pt-fs13">
+                    <strong>{cp.title}</strong>
+                    {cp.dependsOnId && <div className="small muted">↑ {t('cases.tab.cpDependsLabel', { title: cpTitle(cp.dependsOnId) || cp.dependsOnId })}</div>}
+                    {downstream.length > 0 && <div className="small muted">↓ Unblocks: {downstream.join(', ')}</div>}
+                  </div>
+                  <span className={`pt-tag ${cp.completed ? 'pt-tag-ok' : 'pt-tag-warn'}`}>{cp.completed ? t('cases.done') : t('cases.notDone')}</span>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        {tasks.length === 0 ? (
+          <p className="small muted pt-m0">
+            {t('cases.tab.tasksNone')}{!tasksApiReady ? ` ${t('cases.tasksUnavailable')}` : ''}
+          </p>
+        ) : (
+          <ul className="pt-ul">
+            {tasks.map((task) => {
+              const upstream = (task.dependsOn ?? []).map((id) => tasks.find((x) => x.id === id)?.title || id)
+              const downstream = tasks.filter((x) => (x.dependsOn ?? []).includes(task.id)).map((x) => x.title)
+              const hasCycle = (task.dependsOn ?? []).some((d) => wouldCreateTaskCycle(tasks, task.id, d))
+              return (
+                <li key={task.id} className="pt-cp pt-cp-sm">
+                  <div>
+                    <strong className="pt-fs13">{task.title}</strong>
+                    {upstream.length > 0 && <div className="small muted">↑ Upstream: {upstream.join(', ')}</div>}
+                    {downstream.length > 0 && <div className="small muted">↓ Downstream: {downstream.join(', ')}</div>}
+                    {hasCycle && <span className="pt-tag pt-tag-bad">Circular dependency</span>}
+                  </div>
+                  <span className="pt-tag pt-tag-neutral">{task.status}</span>
+                </li>
+              )
+            })}
+          </ul>
+        )}
       </div>
+
       <div className="pt-row">
-        <p className="small muted pt-m0">Chronological history of inspections, resident contacts, and contractor updates.</p>
-        <span className="small muted">{plural(events.length, 'recorded event')}</span>
+        <p className="small muted pt-m0">{t('cases.tab.notesLead')}</p>
+        <span className="small muted">{t('cases.tab.notesCount', { n: events.length })}</span>
       </div>
       {events.length === 0 ? (
-        <div className="pt-empty-dashed"><p className="muted pt-m0">No case updates have been recorded yet.</p></div>
+        <div className="pt-empty-dashed"><p className="muted pt-m0">{t('cases.tab.notesEmpty')}</p></div>
       ) : (
         <div className="pt-timeline">
           {events.map((ev) => (
@@ -82,10 +170,10 @@ export function TimelineTab({ kase, actions }) {
               <span className="pt-dot" aria-hidden="true" />
               <div className="pt-row pt-baseline">
                 <strong className="pt-fs14">{ev.title}</strong>
-                <span className="small muted">{fmtDate(ev.at, locale)}</span>
+                <span className="small muted">{fmtSgDate(ev.at, locale)}</span>
               </div>
               {ev.summary && <p className="small pt-fg2 pt-mt4">{ev.summary}</p>}
-              <span className="small muted pt-fs12">Source: {ev.source || 'SyncAI'} · Officer: {ev.actor}</span>
+              <span className="small muted pt-fs12">{t('cases.source', { source: ev.source || 'SyncAI' })} · {ev.actor}</span>
             </div>
           ))}
         </div>
@@ -94,37 +182,208 @@ export function TimelineTab({ kase, actions }) {
   )
 }
 
-export function BlockersTab({ kase }) {
+export function BlockersTab({ kase, actions, focusTarget, onClearFocus }) {
+  const t = useT()
   const locale = useLocale()
-  const blockers = kase.blockers ?? []
+  const all = kase.blockers ?? []
+  const blockers = all.filter((b) => !b.withdrawnAt)
+  const withdrawn = all.filter((b) => b.withdrawnAt)
+  const locked = Boolean(kase.archivedAt) || caseStage(kase) === 'closed'
+  const [showAdd, setShowAdd] = useState(false)
+  const [addForm, setAddForm] = useState({ title: '', responsibleParty: '', partyType: 'contractor', due: '', suggestedAction: '' })
+  const [editId, setEditId] = useState(null)
+  const [editForm, setEditForm] = useState({ title: '', responsibleParty: '', partyType: 'contractor', due: '', suggestedAction: '', reason: '' })
+  const [resolveId, setResolveId] = useState(focusTarget?.type === 'blocker' ? focusTarget.id : null)
+  const [resolveNote, setResolveNote] = useState('')
+  const [withdrawId, setWithdrawId] = useState(null)
+  const [withdrawReason, setWithdrawReason] = useState('')
+  const { busy, error, run } = useAction()
+
+  const addSubmit = async (e) => {
+    e.preventDefault()
+    if (!actions?.addBlocker) return
+    const ok = await run(() => actions.addBlocker(kase.id, { ...addForm, due: toIso(addForm.due) }))
+    if (ok) { setAddForm({ title: '', responsibleParty: '', partyType: 'contractor', due: '', suggestedAction: '' }); setShowAdd(false) }
+  }
+
+  const startEdit = (b) => {
+    setEditId(b.id)
+    setResolveId(null)
+    setWithdrawId(null)
+    setEditForm({ title: b.title, responsibleParty: b.responsibleParty || '', partyType: b.partyType || 'internal', due: toLocalInput(b.due), suggestedAction: b.suggestedAction || '', reason: '' })
+  }
+
+  const editSubmit = async (e, id) => {
+    e.preventDefault()
+    if (!actions?.updateBlocker) return
+    if (await run(() => actions.updateBlocker(kase.id, id, { ...editForm, due: toIso(editForm.due) }))) setEditId(null)
+  }
+
+  const resolveSubmit = async (e, id) => {
+    e.preventDefault()
+    if (!actions?.resolveBlocker) return
+    if (await run(() => actions.resolveBlocker(kase.id, id, resolveNote))) {
+      setResolveId(null); setResolveNote(''); onClearFocus?.()
+    }
+  }
+
+  const withdrawSubmit = async (e, id) => {
+    e.preventDefault()
+    if (!actions?.withdrawBlocker) return
+    if (await run(() => actions.withdrawBlocker(kase.id, id, withdrawReason))) {
+      setWithdrawId(null); setWithdrawReason('')
+    }
+  }
+
   return (
     <div className="pt-stack">
       <div className="pt-row">
-        <p className="small muted pt-m0">External blockers preventing case resolution (e.g. resident access, contractor quotes).</p>
-        <span className="small muted">{blockers.filter((b) => !b.resolved).length} active blocker(s)</span>
+        <div>
+          <p className="small muted pt-m0">{t('cases.tab.blockersLead')}</p>
+          <span className="small muted">{t('cases.tab.blockersCount', { n: activeBlockers(kase).length })}</span>
+        </div>
+        {!locked && actions?.addBlocker && (
+          <button type="button" className="pt-btn pt-primary" onClick={() => setShowAdd((v) => !v)}>
+            <Add12Regular /> {t('cases.tab.blockerAdd')}
+          </button>
+        )}
       </div>
+
+      {showAdd && (
+        <form className="pt-box pt-form" onSubmit={addSubmit}>
+          <div className="pt-grid2">
+            <label className="pt-field"><span className="small muted">{t('cases.tab.blockerTitle')}</span>
+              <input className="pt-input" value={addForm.title} onChange={(e) => setAddForm((f) => ({ ...f, title: e.target.value }))} maxLength={200} required />
+            </label>
+            <label className="pt-field"><span className="small muted">{t('cases.tab.blockerParty')}</span>
+              <input className="pt-input" value={addForm.responsibleParty} onChange={(e) => setAddForm((f) => ({ ...f, responsibleParty: e.target.value }))} maxLength={120} />
+            </label>
+            <label className="pt-field"><span className="small muted">{t('cases.tab.blockerType')}</span>
+              <select className="pt-input" value={addForm.partyType} onChange={(e) => setAddForm((f) => ({ ...f, partyType: e.target.value }))}>
+                {PARTY_TYPES.map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </label>
+            <label className="pt-field"><span className="small muted">{t('cases.tab.blockerDue')}</span>
+              <input type="datetime-local" className="pt-input" value={addForm.due} onChange={(e) => setAddForm((f) => ({ ...f, due: e.target.value }))} />
+            </label>
+          </div>
+          <label className="pt-field"><span className="small muted">{t('cases.tab.blockerNext')}</span>
+            <input className="pt-input" value={addForm.suggestedAction} onChange={(e) => setAddForm((f) => ({ ...f, suggestedAction: e.target.value }))} maxLength={500} />
+          </label>
+          <div className="pt-actions-end">
+            <button type="button" className="pt-btn pt-subtle" onClick={() => setShowAdd(false)}>{t('cases.common.cancel')}</button>
+            <button type="submit" className="pt-btn pt-primary" disabled={busy || !addForm.title.trim()}>{t('cases.tab.blockerAdd')}</button>
+          </div>
+          <ErrorBar error={error} />
+        </form>
+      )}
+
       {blockers.length === 0 ? (
         <div className="pt-callout-ok">
-          <strong>No active blockers recorded.</strong>
-          <p className="small">This case is flowing through operational milestones without external hold-ups.</p>
+          <strong>{t('cases.noBlockers')}</strong>
         </div>
       ) : blockers.map((b) => (
         <div key={b.id} className={`pt-card pt-edge ${b.resolved ? 'pt-edge-ok' : 'pt-edge-bad'}`}>
           <div className="pt-row">
             <strong className="pt-fs15">{b.title}</strong>
-            <span className={`pt-tag ${b.resolved ? 'pt-tag-ok' : 'pt-tag-bad'}`}>{b.resolved ? 'Resolved' : 'Active Blocker'}</span>
+            <span className={`pt-tag ${b.resolved ? 'pt-tag-ok' : 'pt-tag-bad'}`}>{b.resolved ? t('cases.resolved') : t('cases.active')}</span>
           </div>
           <div className="small muted">
-            <strong>Recorded:</strong> {b.recordedAt ? fmtDate(b.recordedAt, locale) : '—'} · <strong>Party:</strong> {b.responsibleParty || 'External Specialist'}
+            <strong>{t('cases.tab.blockerParty')}:</strong> {b.responsibleParty || b.partyType || '—'}
+            {b.recordedAt ? ` · ${fmtSgDate(b.recordedAt, locale)}` : ''}
+            {b.due ? ` · ${t('cases.due')}: ${fmtSgDate(b.due, locale)}` : ''}
           </div>
-          <p className="small pt-m0"><strong>Action needed:</strong> {b.suggestedAction || 'Awaiting contractor or resident response.'}</p>
+          {b.suggestedAction && <p className="small pt-m0"><strong>{t('cases.tab.blockerNext')}:</strong> {b.suggestedAction}</p>}
+          {b.resolved && b.resolutionNote && <p className="small pt-ok pt-m0"><strong>{t('cases.tab.blockerResolveNote')}:</strong> {b.resolutionNote}</p>}
+
+          {!locked && !b.resolved && (
+            <div className="pt-inline8 pt-mt4">
+              {actions?.resolveBlocker && (
+                <button type="button" className="pt-btn pt-primary" onClick={() => { setResolveId(resolveId === b.id ? null : b.id); setEditId(null); setWithdrawId(null) }}>
+                  <Checkmark12Regular /> {t('cases.tab.blockerResolve')}
+                </button>
+              )}
+              {actions?.updateBlocker && (
+                <button type="button" className="pt-btn pt-secondary" onClick={() => (editId === b.id ? setEditId(null) : startEdit(b))}>
+                  <Edit16Regular /> {t('cases.common.edit')}
+                </button>
+              )}
+              {actions?.withdrawBlocker && (
+                <button type="button" className="pt-btn pt-subtle" onClick={() => { setWithdrawId(withdrawId === b.id ? null : b.id); setEditId(null); setResolveId(null) }}>
+                  <Delete16Regular /> {t('cases.common.withdraw')}
+                </button>
+              )}
+            </div>
+          )}
+
+          {resolveId === b.id && (
+            <form className="pt-box pt-form pt-mt8" onSubmit={(e) => resolveSubmit(e, b.id)}>
+              <label className="pt-field"><span className="small muted">{t('cases.tab.blockerResolveNote')}</span>
+                <textarea className="pt-input" rows={2} required value={resolveNote} onChange={(e) => setResolveNote(e.target.value)} maxLength={500} />
+              </label>
+              <div className="pt-actions-end">
+                <button type="button" className="pt-btn pt-subtle" onClick={() => setResolveId(null)}>{t('cases.common.cancel')}</button>
+                <button type="submit" className="pt-btn pt-primary" disabled={busy || !resolveNote.trim()}>{t('cases.tab.blockerResolve')}</button>
+              </div>
+              <ErrorBar error={error} />
+            </form>
+          )}
+
+          {editId === b.id && (
+            <form className="pt-box pt-form pt-mt8" onSubmit={(e) => editSubmit(e, b.id)}>
+              <div className="pt-grid2">
+                <label className="pt-field"><span className="small muted">{t('cases.tab.blockerTitle')}</span>
+                  <input className="pt-input" value={editForm.title} onChange={(e) => setEditForm((f) => ({ ...f, title: e.target.value }))} required />
+                </label>
+                <label className="pt-field"><span className="small muted">{t('cases.tab.blockerParty')}</span>
+                  <input className="pt-input" value={editForm.responsibleParty} onChange={(e) => setEditForm((f) => ({ ...f, responsibleParty: e.target.value }))} />
+                </label>
+                <label className="pt-field"><span className="small muted">{t('cases.tab.blockerType')}</span>
+                  <select className="pt-input" value={editForm.partyType} onChange={(e) => setEditForm((f) => ({ ...f, partyType: e.target.value }))}>
+                    {PARTY_TYPES.map((p) => <option key={p} value={p}>{p}</option>)}
+                  </select>
+                </label>
+                <label className="pt-field"><span className="small muted">{t('cases.tab.blockerDue')}</span>
+                  <input type="datetime-local" className="pt-input" value={editForm.due} onChange={(e) => setEditForm((f) => ({ ...f, due: e.target.value }))} />
+                </label>
+              </div>
+              <div className="pt-actions-end">
+                <button type="button" className="pt-btn pt-subtle" onClick={() => setEditId(null)}>{t('cases.common.cancel')}</button>
+                <button type="submit" className="pt-btn pt-primary" disabled={busy || !editForm.title.trim()}>{t('cases.common.save')}</button>
+              </div>
+              <ErrorBar error={error} />
+            </form>
+          )}
+
+          {withdrawId === b.id && (
+            <form className="pt-box pt-form pt-mt8" onSubmit={(e) => withdrawSubmit(e, b.id)}>
+              <label className="pt-field"><span className="small muted">{t('cases.common.reason')}</span>
+                <input className="pt-input" value={withdrawReason} onChange={(e) => setWithdrawReason(e.target.value)} required maxLength={500} />
+              </label>
+              <div className="pt-actions-end">
+                <button type="button" className="pt-btn pt-subtle" onClick={() => setWithdrawId(null)}>{t('cases.common.cancel')}</button>
+                <button type="submit" className="pt-btn pt-primary" disabled={busy || !withdrawReason.trim()}>{t('cases.common.withdraw')}</button>
+              </div>
+              <ErrorBar error={error} />
+            </form>
+          )}
         </div>
       ))}
+
+      {withdrawn.length > 0 && (
+        <details className="pt-box">
+          <summary className="small muted">{t('cases.tab.blockerWithdrawn', { n: withdrawn.length })}</summary>
+          <ul className="pt-ul pt-mt8">
+            {withdrawn.map((b) => (
+              <li key={b.id} className="small muted">{b.title} — {b.withdrawReason}</li>
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   )
 }
 
-// closureReadiness() item text → the prototype's typed rows with a shortcut to the tab that fixes it.
 function readinessRow(item) {
   if (item.startsWith('Resolve blocker: ')) return { type: 'Active Blocker', tone: 'bad', Icon: Warning12Regular, text: item.slice(17), tab: 'blockers', go: 'Resolve in Blockers →' }
   if (item.startsWith('Upload required evidence: ')) return { type: 'Missing Evidence', tone: 'bad', Icon: Folder16Regular, text: item.slice(26), tab: 'evidence', go: 'Upload in Evidence →' }
@@ -132,69 +391,282 @@ function readinessRow(item) {
   return { type: 'Prerequisite', tone: 'warn', Icon: Checkmark12Regular, text: item.replace(/^Complete: /, '') }
 }
 
-export function ReadinessTab({ kase, onTab }) {
+export function ReadinessTab({ kase, me, onTab, actions, focusTarget, onClearFocus }) {
+  const t = useT()
+  const locale = useLocale()
   const r = closureReadiness(kase)
-  const checkpoints = kase.checkpoints ?? []
-  const evidence = kase.evidence ?? []
+  const allCheckpoints = kase.checkpoints ?? []
+  const checkpoints = allCheckpoints.filter((cp) => !cp.withdrawnAt)
+  const withdrawn = allCheckpoints.filter((cp) => cp.withdrawnAt)
+  const evidence = activeEvidence(kase)
+  const isManager = me?.role === 'manager'
+  const locked = Boolean(kase.archivedAt) || caseStage(kase) === 'closed'
   const pendingClosure = kase.pendingRequest?.type === 'closure'
+
+  const [showAdd, setShowAdd] = useState(false)
+  const [addForm, setAddForm] = useState({ kind: 'inspection', title: '', due: '', requiredForClosure: true, requiresManager: false, dependsOnId: '' })
+  const [activeCpId, setActiveCpId] = useState(focusTarget?.type === 'checkpoint' ? focusTarget.id : null)
+  const [cpMode, setCpMode] = useState(focusTarget?.type === 'checkpoint' ? 'complete' : null)
+  const [cpNote, setCpNote] = useState('')
+  const [editForm, setEditForm] = useState({ kind: 'other', title: '', due: '', requiredForClosure: true, requiresManager: false, dependsOnId: '', reason: '' })
+  const { busy, error, run } = useAction()
+
+  const cpTitle = (id) => checkpoints.find((c) => c.id === id)?.title
+
+  const addSubmit = async (e) => {
+    e.preventDefault()
+    if (!actions?.addCheckpoint) return
+    const ok = await run(() => actions.addCheckpoint(kase.id, {
+      ...addForm, due: toIso(addForm.due), dependsOnId: addForm.dependsOnId || null,
+    }))
+    if (ok) { setAddForm({ kind: 'inspection', title: '', due: '', requiredForClosure: true, requiresManager: false, dependsOnId: '' }); setShowAdd(false) }
+  }
+
+  const completeSubmit = async (e, cp) => {
+    e.preventDefault()
+    if (!actions?.completeCheckpoint) return
+    const nextCompleted = !cp.completed
+    const ok = await run(() => actions.completeCheckpoint(kase.id, cp.id, {
+      completed: nextCompleted, notes: nextCompleted ? cpNote : '', reason: nextCompleted ? '' : cpNote,
+    }))
+    if (ok) { setActiveCpId(null); setCpMode(null); setCpNote(''); onClearFocus?.() }
+  }
+
+  const editSubmit = async (e, cp) => {
+    e.preventDefault()
+    if (!actions?.updateCheckpoint) return
+    const ok = await run(() => actions.updateCheckpoint(kase.id, cp.id, {
+      ...editForm, due: toIso(editForm.due), dependsOnId: editForm.dependsOnId || null,
+    }))
+    if (ok) { setActiveCpId(null); setCpMode(null) }
+  }
+
+  const withdrawSubmit = async (e, cp) => {
+    e.preventDefault()
+    if (!actions?.withdrawCheckpoint) return
+    const ok = await run(() => actions.withdrawCheckpoint(kase.id, cp.id, cpNote))
+    if (ok) { setActiveCpId(null); setCpMode(null); setCpNote('') }
+  }
+
+  const openMode = (cp, mode) => {
+    if (activeCpId === cp.id && cpMode === mode) { setActiveCpId(null); setCpMode(null); return }
+    setActiveCpId(cp.id)
+    setCpMode(mode)
+    setCpNote('')
+    if (mode === 'edit') {
+      setEditForm({
+        kind: cp.kind || 'other', title: cp.title, due: toLocalInput(cp.due),
+        requiredForClosure: Boolean(cp.requiredForClosure), requiresManager: Boolean(cp.requiresManager),
+        dependsOnId: cp.dependsOnId || '', reason: '',
+      })
+    }
+  }
+
   return (
     <div className="pt-stack pt-gap16">
       {pendingClosure && (
-        <div className="pt-callout-warn"><Clock16Regular /> <span><strong>Closure Sign-Off Submitted:</strong> Awaiting formal manager sign-off.</span></div>
+        <div className="pt-callout-warn"><Clock16Regular /> <span><strong>{t('cases.req.closure')}</strong></span></div>
       )}
       <div className={`pt-ready ${r.ready ? 'is-ready' : ''}`}>
         <div className="pt-row">
           <strong className="pt-ready-title">
             {r.ready ? <Checkmark16Regular /> : <Warning16Regular />}
-            {r.ready ? 'All Checkpoints Satisfied — Ready for Closure' : `Closure Incomplete — ${r.items.length} Requirements Outstanding`}
+            {r.ready ? t('cases.closure.ready') : t('cases.closure.notReady', { n: r.items.length })}
           </strong>
-          <span className={`pt-tag ${r.ready ? 'pt-tag-ok' : 'pt-tag-warn'} pt-bold`}>{r.ready ? 'Compliant & Ready' : `${r.items.length} Incomplete`}</span>
+          <span className={`pt-tag ${r.ready ? 'pt-tag-ok' : 'pt-tag-warn'} pt-bold`}>{r.ready ? t('cases.ws.ready') : `${r.items.length}`}</span>
         </div>
-        {r.ready ? (
-          <p className="small pt-mt8">All statutory and operational requirements verified. Case is fully compliant and eligible for manager sign-off.</p>
-        ) : (
-          <>
-            <p className="small pt-ready-lead">The following mandatory criteria must be resolved before this case can be closed:</p>
-            <div className="pt-list6">
-              {r.items.map((item) => {
-                const row = readinessRow(item)
-                return (
-                  <div key={item} className="pt-req">
-                    <div className="pt-req-main">
-                      <span className={`pt-tag pt-tag-${row.tone} pt-tag-xs`}><row.Icon /> {row.type}</span>
-                      <span className="pt-req-text">{row.text}</span>
-                    </div>
-                    {row.tab
-                      ? <button type="button" className="pt-btn pt-subtle pt-link" onClick={() => onTab(row.tab)}>{row.go}</button>
-                      : <span className="small muted pt-fs115">Check off below ↓</span>}
+        {!r.ready && (
+          <div className="pt-list6 pt-mt8">
+            {r.items.map((item) => {
+              const row = readinessRow(item)
+              return (
+                <div key={item} className="pt-req">
+                  <div className="pt-req-main">
+                    <span className={`pt-tag pt-tag-${row.tone} pt-tag-xs`}><row.Icon /> {row.type}</span>
+                    <span className="pt-req-text">{row.text}</span>
                   </div>
-                )
-              })}
-            </div>
-          </>
+                  {row.tab && <button type="button" className="pt-btn pt-subtle pt-link" onClick={() => onTab(row.tab)}>{row.go}</button>}
+                </div>
+              )
+            })}
+          </div>
         )}
       </div>
+
       <div>
         <div className="pt-row pt-mb8">
-          <h3 className="pt-h3">Progress Checkpoints</h3>
-          <span className="small muted">{checkpoints.filter((cp) => cp.completed).length} / {checkpoints.length} complete</span>
+          <h3 className="pt-h3">{t('cases.tab.cpTitle')}</h3>
+          <div className="pt-inline8">
+            <span className="small muted">{checkpoints.filter((cp) => cp.completed).length} / {checkpoints.length}</span>
+            {!locked && actions?.addCheckpoint && (
+              <button type="button" className="pt-btn pt-primary" onClick={() => setShowAdd((v) => !v)}>
+                <Add12Regular /> {t('cases.tab.cpAdd')}
+              </button>
+            )}
+          </div>
         </div>
-        <ul className="pt-ul">
-          {checkpoints.map((cp) => (
-            <li key={cp.id} className="pt-cp">
-              {/* shortcut: read-only, the client has no checkpoint-toggle action yet; add one to the case service to enable. */}
-              <label className="pt-cp-label">
-                <input type="checkbox" checked={cp.completed} readOnly disabled />
-                <span className={cp.completed ? 'pt-done' : 'pt-bold5'}>{cp.title}</span>
+
+        {showAdd && (
+          <form className="pt-box pt-form pt-mb12" onSubmit={addSubmit}>
+            <div className="pt-grid2">
+              <label className="pt-field"><span className="small muted">{t('cases.tab.cpDesc')}</span>
+                <input className="pt-input" value={addForm.title} onChange={(e) => setAddForm((f) => ({ ...f, title: e.target.value }))} maxLength={200} required />
               </label>
-              <span className={`pt-tag ${cp.completed ? 'pt-tag-ok' : 'pt-tag-neutral'}`}>{cp.completed ? 'Completed' : 'Pending'}</span>
-            </li>
-          ))}
+              <label className="pt-field"><span className="small muted">{t('cases.tab.cpKind')}</span>
+                <select className="pt-input" value={addForm.kind} onChange={(e) => setAddForm((f) => ({ ...f, kind: e.target.value }))}>
+                  {CHECKPOINT_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
+                </select>
+              </label>
+              <label className="pt-field"><span className="small muted">{t('cases.tab.cpDue')}</span>
+                <input type="datetime-local" className="pt-input" value={addForm.due} onChange={(e) => setAddForm((f) => ({ ...f, due: e.target.value }))} />
+              </label>
+              <label className="pt-field"><span className="small muted">{t('cases.tab.cpDependsOn')}</span>
+                <select className="pt-input" value={addForm.dependsOnId} onChange={(e) => setAddForm((f) => ({ ...f, dependsOnId: e.target.value }))}>
+                  <option value="">{t('cases.tab.cpNoDep')}</option>
+                  {checkpoints.map((cp) => <option key={cp.id} value={cp.id}>{cp.title}</option>)}
+                </select>
+              </label>
+            </div>
+            <div className="pt-inline8">
+              <label className="small"><input type="checkbox" checked={addForm.requiredForClosure} onChange={(e) => setAddForm((f) => ({ ...f, requiredForClosure: e.target.checked }))} /> {t('cases.tab.cpReqClosure')}</label>
+              <label className="small"><input type="checkbox" checked={addForm.requiresManager} onChange={(e) => setAddForm((f) => ({ ...f, requiresManager: e.target.checked }))} /> {t('cases.tab.cpReqMgr')}</label>
+            </div>
+            <div className="pt-actions-end">
+              <button type="button" className="pt-btn pt-subtle" onClick={() => setShowAdd(false)}>{t('cases.common.cancel')}</button>
+              <button type="submit" className="pt-btn pt-primary" disabled={busy || !addForm.title.trim()}>{t('cases.tab.cpAdd')}</button>
+            </div>
+            <ErrorBar error={error} />
+          </form>
+        )}
+
+        <ul className="pt-ul">
+          {checkpoints.map((cp) => {
+            const prereq = cp.dependsOnId ? checkpoints.find((x) => x.id === cp.dependsOnId) : null
+            const blockedByDep = prereq && !prereq.completed
+            const needsMgrBlock = cp.requiresManager && !isManager
+            const canWithdraw = !cp.requiredForClosure || isManager
+            const active = activeCpId === cp.id
+            return (
+              <li key={cp.id} className="pt-section">
+                <div className="pt-row">
+                  <div>
+                    <span className={cp.completed ? 'pt-done' : 'pt-bold6'}>{cp.title}</span>
+                    <div className="small muted">
+                      {cp.kind}{cp.due ? ` · ${fmtSgDate(cp.due, locale)}` : ''}
+                      {cp.requiredForClosure ? ` · ★ ${t('cases.ev.required')}` : ''}
+                      {cp.requiresManager ? ` · ${t('cases.tab.cpReqMgr')}` : ''}
+                    </div>
+                    {prereq && <div className="small muted">{t('cases.tab.cpDependsLabel', { title: prereq.title })}</div>}
+                    {cp.completed && cp.completionNotes && <div className="small pt-ok">{cp.completionNotes}</div>}
+                  </div>
+                  <span className={`pt-tag ${cp.completed ? 'pt-tag-ok' : 'pt-tag-neutral'}`}>{cp.completed ? t('cases.done') : t('cases.notDone')}</span>
+                </div>
+
+                {!locked && actions?.completeCheckpoint && (
+                  <div className="pt-inline8 pt-mt8">
+                    {!cp.completed ? (
+                      <button type="button" className="pt-btn pt-primary" disabled={blockedByDep || needsMgrBlock} onClick={() => openMode(cp, 'complete')}>
+                        <Checkmark12Regular /> {t('cases.tab.cpComplete')}
+                      </button>
+                    ) : (
+                      <button type="button" className="pt-btn pt-secondary" disabled={needsMgrBlock} onClick={() => openMode(cp, 'complete')}>
+                        {t('cases.tab.cpReopen')}
+                      </button>
+                    )}
+                    {actions?.updateCheckpoint && (
+                      <button type="button" className="pt-btn pt-secondary" onClick={() => openMode(cp, 'edit')}><Edit16Regular /> {t('cases.common.edit')}</button>
+                    )}
+                    {actions?.withdrawCheckpoint && canWithdraw && (
+                      <button type="button" className="pt-btn pt-subtle" onClick={() => openMode(cp, 'withdraw')}><Delete16Regular /> {t('cases.common.withdraw')}</button>
+                    )}
+                  </div>
+                )}
+
+                {active && cpMode === 'complete' && (
+                  <form className="pt-box pt-form pt-mt8" onSubmit={(e) => completeSubmit(e, cp)}>
+                    <label className="pt-field">
+                      <span className="small muted">{cp.completed ? t('cases.common.reason') : t('cases.tab.cpNotes')}</span>
+                      <input
+                        className="pt-input"
+                        value={cpNote}
+                        onChange={(e) => setCpNote(e.target.value)}
+                        required={cp.completed || cp.kind === 'inspection' || cp.requiresManager}
+                        maxLength={500}
+                      />
+                    </label>
+                    <div className="pt-actions-end">
+                      <button type="button" className="pt-btn pt-subtle" onClick={() => setActiveCpId(null)}>{t('cases.common.cancel')}</button>
+                      <button type="submit" className="pt-btn pt-primary" disabled={busy}>{cp.completed ? t('cases.tab.cpReopen') : t('cases.tab.cpComplete')}</button>
+                    </div>
+                    <ErrorBar error={error} />
+                  </form>
+                )}
+
+                {active && cpMode === 'edit' && (
+                  <form className="pt-box pt-form pt-mt8" onSubmit={(e) => editSubmit(e, cp)}>
+                    <div className="pt-grid2">
+                      <label className="pt-field"><span className="small muted">{t('cases.tab.cpDesc')}</span>
+                        <input className="pt-input" value={editForm.title} onChange={(e) => setEditForm((f) => ({ ...f, title: e.target.value }))} required />
+                      </label>
+                      <label className="pt-field"><span className="small muted">{t('cases.tab.cpDue')}</span>
+                        <input type="datetime-local" className="pt-input" value={editForm.due} onChange={(e) => setEditForm((f) => ({ ...f, due: e.target.value }))} />
+                      </label>
+                      <label className="pt-field"><span className="small muted">{t('cases.tab.cpDependsOn')}</span>
+                        <select className="pt-input" value={editForm.dependsOnId} onChange={(e) => setEditForm((f) => ({ ...f, dependsOnId: e.target.value }))}>
+                          <option value="">{t('cases.tab.cpNoDep')}</option>
+                          {checkpoints.filter((x) => x.id !== cp.id && !wouldCreateCheckpointCycle(checkpoints, cp.id, x.id)).map((x) => (
+                            <option key={x.id} value={x.id}>{cpTitle(x.id)}</option>
+                          ))}
+                        </select>
+                      </label>
+                      {isManager && (
+                        <label className="pt-field"><span className="small muted">{t('cases.common.reason')}</span>
+                          <input className="pt-input" value={editForm.reason} onChange={(e) => setEditForm((f) => ({ ...f, reason: e.target.value }))} />
+                        </label>
+                      )}
+                    </div>
+                    {isManager && (
+                      <div className="pt-inline8">
+                        <label className="small"><input type="checkbox" checked={editForm.requiredForClosure} onChange={(e) => setEditForm((f) => ({ ...f, requiredForClosure: e.target.checked }))} /> {t('cases.tab.cpReqClosure')}</label>
+                        <label className="small"><input type="checkbox" checked={editForm.requiresManager} onChange={(e) => setEditForm((f) => ({ ...f, requiresManager: e.target.checked }))} /> {t('cases.tab.cpReqMgr')}</label>
+                      </div>
+                    )}
+                    <div className="pt-actions-end">
+                      <button type="button" className="pt-btn pt-subtle" onClick={() => setActiveCpId(null)}>{t('cases.common.cancel')}</button>
+                      <button type="submit" className="pt-btn pt-primary" disabled={busy || !editForm.title.trim()}>{t('cases.common.save')}</button>
+                    </div>
+                    <ErrorBar error={error} />
+                  </form>
+                )}
+
+                {active && cpMode === 'withdraw' && (
+                  <form className="pt-box pt-form pt-mt8" onSubmit={(e) => withdrawSubmit(e, cp)}>
+                    <label className="pt-field"><span className="small muted">{t('cases.common.reason')}</span>
+                      <input className="pt-input" value={cpNote} onChange={(e) => setCpNote(e.target.value)} required maxLength={500} />
+                    </label>
+                    <div className="pt-actions-end">
+                      <button type="button" className="pt-btn pt-subtle" onClick={() => setActiveCpId(null)}>{t('cases.common.cancel')}</button>
+                      <button type="submit" className="pt-btn pt-primary" disabled={busy || !cpNote.trim()}>{t('cases.common.withdraw')}</button>
+                    </div>
+                    <ErrorBar error={error} />
+                  </form>
+                )}
+              </li>
+            )
+          })}
         </ul>
       </div>
+
+      {withdrawn.length > 0 && (
+        <details className="pt-box">
+          <summary className="small muted">{t('cases.tab.cpWithdrawn', { n: withdrawn.length })}</summary>
+          <ul className="pt-ul pt-mt8">{withdrawn.map((cp) => <li key={cp.id} className="small muted">{cp.title} — {cp.withdrawReason}</li>)}</ul>
+        </details>
+      )}
+
       {evidence.length > 0 && (
         <div>
-          <h3 className="pt-h3 pt-mb8">Evidence &amp; Documentation</h3>
+          <h3 className="pt-h3 pt-mb8">{t('cases.d.evidence')}</h3>
           <ul className="pt-ul">
             {evidence.map((e) => {
               const ok = e.status === 'verified'
@@ -204,7 +676,7 @@ export function ReadinessTab({ kase, onTab }) {
                     <span className={ok ? 'pt-ok' : 'pt-bad'}>{ok ? <Checkmark16Regular /> : <Warning16Regular />}</span>
                     <span className="pt-fs13">{e.title}</span>
                   </div>
-                  <span className={`pt-tag ${ok ? 'pt-tag-ok' : 'pt-tag-bad'}`}>{ok ? 'Verified' : 'Missing'}</span>
+                  <span className={`pt-tag ${ok ? 'pt-tag-ok' : 'pt-tag-bad'}`}>{t(`cases.ev.${e.status}`)}</span>
                 </li>
               )
             })}
@@ -215,58 +687,252 @@ export function ReadinessTab({ kase, onTab }) {
   )
 }
 
-const EVIDENCE_TYPE = { Photo: 'Inspection Photo', Document: 'Document', Report: 'Inspection Report' }
-
-export function EvidenceTab({ kase, me }) {
+export function EvidenceTab({ kase, me, actions, focusTarget, onClearFocus }) {
+  const t = useT()
   const locale = useLocale()
-  const evidence = kase.evidence ?? []
+  const all = kase.evidence ?? []
+  const evidence = all.filter((e) => !e.withdrawnAt)
+  const withdrawn = all.filter((e) => e.withdrawnAt)
+  const locked = Boolean(kase.archivedAt)
+  const isManager = me?.role === 'manager'
   const verified = evidence.filter((e) => e.status === 'verified').length
   const pending = evidence.filter((e) => e.status !== 'verified' && e.status !== 'rejected').length
+
+  const [form, setForm] = useState({ title: '', type: 'Photo', description: '', requiredForClosure: true, missingSlot: false })
+  const [selectedFile, setSelectedFile] = useState(null)
+  const [activeId, setActiveId] = useState(focusTarget?.type === 'evidence' ? focusTarget.id : null)
+  const [mode, setMode] = useState(focusTarget?.type === 'evidence' ? 'upload' : null)
+  const [slotFile, setSlotFile] = useState(null)
+  const [editForm, setEditForm] = useState({ title: '', description: '', type: 'Document', requiredForClosure: true, reason: '' })
+  const [reasonText, setReasonText] = useState('')
+  const { busy, error, run } = useAction()
+
+  const addSubmit = async (e) => {
+    e.preventDefault()
+    if (!actions?.addEvidence) return
+    let ok
+    if (selectedFile) {
+      const fd = new FormData()
+      fd.append('title', form.title.trim())
+      fd.append('description', form.description.trim())
+      fd.append('type', form.type)
+      fd.append('requiredForClosure', String(form.requiredForClosure))
+      fd.append('file', selectedFile)
+      ok = await run(() => actions.addEvidence(kase.id, fd))
+    } else {
+      ok = await run(() => actions.addEvidence(kase.id, {
+        title: form.title.trim(), description: form.description.trim(), type: form.type,
+        requiredForClosure: form.requiredForClosure, status: form.missingSlot ? 'missing' : undefined,
+      }))
+    }
+    if (ok) {
+      setForm({ title: '', type: 'Photo', description: '', requiredForClosure: true, missingSlot: false })
+      setSelectedFile(null)
+    }
+  }
+
+  const uploadSlotSubmit = async (e, evId) => {
+    e.preventDefault()
+    if (!actions?.uploadEvidenceFile || !slotFile) return
+    const fd = new FormData()
+    fd.append('file', slotFile)
+    if (await run(() => actions.uploadEvidenceFile(kase.id, evId, fd))) {
+      setActiveId(null); setMode(null); setSlotFile(null); onClearFocus?.()
+    }
+  }
+
+  const downloadFile = async (ev) => {
+    if (!actions?.downloadEvidenceFile) return
+    await run(async () => {
+      const { blob, fileName } = await actions.downloadEvidenceFile(kase.id, ev.id)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = fileName || ev.fileName || 'evidence'
+      document.body.append(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    })
+  }
+
+  const openCardMode = (ev, nextMode) => {
+    if (activeId === ev.id && mode === nextMode) { setActiveId(null); setMode(null); return }
+    setActiveId(ev.id)
+    setMode(nextMode)
+    setReasonText('')
+    setSlotFile(null)
+    if (nextMode === 'edit') {
+      setEditForm({ title: ev.title, description: ev.description || '', type: ev.type || 'Document', requiredForClosure: Boolean(ev.requiredForClosure), reason: '' })
+    }
+  }
+
   return (
     <div className="pt-stack pt-gap18">
       <div className="pt-box pt-row">
         <div>
-          <strong className="pt-fs15">Evidence &amp; Verification Vault</strong>
-          <p className="small muted pt-mt2">Mandatory documentation, inspection photos, and statutory completion sign-offs (#027).</p>
+          <strong className="pt-fs15">{t('cases.tab.evTitle')}</strong>
+          <p className="small muted pt-mt2">{t('cases.tab.evSub')}</p>
         </div>
         <div className="pt-inline8">
-          <span className="pt-tag pt-tag-ok">{verified} Verified</span>
-          <span className={`pt-tag ${pending > 0 ? 'pt-tag-warn' : 'pt-tag-neutral'}`}>{pending} Pending Review</span>
+          <span className="pt-tag pt-tag-ok">{verified} {t('cases.ev.verified')}</span>
+          <span className={`pt-tag ${pending > 0 ? 'pt-tag-warn' : 'pt-tag-neutral'}`}>{pending} {t('cases.ev.pending_review')}</span>
         </div>
       </div>
+
+      {!locked && actions?.addEvidence && (
+        <form className="pt-box pt-form" onSubmit={addSubmit}>
+          <strong className="pt-title-sm"><ArrowUpload16Regular /> {t('cases.tab.evAdd')}</strong>
+          <div className="pt-grid2">
+            <label className="pt-field"><span className="small muted">{t('cases.tab.evTitleField')}</span>
+              <input className="pt-input" value={form.title} onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))} maxLength={200} required />
+            </label>
+            <label className="pt-field"><span className="small muted">{t('cases.tab.evTypeField')}</span>
+              <select className="pt-input" value={form.type} onChange={(e) => setForm((f) => ({ ...f, type: e.target.value }))}>
+                {EVIDENCE_TYPES.map((tp) => <option key={tp} value={tp}>{tp}</option>)}
+              </select>
+            </label>
+          </div>
+          <label className="pt-field"><span className="small muted">{t('cases.tab.evDescField')}</span>
+            <textarea className="pt-input" rows={2} value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} maxLength={1000} />
+          </label>
+          <label className="pt-field"><span className="small muted">{t('cases.tab.evFileField')}</span>
+            <input
+              type="file"
+              accept=".jpg,.jpeg,.png,.webp,.pdf,.txt,image/jpeg,image/png,image/webp,application/pdf,text/plain"
+              onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+            />
+          </label>
+          <div className="pt-inline8">
+            <label className="small"><input type="checkbox" checked={form.requiredForClosure} onChange={(e) => setForm((f) => ({ ...f, requiredForClosure: e.target.checked }))} /> {t('cases.ev.required')}</label>
+            {!selectedFile && (
+              <label className="small"><input type="checkbox" checked={form.missingSlot} onChange={(e) => setForm((f) => ({ ...f, missingSlot: e.target.checked }))} /> {t('cases.tab.evMissingSlot')}</label>
+            )}
+          </div>
+          <div className="pt-actions-end">
+            <button type="submit" className="pt-btn pt-primary" disabled={busy || !form.title.trim() || (!selectedFile && !form.missingSlot)}>
+              <Add12Regular /> {t('cases.tab.evAdd')}
+            </button>
+          </div>
+          <ErrorBar error={error} />
+        </form>
+      )}
+
       <div>
         <div className="pt-row pt-baseline pt-mb12">
-          <h4 className="pt-h4"><Folder16Regular /> Attached Records ({evidence.length})</h4>
-          <span className="small muted pt-fs12">Verified on-site documentation and statutory inspection attachments</span>
+          <h4 className="pt-h4"><Folder16Regular /> {t('cases.d.evidence')} ({evidence.length})</h4>
         </div>
         {evidence.length === 0 ? (
-          <div className="pt-empty"><p className="muted small pt-m0">No evidence records attached yet.</p></div>
+          <div className="pt-empty"><p className="muted small pt-m0">{t('cases.noEvidence')}</p></div>
         ) : (
           <div className="pt-evidence-grid">
             {evidence.map((e) => {
               const ok = e.status === 'verified'
               const rejected = e.status === 'rejected'
               const state = ok ? 'ok' : rejected ? 'bad' : 'warn'
+              const active = activeId === e.id
+              const canWithdraw = isManager || (!ok && !e.requiredForClosure)
               return (
                 <div key={e.id} className={`pt-ev-card pt-ev-${state}`}>
                   <div>
                     <div className="pt-row pt-mb10">
-                      <span className={`pt-tag pt-tag-${state} pt-bold6`}>{ok ? '✓ Verified' : rejected ? '✗ Rejected' : e.status === 'missing' ? '⏳ Awaiting Upload' : '⏳ Pending Review'}</span>
+                      <span className={`pt-tag pt-tag-${state} pt-bold6`}>{t(`cases.ev.${e.status}`)}</span>
                       <span className="pt-tag pt-tag-neutral pt-pill">{EVIDENCE_TYPE[e.type] ?? e.type ?? 'Document'}</span>
                     </div>
                     <h5 className="pt-ev-title" title={e.title}>{e.title}</h5>
-                    <p className="small muted pt-fs12 pt-mb8">{e.fileName ? `${e.fileName}${e.size ? ` · ${e.size}` : ''}` : 'No file uploaded yet'}</p>
+                    {e.description && <p className="small pt-fg2 pt-mb8">{e.description}</p>}
+                    <p className="small muted pt-fs12 pt-mb8">{e.fileName ? `${e.fileName}${e.size ? ` · ${e.size}` : ''}` : t('cases.ev.notUploaded')}</p>
                   </div>
                   <div className="pt-ev-foot">
                     <div className="small muted pt-fs11">
                       <div>
-                        Uploaded by <strong>{e.uploadedBy || 'Property Officer'}</strong>{' '}
-                        {e.uploadedAt ? `on ${fmtDate(e.uploadedAt, locale)}` : <>· <em>Pending site upload</em></>}
+                        {e.uploadedBy || '—'} {e.uploadedAt ? `· ${fmtSgDate(e.uploadedAt, locale)}` : ''}
                       </div>
-                      {ok && e.verifiedBy && <div className="pt-ok pt-mt2">Verified by <strong>{e.verifiedBy}</strong></div>}
-                      {e.requiredForClosure && <div className="pt-brand pt-bold6 pt-mt2">★ Required for Case Closure</div>}
+                      {ok && e.verifiedBy && <div className="pt-ok pt-mt2">{t('cases.ev.verifiedBy', { name: e.verifiedBy })}</div>}
+                      {rejected && e.rejectionReason && <div className="pt-bad pt-mt2">{e.rejectedBy}: {e.rejectionReason}</div>}
+                      {e.requiredForClosure && <div className="pt-brand pt-bold6 pt-mt2">★ {t('cases.ev.required')}</div>}
                     </div>
-                    {!ok && !rejected && me?.role !== 'manager' && <span className="small muted pt-italic">Awaiting Manager sign-off</span>}
+
+                    <div className="pt-inline8">
+                      {e.hasFile && actions?.downloadEvidenceFile && (
+                        <button type="button" className="pt-btn pt-secondary" onClick={() => downloadFile(e)}>
+                          <ArrowDownload16Regular /> {t('cases.tab.evDownload')}
+                        </button>
+                      )}
+                      {!locked && (e.status === 'missing' || rejected) && actions?.uploadEvidenceFile && (
+                        <button type="button" className="pt-btn pt-primary" onClick={() => openCardMode(e, 'upload')}>
+                          <ArrowUpload16Regular /> {t('cases.tab.evUploadFile')}
+                        </button>
+                      )}
+                      {!locked && actions?.updateEvidence && (
+                        <button type="button" className="pt-btn pt-subtle" onClick={() => openCardMode(e, 'edit')}>
+                          <Edit16Regular /> {t('cases.common.edit')}
+                        </button>
+                      )}
+                      {!locked && isManager && e.hasFile && !ok && actions?.verifyEvidence && (
+                        <>
+                          <button type="button" className="pt-btn pt-primary" disabled={busy} onClick={() => run(() => actions.verifyEvidence(kase.id, e.id, 'verify', ''))}>
+                            <Checkmark12Regular /> {t('cases.tab.evVerify')}
+                          </button>
+                          <button type="button" className="pt-btn pt-secondary" onClick={() => openCardMode(e, 'reject')}>
+                            {t('cases.tab.evReject')}
+                          </button>
+                        </>
+                      )}
+                      {!locked && canWithdraw && actions?.withdrawEvidence && (
+                        <button type="button" className="pt-btn pt-subtle" onClick={() => openCardMode(e, 'withdraw')}>
+                          <Delete16Regular /> {t('cases.common.withdraw')}
+                        </button>
+                      )}
+                    </div>
+
+                    {active && mode === 'upload' && (
+                      <form className="pt-box pt-form" onSubmit={(ev) => uploadSlotSubmit(ev, e.id)}>
+                        <input type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.txt" required onChange={(ev) => setSlotFile(ev.target.files?.[0] ?? null)} />
+                        <div className="pt-actions-end">
+                          <button type="button" className="pt-btn pt-subtle" onClick={() => setActiveId(null)}>{t('cases.common.cancel')}</button>
+                          <button type="submit" className="pt-btn pt-primary" disabled={busy || !slotFile}>{t('cases.tab.evUploadFile')}</button>
+                        </div>
+                        <ErrorBar error={error} />
+                      </form>
+                    )}
+
+                    {active && mode === 'edit' && (
+                      <form className="pt-box pt-form" onSubmit={async (ev) => { ev.preventDefault(); if (await run(() => actions.updateEvidence(kase.id, e.id, editForm))) setActiveId(null) }}>
+                        <input className="pt-input" value={editForm.title} onChange={(ev) => setEditForm((f) => ({ ...f, title: ev.target.value }))} required />
+                        <textarea className="pt-input" rows={2} value={editForm.description} onChange={(ev) => setEditForm((f) => ({ ...f, description: ev.target.value }))} />
+                        {isManager && (
+                          <label className="small"><input type="checkbox" checked={editForm.requiredForClosure} onChange={(ev) => setEditForm((f) => ({ ...f, requiredForClosure: ev.target.checked }))} /> {t('cases.ev.required')}</label>
+                        )}
+                        <div className="pt-actions-end">
+                          <button type="button" className="pt-btn pt-subtle" onClick={() => setActiveId(null)}>{t('cases.common.cancel')}</button>
+                          <button type="submit" className="pt-btn pt-primary" disabled={busy || !editForm.title.trim()}>{t('cases.common.save')}</button>
+                        </div>
+                        <ErrorBar error={error} />
+                      </form>
+                    )}
+
+                    {active && mode === 'reject' && (
+                      <form className="pt-box pt-form" onSubmit={async (ev) => { ev.preventDefault(); if (await run(() => actions.verifyEvidence(kase.id, e.id, 'reject', reasonText))) setActiveId(null) }}>
+                        <input className="pt-input" value={reasonText} onChange={(ev) => setReasonText(ev.target.value)} placeholder={t('cases.tab.evRejectReason')} required />
+                        <div className="pt-actions-end">
+                          <button type="button" className="pt-btn pt-subtle" onClick={() => setActiveId(null)}>{t('cases.common.cancel')}</button>
+                          <button type="submit" className="pt-btn pt-primary" disabled={busy || !reasonText.trim()}>{t('cases.tab.evReject')}</button>
+                        </div>
+                        <ErrorBar error={error} />
+                      </form>
+                    )}
+
+                    {active && mode === 'withdraw' && (
+                      <form className="pt-box pt-form" onSubmit={async (ev) => { ev.preventDefault(); if (await run(() => actions.withdrawEvidence(kase.id, e.id, reasonText))) setActiveId(null) }}>
+                        <input className="pt-input" value={reasonText} onChange={(ev) => setReasonText(ev.target.value)} placeholder={t('cases.common.reason')} required />
+                        <div className="pt-actions-end">
+                          <button type="button" className="pt-btn pt-subtle" onClick={() => setActiveId(null)}>{t('cases.common.cancel')}</button>
+                          <button type="submit" className="pt-btn pt-primary" disabled={busy || !reasonText.trim()}>{t('cases.common.withdraw')}</button>
+                        </div>
+                        <ErrorBar error={error} />
+                      </form>
+                    )}
                   </div>
                 </div>
               )
@@ -274,80 +940,88 @@ export function EvidenceTab({ kase, me }) {
           </div>
         )}
       </div>
+
+      {withdrawn.length > 0 && (
+        <details className="pt-box">
+          <summary className="small muted">{t('cases.tab.evWithdrawn', { n: withdrawn.length })}</summary>
+          <ul className="pt-ul pt-mt8">{withdrawn.map((e) => <li key={e.id} className="small muted">{e.title} — {e.withdrawReason}</li>)}</ul>
+        </details>
+      )}
     </div>
   )
 }
 
 const isAssignment = (h) => /assign|officer|owner/i.test(h.field)
 
-export function HistoryTab({ kase, me, officers, actions }) {
+export function HistoryTab({ kase, me, officers, actions, integrations }) {
+  const t = useT()
   const locale = useLocale()
   const history = byNewest(kase.history)
   const assignee = history.filter(isAssignment)
   const changes = history.filter((h) => !isAssignment(h))
   const [showForm, setShowForm] = useState(false)
+  const isManager = me?.role === 'manager'
+  const approvalsReady = integrations?.approvalsApi !== false
+  const canReassign = !kase.archivedAt && caseStage(kase) !== 'closed' && !kase.pendingRequest && (isManager || approvalsReady)
+
   return (
     <div className="pt-stack pt-gap20">
       <div className="pt-section">
         <div className="pt-row pt-mb12">
           <div>
-            <h4 className="pt-h4"><People16Regular /> Assignee History &amp; Handover Audit (#024)</h4>
-            <p className="small muted pt-mt2">Historical record of case ownership transitions and manager authorizations.</p>
+            <h4 className="pt-h4"><People16Regular /> {t('cases.tab.histAssignee')}</h4>
+            <p className="small muted pt-mt2">{t('cases.tab.histAssigneeSub')}</p>
           </div>
-          {caseStage(kase) !== 'closed' && !kase.pendingRequest && (
-            <button type="button" className="pt-btn pt-secondary" onClick={() => setShowForm((v) => !v)}><PersonAdd16Regular /> Request Reassignment</button>
+          {caseStage(kase) !== 'closed' && !kase.archivedAt && !kase.pendingRequest && (
+            <button type="button" className="pt-btn pt-secondary" disabled={!canReassign} title={!canReassign ? t('cases.approvalsUnavailable') : undefined} onClick={() => setShowForm((v) => !v)}>
+              <PersonAdd16Regular /> {isManager ? t('cases.reassign') : t('cases.requestReassign')}
+            </button>
           )}
         </div>
-        {showForm && <ReassignForm kase={kase} me={me} officers={officers} actions={actions} onDone={() => setShowForm(false)} />}
-        {kase.pendingRequest?.type === 'reassign' && (
-          <div className="pt-hcard pt-hcard-warn">
-            <div className="pt-row">
-              <span className="pt-fs14 pt-bold6">Reassignment requested</span>
-              <span className="pt-tag pt-tag-warn">⏳ Pending Approval</span>
-            </div>
-            <p className="small pt-mt8"><strong>Reason:</strong> {kase.pendingRequest.reason}</p>
-          </div>
+        {!isManager && !approvalsReady && (
+          <p className="small muted pt-mb10">{t('cases.approvalsUnavailable')}</p>
         )}
+        {showForm && <ReassignForm kase={kase} me={me} officers={officers} actions={actions} onDone={() => setShowForm(false)} />}
         {assignee.length === 0 ? (
-          <div className="pt-empty"><p className="muted small pt-m0">No previous reassignment recorded.</p></div>
+          <div className="pt-empty"><p className="muted small pt-m0">{t('cases.noHistory')}</p></div>
         ) : (
           <div className="pt-list10">
             {assignee.map((h) => (
               <div key={h.id} className="pt-hcard pt-hcard-ok">
                 <div className="pt-row">
                   <div>
-                    <span className="pt-fs14 pt-bold6">{h.before || 'Previous Officer'} → <strong>{h.after || 'New Officer'}</strong></span>
-                    <div className="small muted pt-mt2">Requested by <strong>{h.actor}</strong> on {fmtDate(h.at, locale)}</div>
+                    <span className="pt-fs14 pt-bold6">{h.before || '—'} → <strong>{h.after || '—'}</strong></span>
+                    <div className="small muted pt-mt2">{h.actor} · {fmtSgDate(h.at, locale)}</div>
                   </div>
-                  <span className="pt-tag pt-tag-ok">✓ Handover Approved</span>
                 </div>
-                <p className="small pt-fg2 pt-mt8"><strong>Reason:</strong> {h.reason}</p>
+                {h.reason && <p className="small pt-fg2 pt-mt8"><strong>{t('cases.common.reason')}:</strong> {h.reason}</p>}
               </div>
             ))}
           </div>
         )}
       </div>
+
       <div className="pt-section">
         <div className="pt-mb12">
-          <h4 className="pt-h4"><TableSimple16Regular /> Task &amp; Case Change Comparison (#029)</h4>
-          <p className="small muted pt-mt2">Before-and-after snapshots of case attributes (Assignee, Due Date, Stage, Priority).</p>
+          <h4 className="pt-h4"><TableSimple16Regular /> {t('cases.tab.histChanges')}</h4>
+          <p className="small muted pt-mt2">{t('cases.tab.histChangesSub')}</p>
         </div>
         {changes.length === 0 ? (
-          <div className="pt-empty"><p className="muted small pt-m0">No change snapshots recorded yet.</p></div>
+          <div className="pt-empty"><p className="muted small pt-m0">{t('cases.noHistory')}</p></div>
         ) : (
           <div className="pt-list14">
             {changes.map((h) => (
               <div key={h.id} className="pt-change">
                 <div className="pt-row pt-mb8">
                   <span className="pt-tag pt-tag-neutral pt-bold6">{h.field}</span>
-                  <span className="small muted">{fmtDate(h.at, locale)} · by {h.actor}</span>
+                  <span className="small muted">{fmtSgDate(h.at, locale)} · {h.actor}</span>
                 </div>
                 <div className="pt-before-after">
-                  <div className="pt-state"><strong className="muted pt-state-label">Before State</strong><div>{h.before || 'N/A'}</div></div>
+                  <div className="pt-state"><strong className="muted pt-state-label">Before</strong><div>{h.before || '—'}</div></div>
                   <div className="pt-arrow">→</div>
-                  <div className="pt-state pt-state-after"><strong className="pt-state-label">After State</strong><div>{h.after || 'N/A'}</div></div>
+                  <div className="pt-state pt-state-after"><strong className="pt-state-label">After</strong><div>{h.after || '—'}</div></div>
                 </div>
-                <div className="small pt-fg2 pt-mt8"><strong>Audit Note:</strong> {h.reason}</div>
+                {h.reason && <div className="small pt-fg2 pt-mt8"><strong>{t('cases.common.reason')}:</strong> {h.reason}</div>}
               </div>
             ))}
           </div>
@@ -358,156 +1032,344 @@ export function HistoryTab({ kase, me, officers, actions }) {
 }
 
 function ReassignForm({ kase, me, officers, actions, onDone }) {
+  const t = useT()
   const [to, setTo] = useState('')
   const [reason, setReason] = useState('')
   const { busy, error, run } = useAction()
-  const others = officers.filter((o) => o.id !== kase.ownerId)
+  const others = (officers ?? []).filter((o) => o.id !== kase.ownerId)
   const submit = async (e) => {
     e.preventDefault()
-    if (await run(() => actions.requestReassignment(kase.id, to, reason))) onDone()
+    const fn = me.role === 'manager' && actions?.changeAssignee
+      ? () => actions.changeAssignee(kase.id, to, reason, kase.version)
+      : () => actions.requestReassignment(kase.id, to, reason)
+    if (await run(fn)) onDone()
   }
   return (
     <form className="pt-box pt-form pt-mb12" onSubmit={submit}>
       <div className="pt-grid2">
-        <label className="pt-field"><span className="small muted">Reassign to</span>
+        <label className="pt-field"><span className="small muted">{t('cases.reassignTo')}</span>
           <select className="pt-input" value={to} onChange={(e) => setTo(e.target.value)} required>
-            <option value="">Choose an officer</option>
+            <option value="">{t('cases.choose')}</option>
             {others.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
           </select>
         </label>
-        <label className="pt-field"><span className="small muted">Reason</span>
+        <label className="pt-field"><span className="small muted">{t('cases.common.reason')}</span>
           <input className="pt-input" value={reason} onChange={(e) => setReason(e.target.value)} required />
         </label>
       </div>
       <div className="pt-actions-end">
-        <button type="button" className="pt-btn pt-subtle" onClick={onDone}>Cancel</button>
-        <button type="submit" className="pt-btn pt-primary" disabled={busy || !to || !reason.trim()}>{me.role === 'manager' ? 'Reassign Case' : 'Send Request'}</button>
+        <button type="button" className="pt-btn pt-subtle" onClick={onDone}>{t('cases.common.cancel')}</button>
+        <button type="submit" className="pt-btn pt-primary" disabled={busy || !to || !reason.trim()}>
+          {me.role === 'manager' ? t('cases.reassign') : t('cases.sendRequest')}
+        </button>
       </div>
       <ErrorBar error={error} />
     </form>
   )
 }
 
-const CHANNELS = ['Phone', 'Email', 'SMS', 'In person']
-const channelKey = (ch) => ch.replace(/\s*\(simulated\)$/i, '')
+const channelKey = (ch) => ch.replace(/\s*\((simulated|manual)\)$/i, '')
 
-// Deterministic reply draft from the case's own records (no model call), like the prototype's generateDraftReply.
 function draftReply(kase) {
   const name = kase.resident?.name || 'Resident'
-  const open = (kase.checkpoints ?? []).find((cp) => !cp.completed)
+  const open = activeCheckpoints(kase).find((cp) => !cp.completed)
   return `Dear ${name},\n\nThank you for your patience regarding ${kase.title} (${kase.number}). ${open ? `Our next step is: ${open.title}.` : 'All planned work has been completed.'} We will update you again once there is progress.\n\nRegards,\nTown Council Property Officer`
 }
 
-export function CommunicationsTab({ kase, actions }) {
+export function CommunicationsTab({ kase, teams, actions, integrations, focusTarget }) {
+  const t = useT()
   const locale = useLocale()
   const comms = byNewest(kase.communications)
   const channels = [...new Set(comms.map((m) => channelKey(m.channel)))]
   const [filter, setFilter] = useState('all')
-  const [showLog, setShowLog] = useState(false)
+  const [showLog, setShowLog] = useState(focusTarget?.ruleId === 'resident_callback')
   const [draft, setDraft] = useState('')
-  const blank = { channel: 'Phone', direction: 'outbound', party: '', summary: '' }
+  const pendingCps = activeCheckpoints(kase).filter((cp) => !cp.completed && (cp.kind === 'resident' || cp.kind === 'appointment'))
+  const blank = { channel: 'Phone', direction: 'outbound', party: kase.resident?.name || '', summary: '', outcome: '', followUpCommitment: '', followUpDue: '', createFollowUpCheckpoint: false, resolveCheckpointId: '' }
   const [form, setForm] = useState(blank)
+  const [taskInput, setTaskInput] = useState('')
+  const [taskDraft, setTaskDraft] = useState(null)
+  const [draftSavedNote, setDraftSavedNote] = useState('')
   const { busy, error, run } = useAction()
-  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }))
+
+  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }))
   const shown = filter === 'all' ? comms : comms.filter((m) => channelKey(m.channel) === filter)
+  const locked = Boolean(kase.archivedAt)
+  const tasksApiReady = integrations?.tasksApi === true
+  const selectedTeam = (teams ?? []).find((x) => x.id === taskDraft?.teamId) ?? (teams ?? [])[0]
+
   const submit = async (e) => {
     e.preventDefault()
-    if (await run(() => actions.logCommunication(kase.id, form))) { setForm(blank); setShowLog(false) }
+    if (!actions?.logCommunication) return
+    const payload = {
+      channel: form.channel,
+      direction: form.direction,
+      party: form.party,
+      summary: form.summary,
+      ...(form.outcome && { outcome: form.outcome }),
+      ...(form.followUpCommitment && { followUpCommitment: form.followUpCommitment }),
+      ...(form.followUpDue && { followUpDue: toIso(form.followUpDue) }),
+      ...(form.resolveCheckpointId && { resolveCheckpointId: form.resolveCheckpointId }),
+      ...(form.createFollowUpCheckpoint && { createFollowUpCheckpoint: true }),
+    }
+    if (await run(() => actions.logCommunication(kase.id, payload))) { setForm(blank); setShowLog(false) }
   }
+
+  const startTaskDraft = (sourceText) => {
+    setTaskDraft(extractTaskDraft(sourceText, kase, teams ?? []))
+    setDraftSavedNote('')
+  }
+
+  const saveDraftAsCheckpoint = async () => {
+    if (!actions?.addCheckpoint || !taskDraft?.title?.trim()) return
+    const ok = await run(() => actions.addCheckpoint(kase.id, {
+      kind: 'other',
+      title: taskDraft.title.trim(),
+      due: toIso(taskDraft.deadlineLocal),
+      requiredForClosure: false,
+    }))
+    if (ok) {
+      setDraftSavedNote(t('cases.tab.commsSaveCheckpoint'))
+      setTaskDraft(null)
+    }
+  }
+
   return (
     <div className="pt-stack pt-gap16">
       <div className="pt-row">
         <div>
-          <h3 className="pt-h3">Case Communication Hub</h3>
-          <p className="small muted pt-mt2">Multi-channel simulated communication history and follow-up tracking.</p>
+          <h3 className="pt-h3">{t('cases.tab.commsTitle')}</h3>
+          <p className="small muted pt-mt2">{t('cases.tab.commsSub')}</p>
         </div>
-        <button type="button" className="pt-btn pt-primary" onClick={() => setShowLog((v) => !v)}><Add12Regular /> Log Update</button>
+        {!locked && (
+          <button type="button" className="pt-btn pt-primary" onClick={() => setShowLog((v) => !v)}>
+            <Add12Regular /> {t('cases.comms.log')}
+          </button>
+        )}
       </div>
+
       <div className="pt-filter-tabs" role="group" aria-label="Filter by channel">
-        {[['all', 'All Channels', comms.length], ...channels.map((ch) => [ch, `${ch} (Simulated)`, comms.filter((m) => channelKey(m.channel) === ch).length])].map(([key, label, n]) => (
+        {[['all', 'All Channels', comms.length], ...channels.map((ch) => [ch, `${ch} (simulated)`, comms.filter((m) => channelKey(m.channel) === ch).length])].map(([key, label, n]) => (
           <button key={key} type="button" className={`pt-filter-tab ${filter === key ? 'is-active' : ''}`} aria-pressed={filter === key} onClick={() => setFilter(key)}>
             {label} <span className="pt-count">{n}</span>
           </button>
         ))}
       </div>
-      {showLog && (
+
+      {showLog && !locked && (
         <div className="pt-box">
-          <h4 className="pt-h4 pt-mb10">Log Simulated Communication Record</h4>
+          <h4 className="pt-h4 pt-mb10">{t('cases.comms.log')}</h4>
           <form className="pt-form" onSubmit={submit}>
             <div className="pt-grid2">
-              <label className="pt-field"><span className="small muted">Channel</span>
-                <select className="pt-input" value={form.channel} onChange={set('channel')}>{CHANNELS.map((c) => <option key={c}>{c}</option>)}</select>
+              <label className="pt-field"><span className="small muted">{t('cases.comms.channel')}</span>
+                <select className="pt-input" value={form.channel} onChange={set('channel')}>{COMM_CHANNELS.map((c) => <option key={c} value={c}>{c}</option>)}</select>
               </label>
-              <label className="pt-field"><span className="small muted">Direction</span>
+              <label className="pt-field"><span className="small muted">{t('cases.comms.direction')}</span>
                 <select className="pt-input" value={form.direction} onChange={set('direction')}>
-                  <option value="outbound">Outbound</option><option value="inbound">Inbound</option>
+                  <option value="outbound">{t('cases.comms.outbound')}</option><option value="inbound">{t('cases.comms.inbound')}</option>
                 </select>
               </label>
-              <label className="pt-field"><span className="small muted">Party</span>
+              <label className="pt-field"><span className="small muted">{t('cases.comms.party')}</span>
                 <input className="pt-input" value={form.party} onChange={set('party')} required />
               </label>
+              <label className="pt-field"><span className="small muted">{t('cases.tab.commsOutcome')}</span>
+                <select className="pt-input" value={form.outcome} onChange={set('outcome')}>
+                  {COMM_OUTCOMES.map((o) => <option key={o} value={o}>{o || '—'}</option>)}
+                </select>
+              </label>
             </div>
-            <label className="pt-field"><span className="small muted">Message Summary / Notes</span>
-              <textarea className="pt-input" rows={2} required value={form.summary} onChange={set('summary')} placeholder="Record key points of the call or message..." />
+            <label className="pt-field"><span className="small muted">{t('cases.comms.summary')}</span>
+              <textarea className="pt-input" rows={2} required value={form.summary} onChange={set('summary')} />
             </label>
+            <div className="pt-grid2">
+              <label className="pt-field"><span className="small muted">{t('cases.tab.commsCommitment')}</span>
+                <input className="pt-input" value={form.followUpCommitment} onChange={set('followUpCommitment')} maxLength={200} />
+              </label>
+              <label className="pt-field"><span className="small muted">{t('cases.tab.commsCommitDue')}</span>
+                <input type="datetime-local" className="pt-input" value={form.followUpDue} onChange={set('followUpDue')} />
+              </label>
+            </div>
+            {form.followUpCommitment.trim() && (
+              <label className="small"><input type="checkbox" checked={form.createFollowUpCheckpoint} onChange={set('createFollowUpCheckpoint')} /> {t('cases.tab.commsAddCp')}</label>
+            )}
+            {pendingCps.length > 0 && (
+              <label className="pt-field"><span className="small muted">{t('cases.tab.commsResolveCp')}</span>
+                <select className="pt-input" value={form.resolveCheckpointId} onChange={set('resolveCheckpointId')}>
+                  <option value="">—</option>
+                  {pendingCps.map((cp) => <option key={cp.id} value={cp.id}>{cp.title}</option>)}
+                </select>
+              </label>
+            )}
             <div className="pt-actions-end">
-              <button type="button" className="pt-btn pt-subtle" onClick={() => setShowLog(false)}>Cancel</button>
-              <button type="submit" className="pt-btn pt-primary" disabled={busy || !form.party.trim() || !form.summary.trim()}>Save Communication Record</button>
+              <button type="button" className="pt-btn pt-subtle" onClick={() => setShowLog(false)}>{t('cases.common.cancel')}</button>
+              <button type="submit" className="pt-btn pt-primary" disabled={busy || !form.party.trim() || !form.summary.trim()}>{t('cases.comms.save')}</button>
             </div>
             <ErrorBar error={error} />
           </form>
         </div>
       )}
+
       <div className="pt-list10">
-        {shown.length === 0 ? <p className="muted small pt-center">No communication records found for this channel.</p> : shown.map((m) => (
+        {shown.length === 0 ? <p className="muted small pt-center">{t('cases.noComms')}</p> : shown.map((m) => (
           <div key={m.id} className="pt-comm">
             <div className="pt-row">
               <div className="pt-inline8">
                 <span className="pt-tag pt-tag-neutral pt-bold6">{m.channel}</span>
                 <strong className="pt-fs13">{m.party}</strong>
+                {m.outcome && <span className="pt-tag pt-tag-brand">{m.outcome}</span>}
               </div>
-              <span className="small muted pt-fs12">{fmtDate(m.at, locale)}</span>
+              <span className="small muted pt-fs12">{fmtSgDate(m.at, locale)}</span>
             </div>
             <p className="pt-fs13 pt-m0">{m.summary}</p>
-            <div className="pt-comm-foot muted"><span>Direction: <em>{m.direction === 'inbound' ? 'Inbound' : 'Outbound'}</em></span></div>
+            {m.followUpCommitment && (
+              <p className="small muted pt-m0"><strong>{t('cases.tab.commsCommitment')}:</strong> {m.followUpCommitment}{m.followUpDue ? ` (${fmtSgDate(m.followUpDue, locale)})` : ''}</p>
+            )}
+            <div className="pt-comm-foot muted">
+              <span>{t('cases.comms.direction')}: <em>{m.direction === 'inbound' ? t('cases.comms.inbound') : t('cases.comms.outbound')}</em></span>
+              {!locked && (
+                <button type="button" className="pt-btn pt-ghost" onClick={() => startTaskDraft(m.summary)}>
+                  <Sparkle12Regular /> {t('cases.tab.commsExtract')}
+                </button>
+              )}
+            </div>
           </div>
         ))}
       </div>
+
       <div className="pt-box">
         <div className="pt-row pt-mb8">
-          <h4 className="pt-h4">Simulated Draft Reply Generator</h4>
+          <h4 className="pt-h4">{t('cases.tab.commsDraftTitle')}</h4>
           <button type="button" className="pt-btn pt-secondary" onClick={() => setDraft(draftReply(kase))}><Sparkle12Regular /> Generate Draft</button>
         </div>
-        <textarea className="pt-input" rows={3} value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Draft reply"
-          placeholder="Click 'Generate Draft' to prepare a simulated contextual response..." />
+        <textarea className="pt-input" rows={3} value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Draft reply" />
         <div className="pt-actions-end pt-mt8">
-          <button type="button" className="pt-btn pt-subtle" disabled={!draft} onClick={() => copy(draft)}><Copy16Regular /> Copy to Clipboard</button>
+          <button type="button" className="pt-btn pt-subtle" disabled={!draft} onClick={() => copy(draft)}><Copy16Regular /> Copy</button>
         </div>
+      </div>
+
+      <div className="pt-box">
+        <div className="pt-row pt-mb8">
+          <div>
+            <h4 className="pt-h4"><Sparkle12Regular /> {t('cases.tab.commsDraftTask')}</h4>
+            <p className="small muted pt-mt2">{t('cases.tab.commsDraftTaskSub')}</p>
+          </div>
+        </div>
+        <textarea className="pt-input" rows={2} value={taskInput} onChange={(e) => setTaskInput(e.target.value)} aria-label={t('cases.tab.commsDraftTask')} />
+        <div className="pt-actions-end pt-mt8">
+          <button type="button" className="pt-btn pt-secondary" disabled={!taskInput.trim()} onClick={() => startTaskDraft(taskInput)}>
+            {t('cases.tab.commsExtract')}
+          </button>
+        </div>
+        {draftSavedNote && <p className="small pt-ok pt-mt8">{draftSavedNote}</p>}
+        {taskDraft && (
+          <div className="pt-section pt-mt8 pt-form">
+            <div className="pt-grid2">
+              <label className="pt-field"><span className="small muted">{t('cases.create.f.title')}</span>
+                <input className="pt-input" value={taskDraft.title} onChange={(e) => setTaskDraft((d) => ({ ...d, title: e.target.value }))} />
+              </label>
+              <label className="pt-field"><span className="small muted">{t('cases.create.f.deadline')}</span>
+                <input type="datetime-local" className="pt-input" value={taskDraft.deadlineLocal} onChange={(e) => setTaskDraft((d) => ({ ...d, deadlineLocal: e.target.value }))} />
+              </label>
+              {(teams ?? []).length > 0 && (
+                <>
+                  <label className="pt-field"><span className="small muted">{t('cases.create.f.team')}</span>
+                    <select className="pt-input" value={taskDraft.teamId} onChange={(e) => {
+                      const nextTeam = teams.find((x) => x.id === e.target.value)
+                      setTaskDraft((d) => ({ ...d, teamId: e.target.value, ownerId: nextTeam?.officers?.[0]?.id ?? '' }))
+                    }}>
+                      {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+                    </select>
+                  </label>
+                  <label className="pt-field"><span className="small muted">{t('cases.create.f.officer')}</span>
+                    <select className="pt-input" value={taskDraft.ownerId} onChange={(e) => setTaskDraft((d) => ({ ...d, ownerId: e.target.value }))}>
+                      {(selectedTeam?.officers ?? []).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                    </select>
+                  </label>
+                </>
+              )}
+            </div>
+            {!tasksApiReady && <p className="small muted pt-m0">{t('cases.tasksUnavailable')}</p>}
+            <div className="pt-actions-end">
+              <button type="button" className="pt-btn pt-subtle" onClick={() => setTaskDraft(null)}>{t('cases.common.cancel')}</button>
+              {!locked && actions?.addCheckpoint && (
+                <button type="button" className="pt-btn pt-secondary" disabled={busy || !taskDraft.title.trim()} onClick={saveDraftAsCheckpoint}>
+                  {t('cases.tab.commsSaveCheckpoint')}
+                </button>
+              )}
+              <button type="button" className="pt-btn pt-primary" disabled={!tasksApiReady} title={!tasksApiReady ? t('cases.tasksUnavailable') : undefined}>
+                {t('cases.tab.commsSavePlanner')}
+              </button>
+            </div>
+            <ErrorBar error={error} />
+          </div>
+        )}
       </div>
     </div>
   )
 }
 
-function briefText(kase, b) {
-  return [`${kase.number} — ${kase.title}`, '', b.summary, '', 'Work completed:', ...b.completed.map((x) => `- ${x}`), '', 'Outstanding:', ...b.outstanding.map((x) => `- ${x}`), '', 'Next steps:', ...b.nextSteps.map((x) => `- ${x}`)].join('\n')
+function briefText(kase, b, ai) {
+  return [
+    `${kase.number} — ${kase.title}`, '',
+    ...(ai?.aiSummary ? ['AI Operational Summary:', ai.aiSummary, ''] : []),
+    b.summary, '',
+    'Work completed:', ...b.completed.map((x) => `- ${x}`), '',
+    'Outstanding:', ...b.outstanding.map((x) => `- ${x}`), '',
+    'Next steps:', ...b.nextSteps.map((x) => `- ${x}`),
+  ].join('\n')
 }
 
-export function BriefTab({ kase, now, officerName, onTab, onInspect }) {
+export function BriefTab({ kase, now, officerName, onTab, onInspect, actions }) {
+  const t = useT()
   const locale = useLocale()
+  const { language } = { language: locale.slice(0, 2) }
   const b = caseBrief(kase, now)
   const r = closureReadiness(kase)
   const findings = detectFollowUps(kase, now)
-  const done = (kase.checkpoints ?? []).filter((cp) => cp.completed)
+  const done = activeCheckpoints(kase).filter((cp) => cp.completed)
+  const evs = activeEvidence(kase)
   const recs = findings.map((f) => ({ action: explainFinding(kase, f).suggestedAction, reason: f.reason }))
+  const [briefState, setBriefState] = useState(null)
+  const briefKey = `${kase.id}:${kase.version ?? 1}:${language}`
+  const aiBrief = briefState?.key === briefKey ? briefState.res : null
+  const { busy, error, run } = useAction()
+
+  const loadAiBrief = async () => {
+    if (!actions?.generateBrief) return
+    await run(async () => {
+      const res = await actions.generateBrief(kase.id, language)
+      setBriefState({ key: briefKey, res })
+    })
+  }
+
   return (
     <div className="pt-stack pt-gap16">
       <div className="pt-row pt-brief-bar">
         <div className="pt-inline8">
-          <span className="pt-tag pt-tag-brand"><Sparkle12Regular /> Deterministic Template</span>
-          <span className="small muted">Factual State Intelligence · Town Council Protocol</span>
+          <span className="pt-tag pt-tag-brand"><Sparkle12Regular /> {aiBrief?.aiSource === 'groq' ? t('cases.tab.briefAiTitle') : t('cases.tab.briefFallback')}</span>
         </div>
-        <button type="button" className="pt-btn pt-secondary" onClick={() => copy(briefText(kase, b))}><Copy16Regular /> Copy Plaintext Brief</button>
+        <div className="pt-inline8">
+          {actions?.generateBrief && (
+            <button type="button" className="pt-btn pt-primary" disabled={busy} onClick={loadAiBrief}>
+              <Sparkle12Regular /> {t('cases.tab.briefAiBtn')}
+            </button>
+          )}
+          <button type="button" className="pt-btn pt-secondary" onClick={() => copy(briefText(kase, b, aiBrief))}><Copy16Regular /> Copy</button>
+        </div>
       </div>
+
+      <ErrorBar error={error} />
+
+      {aiBrief && (
+        <div className="pt-section">
+          <h4 className="pt-h4 pt-mb8"><Sparkle12Regular /> {t('cases.tab.briefAiTitle')}</h4>
+          {aiBrief.aiSummary ? (
+            <p className="pt-fs14 pt-fg2 pt-m0">{aiBrief.aiSummary}</p>
+          ) : (
+            <p className="small muted pt-m0">{aiBrief.fallbackReason || t('cases.tab.briefFallback')}</p>
+          )}
+        </div>
+      )}
 
       <div className="pt-box pt-pad16">
         <div className="pt-row pt-start pt-mb12">
@@ -522,28 +1384,32 @@ export function BriefTab({ kase, now, officerName, onTab, onInspect }) {
             <p className="small muted pt-m0">{[kase.category, [kase.estate, kase.block, kase.unit].filter(Boolean).join(' · ')].filter(Boolean).join(' · ')}</p>
           </div>
           <div className="pt-right">
-            <div className="small muted">Assigned Officer</div>
+            <div className="small muted">{t('cases.ws.assigned')}</div>
             <strong className="pt-fs14">{officerName(kase.ownerId)}{kase.estate ? ` · ${kase.estate}` : ''}</strong>
           </div>
         </div>
         <div className="pt-due-grid">
-          <div><span className="small muted pt-block">Response Due</span><span className="pt-fs13 pt-bold6">{kase.deadline ? fmtDate(kase.deadline, locale) : 'None'}</span></div>
+          <div><span className="small muted pt-block">{t('cases.responseDueLabel')}</span><span className="pt-fs13 pt-bold6">{kase.deadline ? fmtSgDate(kase.deadline, locale) : 'None'}</span></div>
+          {kase.followUpDue && <div><span className="small muted pt-block">{t('cases.followUpDueLabel')}</span><span className="pt-fs13 pt-bold6">{fmtSgDate(kase.followUpDue, locale)}</span></div>}
         </div>
       </div>
 
       <div className="pt-section">
-        <h4 className="pt-h4 pt-mb8"><Info16Regular /> What Happened? (Executive Summary)</h4>
+        <h4 className="pt-h4 pt-mb8"><Info16Regular /> {t('cases.tab.briefFacts')}</h4>
         <p className="pt-fs14 pt-fg2 pt-m0">{b.summary}</p>
+        {aiBrief?.recordedFacts?.length > 0 && (
+          <ul className="case-bullets small pt-mt8">{aiBrief.recordedFacts.map((f) => <li key={f}>{f}</li>)}</ul>
+        )}
       </div>
 
       <div className="pt-section">
-        <h4 className="pt-h4 pt-mb10"><Checkmark16Regular /> Work Completed</h4>
-        {done.length === 0 ? <p className="small muted pt-m0">No work recorded as completed yet.</p> : (
+        <h4 className="pt-h4 pt-mb10"><Checkmark16Regular /> {t('cases.brief.done')}</h4>
+        {done.length === 0 ? <p className="small muted pt-m0">{t('cases.brief.none')}</p> : (
           <ul className="pt-ul">
             {done.map((cp) => (
               <li key={cp.id} className="pt-work">
                 <div className="pt-inline8"><span className="pt-ok"><Checkmark16Regular /></span><strong>{cp.title}</strong></div>
-                <span className="pt-tag pt-tag-ok">{cp.completedAt ? fmtDate(cp.completedAt, locale) : 'Completed'}</span>
+                <span className="pt-tag pt-tag-ok">{cp.completedAt ? fmtSgDate(cp.completedAt, locale) : t('cases.done')}</span>
               </li>
             ))}
           </ul>
@@ -552,10 +1418,10 @@ export function BriefTab({ kase, now, officerName, onTab, onInspect }) {
 
       <div className={`pt-section ${findings.length ? 'pt-section-warn' : ''}`}>
         <div className="pt-row pt-mb10">
-          <h4 className="pt-h4"><TargetArrow16Regular /> Outstanding Commitments &amp; Loose Ends ({findings.length})</h4>
-          {findings.length > 0 && <button type="button" className="pt-btn pt-ghost" onClick={() => onTab('followUps')}>View in Follow-Ups Tab →</button>}
+          <h4 className="pt-h4"><TargetArrow16Regular /> {t('cases.tab.briefCalc')} ({findings.length})</h4>
+          {findings.length > 0 && <button type="button" className="pt-btn pt-ghost" onClick={() => onTab('followUps')}>{t('cases.d.followUps')} →</button>}
         </div>
-        {findings.length === 0 ? <p className="small muted pt-m0">No unfulfilled operational loose ends detected.</p> : (
+        {findings.length === 0 ? <p className="small muted pt-m0">{t('cases.radar.empty')}</p> : (
           <ul className="pt-ul">
             {findings.map((f) => {
               const x = explainFinding(kase, f)
@@ -564,8 +1430,8 @@ export function BriefTab({ kase, now, officerName, onTab, onInspect }) {
                   <div className="pt-row"><strong className="pt-fs13">{x.ruleName}</strong><span className="pt-tag pt-tag-bad pt-bold6">{x.ruleCode}</span></div>
                   <p className="small pt-fg2 pt-loose-why">{x.explanation}</p>
                   <div className="pt-row pt-loose-foot">
-                    <span className="muted"><strong>Action:</strong> {x.suggestedAction}</span>
-                    <button type="button" className="pt-btn pt-secondary pt-nowrap" onClick={() => onInspect(f.id)}>Inspect Finding</button>
+                    <span className="muted">{x.suggestedAction}</span>
+                    <button type="button" className="pt-btn pt-secondary pt-nowrap" onClick={() => onInspect(f.id)}>{t('cases.fu.why')}</button>
                   </div>
                 </li>
               )
@@ -575,8 +1441,15 @@ export function BriefTab({ kase, now, officerName, onTab, onInspect }) {
       </div>
 
       <div className="pt-section">
+        <h4 className="pt-h4 pt-mb10"><Warning16Regular /> {t('cases.tab.briefMissing')}</h4>
+        {b.missing.length === 0 ? <p className="small muted pt-m0">{t('cases.brief.none')}</p> : (
+          <ul className="case-bullets small">{b.missing.map((m) => <li key={m}>{m}</li>)}</ul>
+        )}
+      </div>
+
+      <div className="pt-section">
         <h4 className="pt-h4 pt-mb10"><ArrowRight16Regular /> Recommended Next Actions</h4>
-        {recs.length === 0 ? <p className="small muted pt-m0">No further actions recommended.</p> : (
+        {recs.length === 0 ? <p className="small muted pt-m0">{t('cases.brief.none')}</p> : (
           <div className="pt-list8">
             {recs.map((rec, i) => (
               <div key={rec.action} className="pt-rec">
@@ -590,29 +1463,22 @@ export function BriefTab({ kase, now, officerName, onTab, onInspect }) {
 
       <div className="pt-section">
         <div className="pt-row pt-mb10">
-          <h4 className="pt-h4"><Checkmark16Regular /> Statutory Closure Readiness <span className={`pt-tag ${r.ready ? 'pt-tag-ok' : 'pt-tag-warn'} pt-bold`}>{r.ready ? 'Ready' : 'Incomplete'}</span></h4>
-          <button type="button" className="pt-btn pt-ghost" onClick={() => onTab('closure')}>Full Checklist →</button>
+          <h4 className="pt-h4"><Checkmark16Regular /> {t('cases.d.closure')} <span className={`pt-tag ${r.ready ? 'pt-tag-ok' : 'pt-tag-warn'} pt-bold`}>{r.ready ? t('cases.ws.ready') : `${r.items.length}`}</span></h4>
+          <button type="button" className="pt-btn pt-ghost" onClick={() => onTab('closure')}>→</button>
         </div>
-        <p className="small pt-fg2 pt-m0">
-          {r.ready ? 'All mandatory operational checkpoints and evidence requirements have been verified. Ready for Estate Manager closure sign-off.' : `Pending requirements: ${r.items.join(', ')}.`}
-        </p>
+        <p className="small pt-fg2 pt-m0">{r.ready ? t('cases.closure.ready') : r.items.join(', ')}</p>
       </div>
 
       <div className="pt-box pt-row">
-        <span className="small pt-bold6">Jump to Supporting Case Records:</span>
         <div className="pt-inline8">
-          <button type="button" className="pt-btn pt-secondary" onClick={() => onTab('evidence')}><Folder16Regular /> Evidence &amp; Docs ({(kase.evidence ?? []).length})</button>
-          <button type="button" className="pt-btn pt-secondary" onClick={() => onTab('history')}><Clock12Regular /> History &amp; Changes</button>
-          <button type="button" className="pt-btn pt-secondary" onClick={() => onTab('comms')}><Chat12Regular /> Resident Comms</button>
-          <button type="button" className="pt-btn pt-secondary" onClick={() => onTab('timeline')}><TextBulletListLtr16Regular /> Timeline &amp; Notes</button>
+          <button type="button" className="pt-btn pt-secondary" onClick={() => onTab('evidence')}><Folder16Regular /> {t('cases.d.evidence')} ({evs.length})</button>
+          <button type="button" className="pt-btn pt-secondary" onClick={() => onTab('history')}><Clock12Regular /> {t('cases.d.history')}</button>
+          <button type="button" className="pt-btn pt-secondary" onClick={() => onTab('comms')}><Chat12Regular /> {t('cases.d.comms')}</button>
+          <button type="button" className="pt-btn pt-secondary" onClick={() => onTab('timeline')}><TextBulletListLtr16Regular /> {t('cases.d.timeline')}</button>
         </div>
       </div>
 
-      <div className="pt-disclaimer">
-        <strong>Responsible AI &amp; Town Council Governance Disclosure:</strong>
-        This case brief is deterministically compiled from operational state records, checklist verifications, and Singapore Town Council statutory protocols. It does not generate hallucinations or invent unrecorded site facts. Factual gaps and missing evidence are explicitly identified. Officers must confirm physical site conditions before authorizing formal closure.
-      </div>
+      <div className="pt-disclaimer">{t('cases.brief.notice')}</div>
     </div>
   )
 }
-

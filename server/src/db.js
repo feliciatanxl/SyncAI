@@ -1,7 +1,7 @@
 import pg from 'pg'
 import { eventsForChange } from './activity.js'
 import { RuleError, checkPlacement, staleKinds } from './teams.js'
-import { CASE_SCHEMA } from './cases.js'
+import { CASE_SCHEMA, CASE_SCHEMA_V2 } from './cases.js'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -82,6 +82,7 @@ export const MIGRATIONS = [
     ALTER TABLE activity ADD COLUMN IF NOT EXISTS event_id UUID;
     CREATE UNIQUE INDEX IF NOT EXISTS activity_event_once ON activity (actor_id, action, event_id);
   ` },
+  { version: 3, name: 'case_action_centre_v2_crud', sql: CASE_SCHEMA_V2 },
 ]
 
 async function applyMigrations(pool) {
@@ -130,8 +131,21 @@ export async function migrate(pool, { maxRetries = 4, retryDelayMs = 1200 } = {}
 
 // Tables (and later-added columns) the API needs. Checked read-only when the server won't migrate the database itself.
 const REQUIRED_TABLES = ['users', 'activity', 'teams', 'team_memberships', 'schema_migrations',
-  'cases', 'case_contacts', 'case_blockers', 'case_checkpoints', 'case_evidence', 'case_events', 'case_history']
-const REQUIRED_COLUMNS = [['users', 'last_active_at']]
+  'cases', 'case_contacts', 'case_blockers', 'case_checkpoints', 'case_evidence', 'case_evidence_files',
+  'case_events', 'case_history', 'user_notification_reads']
+const REQUIRED_COLUMNS = [
+  ['users', 'last_active_at'],
+  ['cases', 'follow_up_due'],
+  ['cases', 'version'],
+  ['cases', 'created_by'],
+  ['cases', 'client_request_id'],
+  ['cases', 'archived_at'],
+  ['case_blockers', 'withdrawn_at'],
+  ['case_checkpoints', 'depends_on_id'],
+  ['case_checkpoints', 'withdrawn_at'],
+  ['case_evidence', 'withdrawn_at'],
+  ['case_events', 'outcome'],
+]
 
 // Read-only start-up check for a database this server doesn't migrate: only SELECTs, no locks, no writes.
 // Throws a clear error when tables are missing or a versioned migration hasn't been applied yet.
