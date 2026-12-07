@@ -1,5 +1,5 @@
 // Activity retention, run on purpose. Deletes audit (activity) rows older than ACTIVITY_RETENTION_DAYS (default 365),
-// the same policy the server applies automatically to a local database. Only the activity table; nothing else.
+// for local or remote databases. Only touches the activity table.
 //
 //   node --env-file=.env scripts/purge-activity.js --check        read-only: how many rows are past retention
 //   node --env-file=.env scripts/purge-activity.js --yes          local database

@@ -1,8 +1,8 @@
-// Audit events SyncAI records. Only actions that grant access or change something are logged, not page views:
-// accountability without monitoring staff (PDPA: collect only what the purpose needs).
+// Governance events plus explicit authentication and workspace lifecycle events.
 export const ACTIONS = [
-  'signed_up', 'signed_in', 'opened', 'signed_out', 'approved', 'declined', 'role_changed', 'access_off', 'access_on', 'status_changed',
+  'signed_up', 'signed_in', 'opened', 'signed_out', 'account_switched', 'approved', 'declined', 'role_changed', 'access_off', 'access_on', 'status_changed',
   'team_created', 'team_renamed', 'team_deleted', 'team_member_added', 'team_member_removed',
+  'case_created', 'case_note_added', 'case_communication_logged', 'case_stage_changed',
   'assistant_helpful', 'assistant_not_helpful', 'assistant_blocked', 'assistant_masked',
 ]
 

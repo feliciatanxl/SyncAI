@@ -1,24 +1,31 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button, Input, MessageBar, MessageBarBody, MessageBarTitle, Select, Spinner } from '@fluentui/react-components'
 import {
-  ArrowClockwise20Regular, ArrowEnterLeft20Regular, Calendar20Regular, History24Regular, Checkmark20Regular, DismissCircle20Regular, History20Regular, LockClosed20Regular,
+  Add20Regular, Chat20Regular, Document20Regular, ArrowClockwise20Regular, ArrowEnterLeft20Regular, Calendar20Regular, History24Regular, Checkmark20Regular, DismissCircle20Regular, History20Regular, LockClosed20Regular,
   LockOpen20Regular, Open20Regular, PeopleTeam20Regular, PeopleTeamAdd20Regular, PersonAdd20Regular, PersonDelete20Regular, PersonEdit20Regular, ShieldTask20Regular, SignOut20Regular, ThumbDislike20Regular, ThumbLike20Regular,
 } from '@fluentui/react-icons'
 import { apiRequest } from '../lib/api.js'
 import PageHeader, { HeroStat } from './PageHeader.jsx'
 import { useLocale, useT } from '../lib/i18n.js'
-import { useNow } from '../lib/time.js'
+import { SINGAPORE, singaporeDayKey, useNow } from '../lib/time.js'
 
-const ACTIONS = [
-  'signed_up', 'signed_in', 'opened', 'signed_out', 'approved', 'declined', 'role_changed', 'access_off', 'access_on', 'status_changed',
-  'team_created', 'team_renamed', 'team_deleted', 'team_member_added', 'team_member_removed',
-  'assistant_helpful', 'assistant_not_helpful', 'assistant_blocked', 'assistant_masked',
-]
+const CATEGORIES = {
+  auth: ['signed_up', 'signed_in', 'opened', 'signed_out', 'account_switched'],
+  people: ['approved', 'declined', 'role_changed', 'access_off', 'access_on', 'status_changed'],
+  teams: ['team_created', 'team_renamed', 'team_deleted', 'team_member_added', 'team_member_removed'],
+  cases: ['case_created', 'case_note_added', 'case_communication_logged', 'case_stage_changed'],
+  ai: ['assistant_helpful', 'assistant_not_helpful', 'assistant_blocked', 'assistant_masked'],
+}
 const ICON = {
   signed_up: <PersonAdd20Regular />,
   signed_in: <ArrowEnterLeft20Regular />,
   opened: <Open20Regular />,
   signed_out: <SignOut20Regular />,
+  account_switched: <PersonEdit20Regular />,
+  case_created: <Add20Regular />,
+  case_note_added: <Document20Regular />,
+  case_communication_logged: <Chat20Regular />,
+  case_stage_changed: <Checkmark20Regular />,
   approved: <Checkmark20Regular />,
   declined: <DismissCircle20Regular />,
   role_changed: <PersonEdit20Regular />,
@@ -38,8 +45,6 @@ const ICON = {
 const TONE = { approved: 'tone-good', access_on: 'tone-good', declined: 'tone-bad', access_off: 'tone-bad', role_changed: 'tone-info', status_changed: 'tone-info', team_created: 'tone-info', team_member_added: 'tone-good', team_member_removed: 'tone-bad', team_deleted: 'tone-bad' }
 const PAGE = 50
 
-const dayKey = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
-
 // The audit trail for admins: who signed in and who changed whose access, newest first, grouped by day.
 export default function ActivityLog({ getToken, people, nameOf }) {
   const t = useT()
@@ -47,11 +52,12 @@ export default function ActivityLog({ getToken, people, nameOf }) {
   const [person, setPerson] = useState('')
   const [action, setAction] = useState('')
   const [date, setDate] = useState('')
-  const [items, setItems] = useState(null)
-  const [nextBefore, setNextBefore] = useState(null)
-  const [error, setError] = useState(null)
+  const [result, setResult] = useState(null)
+  const [moreError, setMoreError] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [reload, setReload] = useState(0)
   const now = useNow()
+  const day = singaporeDayKey(now)
 
   const fetchPage = useCallback((before, signal) => {
     const query = new URLSearchParams({ limit: String(PAGE) })
@@ -62,32 +68,38 @@ export default function ActivityLog({ getToken, people, nameOf }) {
     return apiRequest(`/activity?${query}`, { getToken, signal })
   }, [getToken, person, action, date])
 
-  // Reloads from the top whenever the filters change.
+  // Key results to the request so an older response never displays under new filters.
+  const key = JSON.stringify([person, action, date, day, reload])
+  const current = result?.key === key ? result : null
+  const { items, nextBefore, summary, error } = current ?? {}
   useEffect(() => {
     const controller = new AbortController()
     fetchPage(null, controller.signal).then(
-      (page) => { setItems(page.items); setNextBefore(page.nextBefore); setError(null) },
-      (err) => err.name !== 'AbortError' && setError(err),
+      (page) => { if (!controller.signal.aborted) setResult({ ...page, key }) },
+      (err) => { if (!controller.signal.aborted) setResult({ key, error: err }) },
     )
     return () => controller.abort()
-  }, [fetchPage])
+  }, [fetchPage, key])
 
-  async function more(reset) {
+  function changeFilter(setter, value) {
+    setter(value)
+    setReload((n) => n + 1)
+  }
+
+  async function more() {
     setLoading(true)
+    setMoreError(null)
     try {
-      const page = await fetchPage(reset ? null : nextBefore)
-      setItems((list) => (reset ? page.items : [...list, ...page.items]))
-      setNextBefore(page.nextBefore)
-      setError(null)
+      const page = await fetchPage(nextBefore)
+      setResult((previous) => previous?.key === key
+        ? { ...page, key, items: [...previous.items, ...page.items] }
+        : previous)
     } catch (err) {
-      setError(err)
+      setMoreError({ key, error: err })
     } finally {
       setLoading(false)
     }
   }
-
-  // Summary for the header, from the entries loaded below.
-  const today = (items ?? []).filter((e) => dayKey(new Date(e.at)) === dayKey(now))
 
   const who = useCallback((e, side) => e[`${side}Name`] || e[`${side}Email`] || t('activity.unknown'), [t])
   const sentence = (e) =>
@@ -104,68 +116,68 @@ export default function ActivityLog({ getToken, people, nameOf }) {
 
   // Day headings: "Today", "Yesterday", then the full date.
   const groups = useMemo(() => {
-    const today = now
-    const yesterday = new Date(today)
-    yesterday.setDate(today.getDate() - 1)
+    const yesterday = singaporeDayKey(now.getTime() - 86_400_000)
     const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
     const capital = (s) => s.charAt(0).toLocaleUpperCase(locale) + s.slice(1)
     const label = (d) =>
-      dayKey(d) === dayKey(today) ? capital(rtf.format(0, 'day'))
-        : dayKey(d) === dayKey(yesterday) ? capital(rtf.format(-1, 'day'))
-          : d.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+      singaporeDayKey(d) === day ? capital(rtf.format(0, 'day'))
+        : singaporeDayKey(d) === yesterday ? capital(rtf.format(-1, 'day'))
+          : d.toLocaleDateString(locale, { timeZone: SINGAPORE, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
     const out = []
     for (const e of items ?? []) {
       const d = new Date(e.at)
-      if (out.at(-1)?.key !== dayKey(d)) out.push({ key: dayKey(d), label: label(d), entries: [] })
+      if (out.at(-1)?.key !== singaporeDayKey(d)) out.push({ key: singaporeDayKey(d), label: label(d), entries: [] })
       out.at(-1).entries.push(e)
     }
     return out
-  }, [items, locale, now])
+  }, [items, locale, now, day])
 
   return (
     <>
       <PageHeader icon={<History24Regular />} title={t('nav.activity')} description={t('activity.lead')}>
-        <HeroStat value={items ? today.length : '–'} label={t('activity.stat.today')} />
-        <HeroStat value={items ? new Set(today.map((e) => e.actorId)).size : '–'} label={t('activity.stat.people')} />
+        <HeroStat value={summary?.total ?? '–'} label={t('activity.stat.today')} />
+        <HeroStat value={summary?.signIns ?? '–'} label={t('activity.stat.signIns')} />
+        <HeroStat value={summary?.signedInUsers ?? '–'} label={t('activity.stat.people')} />
       </PageHeader>
 
+      <p className="muted small">{t('activity.summaryScope')}</p>
       <div className="activity-tools">
         <label className="activity-filter">
           <span>{t('activity.filterPerson')}</span>
-          <Select value={person} onChange={(_e, d) => setPerson(d.value)}>
+          <Select value={person} onChange={(_e, d) => changeFilter(setPerson, d.value)}>
             <option value="">{t('activity.allPeople')}</option>
             {(people ?? []).map((u) => <option key={u.id} value={u.id}>{nameOf(u)}</option>)}
           </Select>
         </label>
         <label className="activity-filter">
           <span>{t('activity.filterType')}</span>
-          <Select value={action} onChange={(_e, d) => setAction(d.value)}>
+          <Select value={action} onChange={(_e, d) => changeFilter(setAction, d.value)}>
             <option value="">{t('activity.allTypes')}</option>
-            {ACTIONS.map((a) => <option key={a} value={a}>{t(`activity.type.${a}`)}</option>)}
+            {Object.entries(CATEGORIES).map(([category, actions]) => (
+              <optgroup key={category} label={t(`activity.category.${category}`)}>
+                {actions.map((a) => <option key={a} value={a}>{t(`activity.type.${a}`)}</option>)}
+              </optgroup>
+            ))}
           </Select>
         </label>
         <label className="activity-filter">
-          <div className="activity-filter-header">
-            <span>{t('activity.filterDate')}</span>
-            {date && (
-              <button type="button" className="activity-clear-btn" onClick={() => setDate('')}>
-                {t('activity.clearDate')}
-              </button>
-            )}
-          </div>
+          <span>{t('activity.filterDate')}</span>
           <Input
             type="date"
             value={date}
-            onChange={(_e, d) => setDate(d.value)}
+            onChange={(_e, d) => changeFilter(setDate, d.value)}
             contentBefore={<Calendar20Regular />}
           />
         </label>
-        <Button icon={<ArrowClockwise20Regular />} disabled={loading} onClick={() => more(true)}>{t('btn.refresh')}</Button>
+        <div className="activity-tool-actions">
+          <Button disabled={!person && !action && !date} onClick={() => { setPerson(''); setAction(''); changeFilter(setDate, '') }}>{t('activity.clearFilters')}</Button>
+          <Button icon={<ArrowClockwise20Regular />} onClick={() => setReload((n) => n + 1)}>{t('btn.refresh')}</Button>
+        </div>
       </div>
 
-      {error && (
+      {(error || moreError?.key === key) && (
         <MessageBar intent="error" className="portal-error">
-          <MessageBarBody><MessageBarTitle>{t('err.loadActivity')}</MessageBarTitle>{error.message}</MessageBarBody>
+          <MessageBarBody><MessageBarTitle>{t('err.loadActivity')}</MessageBarTitle>{t('activity.retryError')}</MessageBarBody>
         </MessageBar>
       )}
 
@@ -186,9 +198,16 @@ export default function ActivityLog({ getToken, people, nameOf }) {
                 return (
                   <li key={e.id} className={`activity-item ${TONE[e.action] ?? ''}`}>
                     <span className="activity-icon" aria-hidden="true">{ICON[e.action] ?? <History20Regular />}</span>
-                    <span className="activity-text">{sentence(e)}</span>
-                    <time dateTime={at.toISOString()} title={at.toLocaleString(locale)}>
-                      {at.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' })}
+                    <span className="activity-text">
+                      {sentence(e)}
+                      {typeof e.details?.caseId === 'string' && (
+                        <small className="activity-case-reference muted" title={e.details.caseId}>
+                          {t('activity.caseReference', { reference: e.details.caseId.slice(0, 8) })}
+                        </small>
+                      )}
+                    </span>
+                    <time dateTime={at.toISOString()} title={at.toLocaleString(locale, { timeZone: SINGAPORE, timeZoneName: 'short' })}>
+                      {at.toLocaleTimeString(locale, { timeZone: SINGAPORE, hour: 'numeric', minute: '2-digit', second: '2-digit' })}
                     </time>
                   </li>
                 )
@@ -200,7 +219,7 @@ export default function ActivityLog({ getToken, people, nameOf }) {
 
       {nextBefore && (
         <div className="activity-more">
-          <Button disabled={loading} onClick={() => more(false)}>{t('activity.loadMore')}</Button>
+          <Button disabled={loading} onClick={more}>{t(loading ? 'app.loading' : 'activity.loadMore')}</Button>
         </div>
       )}
     </>

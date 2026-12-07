@@ -1,4 +1,4 @@
-import { EventType, InteractionRequiredAuthError, PublicClientApplication } from '@azure/msal-browser'
+import { InteractionRequiredAuthError, PublicClientApplication } from '@azure/msal-browser'
 import { errorKind } from '../lib/graph.js'
 
 const env = import.meta.env
@@ -23,12 +23,14 @@ export const loginRequest = {
 const NEEDS_REDIRECT = new Set(['timed_out', 'monitor_window_timeout'])
 
 // Returns an access token for the SyncAI API, sending the user to Microsoft only if consent or sign-in is needed.
-export async function getApiToken(instance, account) {
+export async function getApiToken(instance, account, { interactive = true } = {}) {
   const request = { scopes: [apiScope], account }
   try {
     return (await instance.acquireTokenSilent(request)).accessToken
   } catch (err) {
-    if (err instanceof InteractionRequiredAuthError || NEEDS_REDIRECT.has(err?.errorCode)) await instance.acquireTokenRedirect(request)
+    if (interactive && (err instanceof InteractionRequiredAuthError || NEEDS_REDIRECT.has(err?.errorCode))) {
+      await tokenRedirect(instance, request)
+    }
     throw err
   }
 }
@@ -60,7 +62,7 @@ export async function getGraphToken(instance, account, scopes, { interactive = f
   } catch (err) {
     const needsUser = err instanceof InteractionRequiredAuthError || NEEDS_REDIRECT.has(err?.errorCode)
     // prompt=consent only when Microsoft skipped the scope silently: a plain redirect would skip it again.
-    if (needsUser && interactive) await instance.acquireTokenRedirect(missing ? { ...request, prompt: 'consent' } : request)
+    if (needsUser && interactive) await tokenRedirect(instance, missing ? { ...request, prompt: 'consent' } : request)
     throw err
   }
 }
@@ -102,40 +104,100 @@ export async function createMsalInstance() {
     if (returnSection(null)) noteGraphError(errorKind(err))
     return null
   })
+  const attempt = readAuditState(LOGIN_ATTEMPT)
   if (redirectResponse?.account) {
-    instance.setActiveAccount(redirectResponse.account)
-    markSignedIn()
+    const account = redirectResponse.account
+    instance.setActiveAccount(account)
+    const event = completedLogin(attempt, redirectResponse)
+    if (event) writeAuditState(COMPLETED_LOGIN, event)
   }
+  // A token/consent round trip resumes the workspace that initiated it.
+  const resume = readAuditState(TOKEN_REDIRECT)
+  if (resume) {
+    openingId = resume.openingId
+    opened = resume.opened
+  }
+  writeAuditState(TOKEN_REDIRECT, null)
+  writeAuditState(LOGIN_ATTEMPT, null)
   const [first] = instance.getAllAccounts()
   if (first && !instance.getActiveAccount()) instance.setActiveAccount(first)
-  instance.addEventCallback((event) => {
-    if (event.eventType === EventType.LOGIN_SUCCESS) {
-      const account = event.payload?.account || (event.payload?.homeAccountId ? event.payload : null)
-      if (account) {
-        instance.setActiveAccount(account)
-        markSignedIn()
-      }
-    }
-  })
   return instance
 }
 
-// A real Microsoft sign-in just finished: the next load of the signed-in area records it once (see takeSignedIn).
-const SIGNED_IN = 'syncai.justSignedIn'
-export function clearSignedIn() {
-  try { sessionStorage.removeItem(SIGNED_IN) } catch {}
+const LOGIN_ATTEMPT = 'syncai.loginAttempt'
+const COMPLETED_LOGIN = 'syncai.completedLogin'
+const TOKEN_REDIRECT = 'syncai.tokenRedirect'
+// One workspace opening per browser document. SPA remounts and retries reuse this ID.
+let openingId = crypto.randomUUID()
+let opened = false
+let loginRedirectInFlight = false
+
+function readAuditState(key) {
+  try { return JSON.parse(sessionStorage.getItem(key)) } catch { return null }
 }
-export function markSignedIn() {
-  try { sessionStorage.setItem(SIGNED_IN, '1') } catch { /* storage blocked: the visit is recorded as an open instead */ }
-}
-export function takeSignedIn() {
+
+function writeAuditState(key, value) {
   try {
-    const value = sessionStorage.getItem(SIGNED_IN)
-    sessionStorage.removeItem(SIGNED_IN)
-    return value === '1'
-  } catch {
-    return false
+    if (value === null) sessionStorage.removeItem(key)
+    else sessionStorage.setItem(key, JSON.stringify(value))
+  } catch { /* MSAL also requires browser storage for redirect login. */ }
+}
+
+function completedLogin(attempt, response) {
+  if (!attempt || attempt.eventId !== response?.state || !response.account?.homeAccountId) return null
+  const accountId = response.account.homeAccountId
+  return { accountId, eventId: attempt.eventId, switched: Boolean(attempt.previousId && attempt.previousId !== accountId) }
+}
+
+export async function startSignIn(instance, previousId) {
+  if (loginRedirectInFlight) return
+  loginRedirectInFlight = true
+  const eventId = crypto.randomUUID()
+  writeAuditState(LOGIN_ATTEMPT, { eventId, previousId })
+  try {
+    await instance.loginRedirect({ ...loginRequest, state: eventId })
+  } catch (err) {
+    loginRedirectInFlight = false
+    writeAuditState(LOGIN_ATTEMPT, null)
+    throw err
   }
+}
+
+async function tokenRedirect(instance, request) {
+  // A second interaction can fail while the first still owns the redirect.
+  const ownsMarker = !readAuditState(TOKEN_REDIRECT)
+  if (ownsMarker) writeAuditState(TOKEN_REDIRECT, { openingId, opened })
+  try {
+    await instance.acquireTokenRedirect(request)
+  } catch (err) {
+    if (ownsMarker) writeAuditState(TOKEN_REDIRECT, null)
+    throw err
+  }
+}
+
+export function pendingSignIn(accountId) {
+  const event = readAuditState(COMPLETED_LOGIN)
+  return event?.accountId === accountId ? event : null
+}
+
+export function acknowledgeSignIn(eventId) {
+  if (readAuditState(COMPLETED_LOGIN)?.eventId === eventId) writeAuditState(COMPLETED_LOGIN, null)
+}
+
+export function pendingWorkspaceOpen() {
+  return opened ? null : openingId
+}
+
+export function acknowledgeWorkspaceOpen(eventId) {
+  if (eventId === openingId) opened = true
+}
+
+export function resetWorkspaceAudit() {
+  writeAuditState(LOGIN_ATTEMPT, null)
+  writeAuditState(COMPLETED_LOGIN, null)
+  writeAuditState(TOKEN_REDIRECT, null)
+  openingId = crypto.randomUUID()
+  opened = false
 }
 
 // Consent sends the browser to Microsoft and back, which resets the portal to Overview. The section that asked

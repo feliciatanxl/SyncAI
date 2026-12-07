@@ -165,7 +165,7 @@ export default function AdminPortal({ me, photo, chat, tenantId, getToken, onSig
       ) : section === 'assistant' ? (
         <AssistantChat me={me} name={nameOf(me)} photo={photo} chat={chat} goTo={setSection} available={SECTIONS.map((s) => s.id)} getToken={getToken} />
       ) : section === 'teams' ? (
-        <TeamsAdmin getToken={getToken} people={users} nameOf={nameOf} notify={notify} onPeopleChanged={() => load(undefined, true)} />
+        <TeamsAdmin getToken={getToken} people={users} nameOf={nameOf} notify={notify} onPeopleChanged={() => load(undefined, true)} onOpenPeople={() => setSection('people')} />
       ) : (
         <ActivityLog getToken={getToken} people={users} nameOf={nameOf} />
       )}

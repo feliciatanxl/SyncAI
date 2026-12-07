@@ -3,6 +3,7 @@
 //   docker run -d -e POSTGRES_PASSWORD=test -e POSTGRES_DB=syncai_test -p 55432:5432 postgres:16-alpine
 //   TEST_DATABASE_URL=postgres://postgres:test@localhost:55432/syncai_test npm test
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { after, before, beforeEach, describe, test } from 'node:test'
 import { createApp } from '../src/app.js'
 import { createCaseStore } from '../src/cases.js'
@@ -84,8 +85,62 @@ describe('Case API (PostgreSQL)', { skip }, () => {
 
   test('migrations are recorded once and re-running them changes nothing', async () => {
     await migrate(pool)
-    assert.deepEqual(await q('SELECT version, name FROM schema_migrations'), [{ version: 1, name: 'case_action_centre_v1' }])
+    assert.deepEqual(await q('SELECT version, name FROM schema_migrations ORDER BY version'), [
+      { version: 1, name: 'case_action_centre_v1' }, { version: 2, name: 'activity_event_idempotency' },
+    ])
     assert.equal((await q('SELECT count(*)::int AS n FROM users'))[0].n, 9)
+  })
+
+  test('concurrent sign-in retries register the account and write each event exactly once', async () => {
+    const eventId = randomUUID()
+    const retry = await Promise.all(Array.from({ length: 4 }, () => call('new', 'POST', '/signin', { eventId })))
+    assert.ok(retry.every((res) => res.status === 200 && res.body.id === retry[0].body.id))
+    const signedIn = retry[0].body.id
+    for (let n = 0; n < 9; n += 1) {
+      assert.equal((await call('new', 'POST', '/signin', { eventId: randomUUID() })).status, 200)
+    }
+    for (let n = 0; n < 10; n += 1) {
+      const signoutId = randomUUID()
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        assert.equal((await call('new', 'POST', '/signout', { eventId: signoutId })).status, 204)
+      }
+    }
+    await call('new', 'GET', '/me')
+    const openedId = randomUUID()
+    await call('new', 'POST', '/workspace-open', { eventId: openedId })
+    await call('new', 'POST', '/workspace-open', { eventId: openedId })
+    await call('new', 'POST', '/workspace-open', { eventId: randomUUID() })
+    const actions = await q('SELECT action, count(*)::int AS n FROM activity WHERE actor_id = $1 GROUP BY action ORDER BY action', [signedIn])
+    assert.deepEqual(actions, [{ action: 'opened', n: 2 }, { action: 'signed_in', n: 10 }, { action: 'signed_out', n: 10 }, { action: 'signed_up', n: 1 }])
+
+    await call('mgrA', 'POST', '/signin', { eventId: randomUUID(), switched: true })
+    // Legacy rows without event keys remain valid. Put older data outside the Singapore day.
+    await q(`INSERT INTO activity (action, at) VALUES ('signed_in', now() - interval '24 hours')`)
+    const first = (await call('admin', 'GET', '/activity?limit=1&action=signed_out')).body
+    const second = (await call('admin', 'GET', `/activity?limit=1&action=signed_out&before=${first.nextBefore}`)).body
+    assert.notEqual(first.items[0].id, second.items[0].id)
+    assert.deepEqual(first.summary, { total: 25, signIns: 11, signedInUsers: 2 })
+    assert.deepEqual(second.summary, first.summary)
+  })
+
+  test('multiple approved members can be placed and audited without relaxing placement rules', async () => {
+    const created = await call('admin', 'POST', '/teams', { name: 'Additional team' })
+    const target = `/teams/${created.body.id}/members`
+    const add = (userId, who = 'admin') => call(who, 'POST', target, { userId, kind: 'member' })
+    const pending = (await call('pending', 'GET', '/me')).body.id
+    assert.equal((await add(pending)).body.code, 'approval_required')
+    assert.equal((await add(ids.offA)).body.code, 'member_has_team')
+    assert.equal((await add(pending, 'mgrA')).status, 403)
+    for (const name of ['firstMember', 'secondMember']) {
+      const { id } = (await call(name, 'GET', '/me')).body
+      assert.equal((await call('admin', 'PATCH', `/users/${id}`, { status: 'active' })).status, 200)
+      assert.equal((await add(id)).status, 204)
+      assert.equal((await add(id)).body.code, 'already_in_team')
+    }
+    const teams = (await call('admin', 'GET', '/teams')).body
+    assert.deepEqual(teams.find((team) => team.id === created.body.id).people.map((p) => p.displayName), ['firstMember', 'secondMember'])
+    const feed = (await call('admin', 'GET', '/activity?action=team_member_added')).body
+    assert.deepEqual(feed.items.map((row) => row.targetName).sort(), ['firstMember', 'secondMember'])
   })
 
   test('the read-only schema check passes when up to date and names what is missing otherwise, without writing', async () => {
@@ -155,6 +210,39 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     assert.equal(row.actor_id, ids.mgrA)
     assert.equal(row.action, 'note_added')
     assert.ok(!JSON.stringify(row).includes('contractor'))
+  })
+
+  test('the admin timeline contains only safe case metadata for real operations', async () => {
+    const target = `/cases/${ids.A1}`
+    for (const [endpoint, payload] of [
+      ['notes', { text: 'Private resident note and unit number' }],
+      ['communications', { channel: 'Phone', direction: 'outbound', party: 'Private resident name', summary: 'Private discussion' }],
+      ['stage', { target: 'pending_external', reason: 'Private case reason' }],
+    ]) {
+      assert.equal((await call('mgrA', 'POST', `${target}/${endpoint}`, payload)).status, 200)
+    }
+    assert.equal((await call('mgrA', 'POST', `${target}/reassignment`, {})).status, 501)
+    assert.equal((await call('mgrA', 'GET', '/activity')).status, 403)
+    const feed = (await call('admin', 'GET', '/activity')).body
+    assert.deepEqual(feed.items.map(({ action, actorId, details }) => ({ action, actorId, details })), [
+      'case_stage_changed', 'case_communication_logged', 'case_note_added',
+    ].map((action) => ({ action, actorId: ids.mgrA, details: { caseId: ids.A1 } })))
+    assert.doesNotMatch(JSON.stringify(feed), /Private|Fictional resident/)
+  })
+
+  test('an admin activity insert failure rolls back both the case write and private history', async () => {
+    await pool.query("CREATE FUNCTION fail_admin_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit unavailable'; END $$")
+    await pool.query('CREATE TRIGGER fail_admin_audit BEFORE INSERT ON activity FOR EACH ROW EXECUTE FUNCTION fail_admin_audit()')
+    const original = console.error
+    console.error = () => {}
+    try {
+      assert.equal((await call('mgrA', 'POST', `/cases/${ids.A1}/notes`, { text: 'example note' })).status, 500)
+    } finally {
+      console.error = original
+      await pool.query('DROP TRIGGER fail_admin_audit ON activity; DROP FUNCTION fail_admin_audit()')
+    }
+    assert.deepEqual((await call('mgrA', 'GET', `/cases/${ids.A1}`)).body.timeline, [])
+    assert.equal((await q('SELECT count(*)::int AS n FROM case_history'))[0].n, 0)
   })
 
   test('communications are logged with validated fields', async () => {
@@ -260,6 +348,8 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     assert.equal(row.team_id, ids.teamA)
     assert.equal(row.fictional, false)
     assert.deepEqual(await q('SELECT actor_id, action FROM case_history WHERE case_id = $1', [res.body.id]), [{ actor_id: ids.mgrA, action: 'case_created' }])
+    const adminAudit = (await call('admin', 'GET', '/activity?action=case_created')).body
+    assert.deepEqual(adminAudit.items.map(({ actorId, details }) => [actorId, details]), [[ids.mgrA, { caseId: res.body.id }]])
     // Other teams can't see it; the next case gets the next number.
     assert.equal((await call('mgrB', 'GET', `/cases/${res.body.id}`)).status, 404)
     assert.match((await call('mgrA', 'POST', '/cases', draft())).body.number, /-0002$/)

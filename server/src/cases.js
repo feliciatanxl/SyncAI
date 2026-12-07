@@ -225,6 +225,12 @@ export function createCaseStore(pool) {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [caseId, user.id, actorLabel(user), action, field, before, after, reason],
     )
+    // Keep the admin audit independent of private case history fields and free of resident data.
+    const actionType = action === 'case_created' ? action : `case_${action}`
+    await db.query(
+      'INSERT INTO activity (actor_id, action, details) VALUES ($1, $2, $3)',
+      [user.id, actionType, { caseId }],
+    )
   }
 
   // Locks one in-scope case, runs fn, and returns the updated case: all in one transaction.

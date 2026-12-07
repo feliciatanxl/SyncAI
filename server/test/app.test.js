@@ -6,11 +6,11 @@ import { eventsForChange } from '../src/activity.js'
 import { claimsToIdentity } from '../src/auth.js'
 import { RuleError, checkPlacement, staleKinds } from '../src/teams.js'
 
-// In-memory stand-in for the Postgres store, with the same admin bootstrap, visit and audit rules.
+// In-memory stand-in for the Postgres store, with the same admin bootstrap and audit rules.
 function fakeUsers(adminEmails = []) {
   const rows = new Map()
   const activity = []
-  const visitedToday = new Set()
+  const sessionEvents = new Set()
   const teams = new Map()
   const memberships = []
   const byId = (id) => [...rows.values()].find((u) => u.id === id)
@@ -26,10 +26,10 @@ function fakeUsers(adminEmails = []) {
       if (created) {
         const admin = adminEmails.includes(email) && ![...rows.values()].some((u) => u.role === 'admin')
         rows.set(key, { id: randomUUID(), email, displayName, role: admin ? 'admin' : 'member', status: admin ? 'active' : 'pending', lastActiveAt: new Date() })
+        const user = rows.get(key)
+        log(user.id, 'signed_up', user.id, { role: user.role, status: user.status })
       }
-      const firstVisitToday = !visitedToday.has(key)
-      visitedToday.add(key)
-      return { ...rows.get(key), created, firstVisitToday }
+      return { ...rows.get(key) }
     },
     async list() { return [...rows.values()] },
     async update(id, { role, status }, actorId) {
@@ -103,6 +103,17 @@ function fakeUsers(adminEmails = []) {
       log(actorId, 'team_member_removed', userId, { team: teams.get(teamId).name, kind: m.kind })
     },
     async logActivity(actorId, action, targetId, details) { log(actorId, action, targetId, details) },
+    async recordSessionEvent(actorId, action, eventId, switched) {
+      const key = `${actorId}/${action}/${eventId}`
+      if (sessionEvents.has(key)) return
+      sessionEvents.add(key)
+      log(actorId, action, actorId)
+      if (switched) log(actorId, 'account_switched', actorId)
+    },
+    async activitySummary() {
+      const signIns = activity.filter((a) => a.action === 'signed_in')
+      return { total: activity.length, signIns: signIns.length, signedInUsers: new Set(signIns.map((a) => a.actorId)).size }
+    },
     async listActivity({ limit, before, person, action, date }) {
       return activity
         .filter((a) => (!before || Number(a.id) < Number(before)) && (!person || a.actorId === person || a.targetId === person) && (!action || a.action === action) && (!date || (a.at && a.at.startsWith(date))))
@@ -204,7 +215,7 @@ test('rejects empty and malformed change requests', () => withServer(async (call
   assert.equal((await call('/users/not-a-uuid', 'boss@x.com', { method: 'PATCH', body: '{"status":"active"}' })).status, 404)
 }))
 
-test('logs first sign-in once and a visit at most once a day', () => withServer(async (call, users) => {
+test('GET /me registers an unknown account once without recording sign-ins or workspace openings', () => withServer(async (call, users) => {
   const me = await (await call('/me', 'new@x.com')).json()
   await call('/me', 'new@x.com')
   await call('/me', 'new@x.com')
@@ -273,7 +284,7 @@ test('turns status and role changes into audit events', () => {
 test('records explicit sign-outs, for anyone signed in', () => withServer(async (call, users) => {
   assert.equal((await call('/signout', null, { method: 'POST' })).status, 401)
   const pending = await (await call('/me', 'new@x.com')).json()
-  const res = await call('/signout', 'new@x.com', { method: 'POST' })
+  const res = await call('/signout', 'new@x.com', { method: 'POST', body: JSON.stringify({ eventId: randomUUID() }) })
   assert.equal(res.status, 204)
   assert.deepEqual(users.activity.at(-1), { id: String(users.activity.length), actorId: pending.id, action: 'signed_out', targetId: pending.id, details: {} })
 
@@ -282,14 +293,36 @@ test('records explicit sign-outs, for anyone signed in', () => withServer(async 
   assert.deepEqual(feed.items.map((e) => e.actorId), [pending.id])
 }))
 
-test('records every sign-in, and daily opens only for people already signed in', () => withServer(async (call, users) => {
-  const me = await (await (await call('/signin', 'new@x.com', { method: 'POST' })).json())
+test('records repeated sign-ins, sign-outs and workspace openings as distinct events and deduplicates retries', () => withServer(async (call, users) => {
+  const send = (path, eventId = randomUUID(), switched = false) =>
+    call(path, 'new@x.com', { method: 'POST', body: JSON.stringify({ eventId, switched }) })
+  const firstId = randomUUID()
+  const me = await (await send('/signin', firstId)).json()
   assert.equal(me.status, 'pending', 'sign-in returns the same record as /me')
-  await call('/signin', 'new@x.com', { method: 'POST' })
-  await call('/signin', 'new@x.com', { method: 'POST' })
+  assert.equal((await send('/signin', firstId)).status, 200)
+  for (let i = 1; i < 10; i += 1) assert.equal((await send('/signin')).status, 200)
+  for (let i = 0; i < 10; i += 1) {
+    const eventId = randomUUID()
+    assert.equal((await send('/signout', eventId)).status, 204)
+    assert.equal((await send('/signout', eventId)).status, 204)
+  }
+  const openId = randomUUID()
+  await send('/workspace-open', openId)
+  await send('/workspace-open', openId)
+  await send('/workspace-open')
   await call('/me', 'new@x.com')
-  assert.deepEqual(users.activity.map((a) => a.action), ['signed_up', 'signed_in', 'signed_in'])
+  assert.deepEqual(users.activity.map((a) => a.action), [
+    'signed_up', ...Array(10).fill('signed_in'), ...Array(10).fill('signed_out'), 'opened', 'opened',
+  ])
+  assert.equal((await send('/signin', 'invalid')).status, 400)
   assert.equal((await call('/signin', null, { method: 'POST' })).status, 401)
+
+  await send('/signin', randomUUID(), true)
+  const page = await (await call('/activity?limit=1&action=signed_out', 'boss@x.com')).json()
+  assert.equal(page.items.length, 1)
+  assert.ok(page.nextBefore)
+  assert.deepEqual(page.summary, { total: 26, signIns: 11, signedInUsers: 1 })
+  assert.equal(users.activity.filter((a) => a.action === 'account_switched').length, 1)
 }))
 
 // Sets up an admin, two managers and two team members, all approved, for the team tests.
@@ -339,6 +372,20 @@ test('enforces who can be placed in a team, and where', () => withServer(async (
   assert.deepEqual(await codeOf(await add(south, ids.b, 'member')), [400, 'disabled'])
   assert.equal((await add(north, ids.a, 'owner')).status, 400)
   assert.equal((await add(north, 'not-a-uuid', 'member')).status, 400)
+}))
+
+test('multiple approved members can be added to one team and each addition is audited', () => withServer(async (call, users) => {
+  const { ids, team, add } = await teamSetup(call)
+  const north = await team('North')
+  const pending = await (await call('/me', 'pending@x.com')).json()
+  assert.equal((await add(north, ids.a, 'member')).status, 204)
+  const refused = await add(north, pending.id, 'member')
+  assert.equal(refused.status, 400)
+  assert.equal((await refused.json()).code, 'approval_required')
+  assert.equal((await add(north, ids.b, 'member')).status, 204)
+  const [saved] = await (await call('/teams', 'boss@x.com')).json()
+  assert.deepEqual(saved.people.map((p) => p.id), [ids.a, ids.b])
+  assert.deepEqual(users.activity.filter((a) => a.action === 'team_member_added').map((a) => a.targetId), [ids.a, ids.b])
 }))
 
 test('managers only see their own teams; members only their own', () => withServer(async (call) => {

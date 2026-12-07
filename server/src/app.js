@@ -19,6 +19,7 @@ const ALLOWED_METHODS = {
   '/me': ['GET'],
   '/signin': ['POST'],
   '/signout': ['POST'],
+  '/workspace-open': ['POST'],
   '/users': ['GET'],
   '/users/:id': ['PATCH'],
   '/teams': ['GET', 'POST'],
@@ -80,16 +81,6 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
     }),
   )
 
-  // A missed visit record shouldn't lock anyone out; access changes are logged transactionally instead.
-  async function recordVisit(user, action, details = {}) {
-    try {
-      await users.logActivity(user.id, action, user.id, details)
-    } catch (err) {
-      console.error('Could not record visit', err)
-    }
-  }
-
-  // Signed in with Microsoft, and known to SyncAI. Sets req.user and req.visit, and logs first sign-ins.
   async function authenticate(req, res, next) {
     const token = req.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
     if (!token) return fail(res, 401, 'Sign in to continue.')
@@ -99,10 +90,7 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
     } catch {
       return fail(res, 401, 'Your sign-in has expired or is not valid. Sign in again.')
     }
-    const { created, firstVisitToday, ...user } = await users.upsertFromToken(identity)
-    req.user = user
-    req.visit = { created, firstVisitToday }
-    if (created) await recordVisit(user, 'signed_up', { role: user.role, status: user.status })
+    req.user = await users.upsertFromToken(identity)
     next()
   }
 
@@ -124,29 +112,23 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
     }
   })
 
-  // Any signed-in person, including pending ones, so the app can show the right screen. Only their own record.
-  // The app calls this when it opens while someone is still signed in: logged at most once a day.
-  // Their own record plus the teams they're in (and those teams' managers), nothing about anyone else's work.
+  // Pending and disabled accounts can still load their own account status.
   const ownRecord = async (user) => ({ ...user, teams: await users.teamsOf(user.id) })
+  api.get('/me', authenticate, async (req, res) => res.json(await ownRecord(req.user)))
 
-  api.get('/me', authenticate, async (req, res) => {
-    if (!req.visit.created && req.visit.firstVisitToday) await recordVisit(req.user, 'opened')
-    res.json(await ownRecord(req.user))
-  })
+  function sessionEvent(action) {
+    return async (req, res) => {
+      const { eventId, switched } = req.body ?? {}
+      if (typeof eventId !== 'string' || !UUID.test(eventId)) return fail(res, 400, 'eventId must be a UUID.')
+      await users.recordSessionEvent(req.user.id, action, eventId, action === 'signed_in' && switched === true)
+      if (action === 'signed_in') return res.json(await ownRecord(req.user))
+      res.status(204).end()
+    }
+  }
 
-  // The app calls this instead of /me straight after someone signs in through Microsoft, so every real sign-in
-  // is recorded (a first sign-in is already recorded as signed_up). Returns the same record as /me.
-  api.post('/signin', authenticate, async (req, res) => {
-    if (!req.visit.created) await recordVisit(req.user, 'signed_in')
-    res.json(await ownRecord(req.user))
-  })
-
-  // Called by the app when someone clicks Sign out, while their token is still valid. Only explicit sign-outs
-  // reach the server (closing the tab sends nothing), so the log shows these, not every session end.
-  api.post('/signout', authenticate, async (req, res) => {
-    await users.logActivity(req.user.id, 'signed_out', req.user.id, {})
-    res.status(204).end()
-  })
+  api.post('/signin', authenticate, sessionEvent('signed_in'))
+  api.post('/signout', authenticate, sessionEvent('signed_out'))
+  api.post('/workspace-open', authenticate, sessionEvent('opened'))
 
   api.get('/users', authenticate, allow('admin'), async (_req, res) => res.json(await users.list()))
 
@@ -204,9 +186,14 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
     if (before !== undefined && !/^\d{1,18}$/.test(before)) return fail(res, 400, 'before must be an activity id.')
     if (person !== undefined && !UUID.test(person)) return fail(res, 400, 'person must be a user id.')
     if (action !== undefined && !ACTIONS.includes(action)) return fail(res, 400, `action must be one of ${ACTIONS.join(', ')}.`) 
-    if (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return fail(res, 400, 'date must be in YYYY-MM-DD format.')
-    const items = await users.listActivity({ limit: n, before, person, action, date })
-    res.json({ items, nextBefore: items.length === n ? items.at(-1).id : null })
+    if (date !== undefined && (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)
+      || date.startsWith('0000') || new Date(date).toJSON()?.slice(0, 10) !== date)) return fail(res, 400, 'date must be in YYYY-MM-DD format.')
+    const [rows, summary] = await Promise.all([
+      users.listActivity({ limit: n + 1, before, person, action, date }),
+      users.activitySummary(),
+    ])
+    const items = rows.slice(0, n)
+    res.json({ items, summary, nextBefore: rows.length > n ? items.at(-1).id : null })
   })
 
   // Ask SyncAI. Any signed-in person who isn't disabled (pending people can ask how SyncAI works).

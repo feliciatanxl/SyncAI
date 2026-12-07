@@ -9,6 +9,7 @@ import AssistantChat from '../components/AssistantChat.jsx'
 import CaseActionCentre from '../features/cases/CaseActionCentre.jsx'
 import MicrosoftToDo from '../components/MicrosoftToDo.jsx'
 import MyTeam from '../components/MyTeam.jsx'
+import RoleOverviewCard from '../components/RoleOverviewCard.jsx'
 import OutlookCalendar from '../components/OutlookCalendar.jsx'
 import PageHeader from '../components/PageHeader.jsx'
 import PortalShell from '../components/PortalShell.jsx'
@@ -128,14 +129,7 @@ function Overview({ me, name, goTo }) {
             <Button icon={<ArrowRight16Regular />} iconPosition="after" onClick={() => goTo('plan')}>{t('nav.plan')}</Button>
           </section>
 
-          <section className="panel member-side" aria-labelledby="role-h">
-            <div className="panel-head">
-              <h2 id="role-h">{t('member.role.title')}</h2>
-              <Badge appearance="tint" size="large">{t(`role.${me.role}`)}</Badge>
-            </div>
-            <p className="muted">{t(`role.${me.role}.text`)}</p>
-            <TeamLines me={me} />
-          </section>
+          <RoleOverviewCard me={me} onViewTeam={() => goTo('team')} />
 
           <SetupCard me={me} />
 
@@ -187,25 +181,6 @@ function SetupCard({ me, wide }) {
         ))}
       </ol>
     </section>
-  )
-}
-
-// Which team the person is in and who manages it, or which teams a manager leads.
-function TeamLines({ me }) {
-  const t = useT()
-  const teams = me.teams ?? []
-  const name = (u) => u.displayName || u.email
-  if (me.role === 'manager') {
-    const led = teams.filter((team) => team.kind === 'manager')
-    return <p className="team-lines">{led.length ? t('member.managesLine', { teams: led.map((team) => team.name).join(', ') }) : t('member.noTeamManager')}</p>
-  }
-  const team = teams.find((x) => x.kind === 'member')
-  if (!team) return <p className="team-lines muted">{t('member.noTeam')}</p>
-  return (
-    <p className="team-lines">
-      {t('member.teamLine', { team: team.name })}
-      {team.managers.length > 0 && <><br />{t('member.managerLine', { names: team.managers.map(name).join(', ') })}</>}
-    </p>
   )
 }
 

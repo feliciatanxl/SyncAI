@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMsal } from '@azure/msal-react'
-import { useNavigate } from 'react-router-dom'
 import { Button, MessageBar, MessageBarBody, MessageBarTitle, Spinner } from '@fluentui/react-components'
 import { BrandLink } from '../components/Brand.jsx'
-import { clearSignedIn, getApiToken, loginRequest, markSignedIn, takeSignedIn } from '../auth/msal.js'
+import { acknowledgeSignIn, acknowledgeWorkspaceOpen, getApiToken, pendingSignIn, pendingWorkspaceOpen, resetWorkspaceAudit, startSignIn } from '../auth/msal.js'
 import { useProfilePhoto } from '../auth/useProfilePhoto.js'
 import { apiRequest } from '../lib/api.js'
 import { useT } from '../lib/i18n.js'
@@ -14,7 +13,6 @@ import MemberPortal from './MemberPortal.jsx'
 export default function Workspace() {
   const t = useT()
   const { instance } = useMsal()
-  const navigate = useNavigate()
   const account = instance.getActiveAccount() ?? instance.getAllAccounts()[0]
   const [me, setMe] = useState(null)
   const [error, setError] = useState(null)
@@ -24,51 +22,80 @@ export default function Workspace() {
 
   const getToken = useCallback(() => getApiToken(instance, instance.getAccount({ homeAccountId: accountId })), [instance, accountId])
 
-  // Straight after a Microsoft sign-in, POST /signin records it; otherwise GET /me (a daily "opened SyncAI" at most).
-  // The sign-in request isn't aborted on cleanup, so it is recorded exactly once even when effects run twice.
   useEffect(() => {
     let live = true
-    const controller = new AbortController()
-    const request = takeSignedIn()
-      ? apiRequest('/signin', { method: 'POST', getToken })
-      : apiRequest('/me', { getToken, signal: controller.signal })
-    request
-      .then((user) => live && setMe(user))
-      .catch((err) => live && err.name !== 'AbortError' && setError(err))
-    return () => {
-      live = false
-      controller.abort()
+    async function openWorkspace() {
+      const signIn = pendingSignIn(accountId)
+      const user = signIn
+        ? await apiRequest('/signin', { method: 'POST', getToken, body: { eventId: signIn.eventId, switched: signIn.switched } })
+        : await apiRequest('/me', { getToken })
+      if (signIn) acknowledgeSignIn(signIn.eventId)
+      if (!live) return
+      const eventId = pendingWorkspaceOpen()
+      if (eventId) {
+        await apiRequest('/workspace-open', { method: 'POST', getToken, body: { eventId } })
+        acknowledgeWorkspaceOpen(eventId)
+      }
+      if (live) setMe(user)
     }
-  }, [getToken, attempt])
+    openWorkspace().catch((err) => { if (live) setError(err) })
+    return () => { live = false }
+  }, [getToken, accountId, attempt])
 
   const photo = useProfilePhoto(instance, accountId)
 
-  // Records the sign-out (best effort, 3 seconds at most: logging must never keep anyone signed in), then clears
-  // SyncAI's session only, skipping Microsoft's "You signed out" page; the browser stays signed in to Microsoft.
+  // Give the audit request up to three seconds, including silent token acquisition.
+  // Clear the local SyncAI session while keeping the browser signed in to Microsoft.
+  const signingOut = useRef(false)
+  const signOutId = useRef(null)
   async function signOut() {
-    clearSignedIn()
+    if (signingOut.current) return
+    signingOut.current = true
+    signOutId.current ??= crypto.randomUUID()
+    const signal = AbortSignal.timeout(3000)
+    const timedOut = new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
     try {
-      await apiRequest('/signout', { method: 'POST', getToken, signal: AbortSignal.timeout(3000) })
+      await Promise.race([timedOut, apiRequest('/signout', {
+        method: 'POST',
+        body: { eventId: signOutId.current },
+        getToken: () => getApiToken(instance, account, { interactive: false }),
+        signal,
+      })])
     } catch {
       // Sign out anyway.
     }
-    // clearCache removes this account's tokens locally without starting an MSAL interaction. logoutRedirect with a
+    // clearCache removes SyncAI's cached accounts locally without starting an MSAL interaction. logoutRedirect with a
     // cancelled navigation left MSAL's "interaction in progress" flag set, so the next sign-in failed until a reload.
-    await instance.clearCache({ account })
-    instance.setActiveAccount(null)
-    navigate('/', { replace: true })
+    try {
+      await instance.clearCache()
+      instance.setActiveAccount(null)
+    } catch (err) {
+      signingOut.current = false
+      setError(err)
+      return
+    }
+    resetWorkspaceAudit()
+    window.location.replace('/')
   }
 
-  const switchAccount = () => {
-    markSignedIn()
-    instance.loginRedirect(loginRequest)
-  }
+  const switchAccount = () => startSignIn(instance, accountId).catch(setError)
   // The Ask SyncAI conversation lives here so it survives switching tabs and is gone after signing out.
   const chat = useState([])
   const common = { me, photo, chat, tenantId: account?.tenantId, onSignOut: signOut, onSwitchAccount: switchAccount }
 
-  if (me?.role === 'admin' && me.status === 'active') return <AdminPortal {...common} getToken={getToken} />
-  if (me) return <MemberPortal {...common} getToken={getToken} />
+  if (me) return (
+    <>
+      {error && (
+        <MessageBar intent="error">
+          <MessageBarBody>{t('ws.error')}</MessageBarBody>
+          <Button onClick={() => setError(null)}>{t('btn.dismiss')}</Button>
+        </MessageBar>
+      )}
+      {me.role === 'admin' && me.status === 'active'
+        ? <AdminPortal {...common} getToken={getToken} />
+        : <MemberPortal {...common} getToken={getToken} />}
+    </>
+  )
 
   return (
     <div className="workspace">

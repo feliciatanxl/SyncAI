@@ -56,22 +56,8 @@ const app = createApp({
   assistant: createAssistant({ apiKey: env.GROQ_API_KEY }),
 })
 
-// PDPA: keep activity records only as long as needed. Automatic (start-up, then daily) only for a local database;
-// a remote one (the shared Railway database) is cleaned only by running scripts/purge-activity.js deliberately.
-async function purge() {
-  try {
-    const removed = await users.purgeActivity(retentionDays)
-    if (removed) console.log(`Deleted ${removed} activity records older than ${retentionDays} days`)
-  } catch (err) {
-    console.error('Activity retention job failed', err)
-  }
-}
-if (target.local) {
-  await purge()
-  setInterval(purge, 24 * 60 * 60 * 1000).unref()
-} else {
-  console.log(`Activity retention (${retentionDays} days) is not run automatically on a remote database: see scripts/purge-activity.js`)
-}
+// Retention is applied deliberately through scripts/purge-activity.js.
+console.log(`Activity retention: ${retentionDays} days (explicit maintenance)`)
 
 if (!env.GROQ_API_KEY) console.warn('GROQ_API_KEY is not set: Ask SyncAI will answer from its built-in help guide only.')
 
