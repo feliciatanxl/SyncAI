@@ -61,6 +61,28 @@ const asInterval = ({ start, end }) => ({
   end: end == null ? NaN : +new Date(end),
 })
 const validInterval = ({ start, end }) => Number.isFinite(start) && Number.isFinite(end) && start < end
+export const singaporeDate = (value) => new Date(+new Date(value) + SINGAPORE_OFFSET).toISOString().slice(0, 10)
+
+export function planningInstant(value) {
+  const valid = typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.000)?Z$/.test(value)
+  const stamp = valid ? Date.parse(value) : NaN
+  if (!Number.isFinite(stamp) || new Date(stamp).toISOString().slice(0, 19) !== value.slice(0, 19)
+    || value.startsWith('0000') || stamp % 60_000 !== 0) {
+    throw new RuleError(400, 'invalid_planning_time', 'Choose a valid date and time to the nearest minute.')
+  }
+  return new Date(stamp).toISOString()
+}
+
+export function exceptionInput({ kind, startAt, endAt } = {}) {
+  const start = planningInstant(startAt)
+  const end = planningInstant(endAt)
+  const date = singaporeDate(start)
+  if (!['unavailable', 'hours'].includes(kind) || end <= start || Date.parse(end) - Date.parse(start) > 366 * DAY
+    || (kind === 'hours' && date !== singaporeDate(Date.parse(end) - 1))) {
+    throw new RuleError(400, 'invalid_exception', 'Choose an end after the start. Temporary working hours must fit within one Singapore day, and unavailable periods can span up to 366 days.')
+  }
+  return { kind, start, end, date }
+}
 
 // Only trusted server adapters may supply Outlook coverage. Clipped, malformed
 // or partial coverage retains any known busy intervals but cannot confirm gaps.
@@ -85,12 +107,13 @@ export function freeIntervals(window, blocked) {
   return free
 }
 
-export function buildAvailability({ range, preferences, outlook, fixed = [], accepted = [], exceptions = [] }) {
+export function buildAvailability({ range, preferences, outlook, fixed = [], accepted = [], exceptions = [], travel = [] }) {
   const bounds = asInterval(range)
   const outlookState = outlookCoverage(range, outlook)
   const commitments = [
     ...outlookState.busy.map((block) => ({ ...block, kind: 'outlook' })),
-    ...[[fixed, 'fixed'], [accepted, 'accepted'], [exceptions, 'exception']].flatMap(([entries, kind]) =>
+    ...[[fixed, 'fixed'], [accepted, 'accepted'], [travel.map(({ startAt: start, endAt: end }) => ({ start, end })), 'travel'],
+      [exceptions.filter(({ kind }) => kind !== 'hours'), 'exception']].flatMap(([entries, kind]) =>
       entries.map((entry) => ({ ...asInterval(entry), kind }))),
   ].filter((block) => validInterval(block) && overlaps(block, bounds))
   const days = []
@@ -99,9 +122,10 @@ export function buildAvailability({ range, preferences, outlook, fixed = [], acc
     const localDate = new Date(midnight)
     const date = localDate.toISOString().slice(0, 10)
     const weekday = localDate.getUTCDay() || 7
-    if (!preferences.days.includes(weekday)) continue
-    const start = Math.max(bounds.start, zonedInstant(date, preferences.workStart))
-    const end = Math.min(bounds.end, zonedInstant(date, preferences.workEnd))
+    const override = exceptions.find((item) => item.kind === 'hours' && item.date === date)
+    if (!override && !preferences.days.includes(weekday)) continue
+    const start = Math.max(bounds.start, override ? +new Date(override.start) : zonedInstant(date, preferences.workStart))
+    const end = Math.min(bounds.end, override ? +new Date(override.end) : zonedInstant(date, preferences.workEnd))
     if (start >= end) continue
     const lunch = preferences.lunchByDay?.[weekday] ?? { start: preferences.lunchStart, end: preferences.lunchEnd }
     const blocked = lunch.start ? [...commitments, {
@@ -115,7 +139,10 @@ export function buildAvailability({ range, preferences, outlook, fixed = [], acc
       focus: preferences.focus.map((period) => ({ start: zonedInstant(date, period.start), end: zonedInstant(date, period.end) })),
     })
   }
-  return { timeZone: 'Asia/Singapore', outlookStatus: outlookState.status, commitments, days }
+  const visits = [...fixed, ...accepted].filter(({ fieldVisit }) => fieldVisit)
+    .map((entry) => ({ ...entry, ...asInterval(entry) }))
+  return { timeZone: 'Asia/Singapore', outlookStatus: outlookState.status, visits, travel,
+    ...(outlookState.status === 'unknown' && outlook?.issue && { outlookIssue: outlook.issue }), commitments, days }
 }
 
 export function validateFixedAvailability(range, fixed, snapshot, requiresOutlook) {

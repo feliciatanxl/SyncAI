@@ -19,4 +19,25 @@ describe('unified calendar events', () => {
       title: 'Busy', start: '2026-11-23', end: '2026-11-25', allDay: true, extendedProps: { source: 'outlook' },
     })
   })
+
+  it('renders linked travel once as a protected calendar block while the proposal stays draggable', () => {
+    const travel = { ...duty, id: 'earlier:shared', title: 'Lift inspection', durationMinutes: 20 }
+    const proposed = [{ ...duty, travel: [travel, travel] }]
+    const events = calendarEventMap({ duties: [], outlook: [], outlookLabels, proposed })
+    expect([...events.keys()]).toEqual(['proposed-duty:shared', 'field-visit-travel:earlier:shared'])
+    expect(events.get('proposed-duty:shared').input.startEditable).toBe(true)
+    expect(events.get('field-visit-travel:earlier:shared')).toMatchObject({
+      data: { status: 'Proposed' },
+      input: { title: '20 min · Lift inspection', editable: false, startEditable: false, durationEditable: false },
+    })
+  })
+
+  it('keeps separately draggable parts linked to one parent without duplicating calendar identities', () => {
+    const parent = { ...duty, assignmentId: duty.id, segmentCount: 2, requiredMinutes: 120, durationMinutes: 60 }
+    const proposed = [{ ...parent, id: 'first', segmentIndex: 1 }, { ...parent, id: 'second', segmentIndex: 2 }]
+    const events = calendarEventMap({ duties: [], outlook: [], outlookLabels, proposed })
+    expect([...events.keys()]).toEqual(['proposed-duty:first', 'proposed-duty:second'])
+    expect([...events.values()].map(({ data, input }) => [data.assignmentId, data.segmentIndex, input.startEditable]))
+      .toEqual([['shared', 1, true], ['shared', 2, true]])
+  })
 })

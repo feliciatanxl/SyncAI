@@ -19,6 +19,7 @@ export function initialDuty({ officerId, start, duty }) {
     category: duty?.category || '',
     type: duty?.type || (start ? 'fixed' : 'flexible'),
     description: duty?.description || '',
+    aiFixture: duty?.aiFixture ?? null,
     durationMinutes: duty?.durationMinutes ?? 60,
     deadline: toPlanningInput(duty?.deadline),
     slaDue: toPlanningInput(duty?.slaDue),
@@ -30,6 +31,11 @@ export function initialDuty({ officerId, start, duty }) {
     windowEnd: toPlanningInput(duty?.windowEnd),
     requiresOutlook: duty?.requiresOutlook ?? false,
     location: duty?.location || '',
+    fieldVisit: duty?.fieldVisit ?? false,
+    travelMinutes: duty?.travelMinutes || '',
+    splittable: duty?.splittable ?? false,
+    minSegmentMinutes: duty?.minSegmentMinutes ?? '',
+    approveRebooking: false,
     shareLocation: duty?.shareLocation ?? false,
     factors: duty?.factors || {},
     remarks: duty?.remarks || '',
@@ -45,6 +51,11 @@ export function dutyPayload(form) {
   const slaDue = fromPlanningInput(form.slaDue)
   const cutoff = [deadline, slaDue].filter(Boolean).sort()[0]
   const durationMinutes = Number(form.durationMinutes)
+  const splittable = form.type === 'flexible' && !form.fieldVisit && Boolean(form.splittable)
+  const minSegmentMinutes = splittable ? Number(form.minSegmentMinutes) : null
+  if (splittable && (!Number.isInteger(minSegmentMinutes) || minSegmentMinutes < 1 || minSegmentMinutes > durationMinutes)) {
+    throw new Error('Enter a minimum segment duration within the total estimated effort.')
+  }
   if (form.type === 'fixed' && (!startAt || !endAt || endAt <= startAt)) {
     throw new Error('Enter a start time and an end time after it.')
   }
@@ -63,6 +74,8 @@ export function dutyPayload(form) {
   return {
     ...form, startAt, endAt, deadline, slaDue, priority: form.priority || null, durationMinutes, windowStart, windowEnd,
     requiresOutlook: form.type === 'fixed' && form.requiresOutlook,
+    fieldVisit: Boolean(form.fieldVisit), travelMinutes: form.fieldVisit ? Number(form.travelMinutes) : 0,
+    splittable, minSegmentMinutes,
   }
 }
 

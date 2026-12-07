@@ -63,11 +63,18 @@ CREATE TABLE IF NOT EXISTS duty_assignment_history (
   changed_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (assignment_id, revision)
 );
+ALTER TABLE duty_assignment_history ADD COLUMN IF NOT EXISTS details JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 ALTER TABLE duties
   ADD COLUMN IF NOT EXISTS sla_due TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS manual_priority TEXT CHECK (manual_priority IN ('Critical', 'High', 'Medium', 'Low')),
-  ADD COLUMN IF NOT EXISTS requires_focus BOOLEAN NOT NULL DEFAULT false;
+  ADD COLUMN IF NOT EXISTS requires_focus BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS field_visit BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS travel_minutes INTEGER NOT NULL DEFAULT 0
+    CHECK ((field_visit AND travel_minutes BETWEEN 1 AND 1440) OR (NOT field_visit AND travel_minutes = 0)),
+  ADD COLUMN IF NOT EXISTS min_segment_minutes INTEGER
+    CHECK (min_segment_minutes IS NULL OR (NOT field_visit AND min_segment_minutes BETWEEN 1 AND duration_minutes)),
+  ADD COLUMN IF NOT EXISTS ai_fixture TEXT CHECK (ai_fixture IN ('corridor', 'report'));
 
 CREATE TABLE IF NOT EXISTS schedule_drafts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -81,6 +88,19 @@ CREATE TABLE IF NOT EXISTS schedule_drafts (
   resolved_at TIMESTAMPTZ
 );
 CREATE UNIQUE INDEX IF NOT EXISTS schedule_drafts_one_active ON schedule_drafts (officer_id) WHERE status = 'draft';
+ALTER TABLE schedule_drafts ADD COLUMN IF NOT EXISTS edit_revision INTEGER NOT NULL DEFAULT 1;
+
+CREATE TABLE IF NOT EXISTS planning_exceptions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  officer_id UUID NOT NULL REFERENCES users (id),
+  kind TEXT NOT NULL CHECK (kind IN ('unavailable', 'hours')),
+  local_date DATE NOT NULL,
+  start_at TIMESTAMPTZ NOT NULL,
+  end_at TIMESTAMPTZ NOT NULL CHECK (end_at > start_at),
+  revision INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS planning_exceptions_range ON planning_exceptions (officer_id, start_at, end_at);
+CREATE UNIQUE INDEX IF NOT EXISTS planning_exceptions_hours_per_day ON planning_exceptions (officer_id, local_date) WHERE kind = 'hours';
 
 CREATE TABLE IF NOT EXISTS schedule_entries (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -89,8 +109,31 @@ CREATE TABLE IF NOT EXISTS schedule_entries (
   start_at TIMESTAMPTZ NOT NULL,
   end_at TIMESTAMPTZ NOT NULL CHECK (end_at > start_at),
   details JSONB NOT NULL,
-  active BOOLEAN NOT NULL DEFAULT false,
-  UNIQUE (draft_id, assignment_id)
+  active BOOLEAN NOT NULL DEFAULT false
 );
-CREATE UNIQUE INDEX IF NOT EXISTS schedule_entries_one_active ON schedule_entries (assignment_id) WHERE active;
+ALTER TABLE schedule_entries
+  ADD COLUMN IF NOT EXISTS segment_index INTEGER NOT NULL DEFAULT 1 CHECK (segment_index BETWEEN 1 AND 1440),
+  ADD COLUMN IF NOT EXISTS omitted BOOLEAN NOT NULL DEFAULT false CHECK (NOT omitted OR NOT active),
+  DROP CONSTRAINT IF EXISTS schedule_entries_draft_id_assignment_id_key;
+DROP INDEX IF EXISTS schedule_entries_one_active;
+CREATE UNIQUE INDEX IF NOT EXISTS schedule_entries_draft_segment ON schedule_entries (draft_id, assignment_id, segment_index);
+DROP INDEX IF EXISTS schedule_entries_one_active_segment;
+CREATE INDEX IF NOT EXISTS schedule_entries_active_assignment ON schedule_entries (assignment_id) WHERE active;
+
+CREATE TABLE IF NOT EXISTS duty_progress (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  assignment_id UUID NOT NULL REFERENCES duty_assignments (id),
+  entry_id UUID UNIQUE REFERENCES schedule_entries (id),
+  assignment_revision INTEGER NOT NULL,
+  actor_id UUID NOT NULL REFERENCES users (id),
+  title TEXT NOT NULL,
+  start_at TIMESTAMPTZ NOT NULL,
+  end_at TIMESTAMPTZ NOT NULL CHECK (end_at > start_at),
+  planned_minutes INTEGER NOT NULL CHECK (planned_minutes > 0),
+  completed_minutes INTEGER NOT NULL CHECK (completed_minutes BETWEEN 0 AND planned_minutes),
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS duty_progress_assignment ON duty_progress (assignment_id);
+CREATE UNIQUE INDEX IF NOT EXISTS duty_progress_fixed_booking ON duty_progress (assignment_id, assignment_revision)
+  WHERE entry_id IS NULL;
 `

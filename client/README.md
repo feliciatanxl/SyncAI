@@ -78,6 +78,18 @@ Active members and managers see their own Outlook events alongside SyncAI duties
 - **Access control limit:** the calendar only renders after the Express API reports the account as `active`, but Graph calls go from the browser straight to Microsoft with the person's own delegated token, so the SyncAI backend does not sit in that path. A signed-in person can always read their own calendar from Microsoft directly; SyncAI never shows anyone else's.
 - **Availability:** disconnected, failed, and partial Outlook reads are labelled as unknown availability. Outlook entries are read-only browser data. SyncAI does not store them or validate duty bookings against them.
 
+### Outlook setup for Generate Schedule
+
+The Outlook calendar preview uses the browser's delegated Microsoft Graph connection. Schedule generation and acceptance verify availability separately through the SyncAI API. An Outlook event appearing in the preview confirms the browser connection only.
+
+1. In the [Microsoft Entra admin center](https://entra.microsoft.com), switch to the directory that owns the SyncAI registration. Open **Entra ID → App registrations → SyncAI**. Under **Overview**, match the **Application (client) ID** to `ENTRA_CLIENT_ID` in the Express server configuration. This repository currently uses the same registration for the browser and API.
+2. Open **API permissions → Add a permission → Microsoft Graph → Delegated permissions**, select **Calendars.Read**, and select **Add permissions** if it is missing. Ask an authorised tenant administrator to review the configured permissions and grant consent for the intended tenant. The server uses the signed-in officer's mailbox and needs delegated read access only. [Microsoft permission setup](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-configure-app-access-web-apis).
+3. Go to **Certificates & secrets → Client secrets → New client secret**. Set a description and expiry, add the secret, and copy the **Value** before leaving the page. The **Secret ID** is not the credential. Save the value as `ENTRA_PLANNING_CLIENT_SECRET` in the Express service's environment variables, or in `server/.env` for local development. Keep it out of `client/.env`, chat, logs, and Git. [Microsoft app credentials](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-credentials).
+4. Restart or redeploy Express so it loads the secret, then sign out of SyncAI and sign in again with a work or school account that has an Exchange Online mailbox. Locally, use the SyncAI URL printed by Vite and check that `/api/health` on that origin returns JSON with `ok: true`. The frontend's redirect defaults to its own origin plus `/login`. If `VITE_ENTRA_REDIRECT_URI` is set explicitly, make sure it leads back to the SyncAI frontend on the port you opened.
+5. In **My Plan → Generate schedule**, try a working day and then a week. With pending flexible duties and verified availability, open a proposed event and confirm the draft before accepting. If the review shows an Outlook verification warning, use the reason in the dialog and ask an administrator to check the server log entry starting with `Planning Outlook check:`.
+
+If the message identifies the SyncAI API gateway, check frontend routing and API health first. A healthy API can still report a separate Outlook permission or credential problem. Outlook verification remains required before accepting a draft.
+
 ### Microsoft To Do (read-only)
 
 Active members and managers see **My Microsoft To Do** inside **My Tasks**: their own To Do lists, with a list picker, and each task's title, due date (if it has one), importance and status. Admins, pending and disabled accounts do not get it.

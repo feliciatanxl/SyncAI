@@ -2,8 +2,11 @@ import express from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { ACTIONS } from './activity.js'
 import { UUID, calendarRange, dutyChange, dutyInput } from './duties.js'
+import { progressInput } from './dutyProgress.js'
 import { adminContext, cleanCaseContext } from './guardrails.js'
-import { preferencesInput } from './planningAvailability.js'
+import { exceptionInput, planningInstant, preferencesInput } from './planningAvailability.js'
+import { createPlanningAdvisor } from './planningAdvisor.js'
+import { PLANNING_AI_FIXTURES } from './planningAiFixtures.js'
 import { scheduleRange } from './smartSchedule.js'
 import { KINDS, cleanTeamName } from './teams.js'
 
@@ -30,11 +33,19 @@ const ALLOWED_METHODS = {
   '/my-teams': ['GET'],
   '/planning/calendar': ['GET'],
   '/planning/preferences': ['GET', 'PUT'],
+  '/planning/exceptions': ['GET', 'POST'],
+  '/planning/exceptions/:id': ['PATCH', 'DELETE'],
   '/planning/availability': ['GET'],
   '/planning/drafts': ['GET', 'POST'],
   '/planning/drafts/:id': ['PATCH'],
+  '/planning/drafts/:id/entries/:assignmentId': ['PUT'],
+  '/planning/drafts/:id/ai-review': ['POST'],
+  '/planning/ai/fixtures': ['GET'],
   '/planning/assignments': ['POST'],
   '/planning/assignments/:id': ['PATCH'],
+  '/planning/assignments/:id/progress': ['PUT'],
+  '/planning/assignments/:id/ai-review': ['POST'],
+  '/planning/assignments/:id/ai-approval': ['POST'],
   '/activity': ['GET'],
   '/assistant': ['POST'],
   '/assistant/feedback': ['POST'],
@@ -45,6 +56,12 @@ const ALLOWED_METHODS = {
 // `assistant` answers Ask SyncAI questions (see assistant.js); without one the route answers 503.
 export function createApp({ verifyToken, users, duties, requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30 }) {
   const app = express()
+  const planningAdvisor = createPlanningAdvisor({ assistant })
+  const planningAiLimit = rateLimit({
+    windowMs: 10 * 60 * 1000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false,
+    keyGenerator: (req) => req.user.id,
+    handler: (_req, res) => res.status(429).json({ status: 'busy', message: 'AI review is busy. The schedule remains available.' }),
+  })
   app.disable('x-powered-by')
   app.set('trust proxy', trustProxy)
 
@@ -211,6 +228,31 @@ export function createApp({ verifyToken, users, duties, requestsPerWindow = 300,
     res.json(await duties.savePreferences(req.user, preferencesInput(req.body)))
   })
 
+  api.get('/planning/exceptions', authenticate, allow('member', 'manager'), async (req, res) => {
+    res.json({ exceptions: await duties.exceptions(req.user) })
+  })
+
+  api.post('/planning/exceptions', authenticate, allow('member', 'manager'), async (req, res) => {
+    res.status(201).json(await duties.saveException(req.user, null, null, exceptionInput(req.body ?? {})))
+  })
+
+  function exceptionMutation(req, res, next) {
+    if (!UUID.test(req.params.id)) return fail(res, 404, 'Availability exception not found.')
+    const revision = Number(req.query.revision)
+    if (!Number.isInteger(revision) || revision < 1) return fail(res, 400, 'Provide the current exception revision.')
+    req.exceptionRevision = revision
+    next()
+  }
+
+  api.patch('/planning/exceptions/:id', authenticate, allow('member', 'manager'), exceptionMutation, async (req, res) => {
+    res.json(await duties.saveException(req.user, req.params.id, req.exceptionRevision, exceptionInput(req.body ?? {})))
+  })
+
+  api.delete('/planning/exceptions/:id', authenticate, allow('member', 'manager'), exceptionMutation, async (req, res) => {
+    await duties.saveException(req.user, req.params.id, req.exceptionRevision, null)
+    res.status(204).end()
+  })
+
   api.get('/planning/availability', authenticate, allow('member', 'manager'), async (req, res) => {
     res.json(await duties.availability(req.user, calendarRange(req.query), req.planningAuth))
   })
@@ -224,14 +266,28 @@ export function createApp({ verifyToken, users, duties, requestsPerWindow = 300,
     if (previousDraftId !== null && (typeof previousDraftId !== 'string' || !UUID.test(previousDraftId))) {
       return fail(res, 400, 'Provide a valid previous draft ID.')
     }
-    res.status(201).json({ draft: await duties.generateDraft(req.user, { ...scheduleRange(req.body ?? {}), previousDraftId }, req.planningAuth) })
+    const revision = req.body?.revision
+    if (revision != null && (!Number.isInteger(revision) || revision < 1)) return fail(res, 400, 'Provide the current draft revision.')
+    res.status(201).json({ draft: await duties.generateDraft(req.user, { ...scheduleRange(req.body ?? {}), previousDraftId, revision }, req.planningAuth) })
   })
 
   api.patch('/planning/drafts/:id', authenticate, allow('member', 'manager'), async (req, res) => {
     if (!UUID.test(req.params.id)) return fail(res, 404, 'Schedule draft not found.')
     const action = req.body?.action
     if (!['accept', 'discard'].includes(action)) return fail(res, 400, 'Choose whether to accept or discard the draft.')
-    res.json(await duties.resolveDraft(req.user, req.params.id, action, req.planningAuth))
+    const revision = req.body?.revision
+    if (revision != null && (!Number.isInteger(revision) || revision < 1)) return fail(res, 400, 'Provide the current draft revision.')
+    res.json(await duties.resolveDraft(req.user, req.params.id, action, req.planningAuth, revision))
+  })
+
+  api.put('/planning/drafts/:id/entries/:assignmentId', authenticate, allow('member', 'manager'), async (req, res) => {
+    const { id, assignmentId } = req.params
+    if (!UUID.test(id) || !UUID.test(assignmentId)) return fail(res, 404, 'Draft or duty not found.')
+    const { revision, startAt, segmentIndex = 1 } = req.body ?? {}
+    if (!Number.isInteger(revision) || revision < 1) return fail(res, 400, 'Provide the current draft revision.')
+    if (!Number.isInteger(segmentIndex) || segmentIndex < 1 || segmentIndex > 1440) return fail(res, 400, 'Choose a valid duty segment.')
+    const nextStart = startAt === null ? null : planningInstant(startAt)
+    res.json({ draft: await duties.editDraft(req.user, id, revision, assignmentId, nextStart, req.planningAuth, segmentIndex) })
   })
 
   api.post('/planning/assignments', authenticate, allow('manager'), async (req, res) => {
@@ -241,6 +297,49 @@ export function createApp({ verifyToken, users, duties, requestsPerWindow = 300,
   api.patch('/planning/assignments/:id', authenticate, allow('manager'), async (req, res) => {
     if (!UUID.test(req.params.id)) return fail(res, 404, 'Duty assignment not found.')
     res.json(await duties.update(req.user, req.params.id, dutyChange(req.body)))
+  })
+
+  api.put('/planning/assignments/:id/progress', authenticate, allow('member', 'manager'), async (req, res) => {
+    const entryId = req.body?.entryId ?? null
+    if (!UUID.test(req.params.id) || (entryId !== null && (typeof entryId !== 'string' || !UUID.test(entryId)))) {
+      return fail(res, 404, 'Scheduled duty not found.')
+    }
+    res.json(await duties.recordProgress(req.user, req.params.id, entryId, progressInput(req.body ?? {})))
+  })
+
+  api.get('/planning/ai/fixtures', authenticate, allow('manager'), (_req, res) => {
+    res.json({ fixtures: Object.values(PLANNING_AI_FIXTURES) })
+  })
+
+  api.post('/planning/assignments/:id/ai-review', authenticate, allow('member', 'manager'), planningAiLimit, async (req, res) => {
+    if (!UUID.test(req.params.id)) return fail(res, 404, 'Duty assignment not found.')
+    const duty = await duties.aiDuty(req.user, req.params.id)
+    const result = await planningAdvisor.reviewDuty(duty)
+    res.json({ ...result, ...(result.status === 'available' && {
+      current: { priority: duty.priority, requiresFocus: duty.requiresFocus, minSegmentMinutes: duty.minSegmentMinutes },
+      canApprove: req.user.role === 'manager' && req.user.id !== duty.officer_id && duty.type === 'flexible' && !duty.booked,
+    }) })
+  })
+
+  api.post('/planning/assignments/:id/ai-approval', authenticate, allow('manager'), async (req, res) => {
+    const { recommendationId, changes, minSegmentMinutes } = req.body ?? {}
+    if (!UUID.test(req.params.id)) return fail(res, 404, 'Duty assignment not found.')
+    if (typeof recommendationId !== 'string' || !UUID.test(recommendationId) || !Array.isArray(changes)
+      || !changes.length || changes.length > 3 || new Set(changes).size !== changes.length
+      || changes.some((item) => !['priority', 'focus', 'split'].includes(item))) {
+      return fail(res, 400, 'Select the recommended changes to approve.')
+    }
+    const duty = await duties.aiDuty(req.user, req.params.id, true)
+    const advice = await planningAdvisor.approval(duty, recommendationId)
+    if (!advice) return res.status(409).json({ code: 'ai_recommendation_expired', message: 'The recommendation expired or the duty changed. Request a new review.' })
+    res.json(await duties.approveAdvice(req.user, duty, advice, changes, minSegmentMinutes))
+  })
+
+  api.post('/planning/drafts/:id/ai-review', authenticate, allow('member', 'manager'), planningAiLimit, async (req, res) => {
+    if (!UUID.test(req.params.id)) return fail(res, 404, 'Schedule draft not found.')
+    const { draft, permitted } = await duties.aiDraft(req.user, req.params.id)
+    if (req.body?.revision !== draft.revision) return res.status(409).json({ message: 'The draft changed. Reopen it before requesting AI review.' })
+    res.json(await planningAdvisor.reviewDraft(draft, permitted))
   })
 
   // The audit trail, newest first. Admins only; read-only by design (there is no route to edit or delete it).
@@ -321,12 +420,24 @@ export function createApp({ verifyToken, users, duties, requestsPerWindow = 300,
 
   app.use('/api', api)
   app.use((_req, res) => fail(res, 404, 'Not found.'))
-  app.use((err, _req, res, _next) => {
+  app.use((err, req, res, _next) => {
     // Broken team rules carry a code the app translates into the person's language.
     if (err.expose && err.code) return res.status(err.status).json({ message: err.message, code: err.code, ...err.extra })
     // Malformed JSON is the client's mistake; everything else stays vague so internals aren't exposed.
     if (err.type === 'entity.parse.failed') return fail(res, 400, 'The request body is not valid JSON.')
     if (err.type === 'entity.too.large') return fail(res, 413, 'The request body is too large.')
+    if (req.path.startsWith('/api/planning/')) {
+      const code = err.code
+      const schema = ['42P01', '42703'].includes(code)
+      const unavailable = typeof code === 'string' && (code.startsWith('08')
+        || ['57P01', '57P02', '57P03', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'].includes(code))
+      if (schema || unavailable) {
+        console.error('Planning database request failed:', { method: req.method, sqlState: code })
+        return res.status(503).json(schema
+          ? { code: 'planning_schema_unavailable', message: 'The scheduling database is missing required tables or columns. Ask an administrator to restart the current SyncAI API so it can run its migrations.' }
+          : { code: 'planning_database_unavailable', message: 'SyncAI could not connect to the scheduling database. Retry shortly. If it persists, ask an administrator to check PostgreSQL.' })
+      }
+    }
     console.error(err)
     fail(res, 500, 'Something went wrong on our side.')
   })

@@ -4,14 +4,38 @@ import {
   Field, Input, MessageBar, MessageBarBody, Select, Textarea,
 } from '@fluentui/react-components'
 import { dutyPayload, initialDuty } from './planning.js'
+import { apiRequest } from '../../lib/api.js'
 
-export default function AssignDutyDialog({ options, officers, categories, priorityFactors, onClose, onSave }) {
+export default function AssignDutyDialog({ options, officers, categories, priorityFactors, getToken, onClose, onSave }) {
   const { duty } = options
   const [form, setForm] = useState(() => initialDuty(options))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const set = (key, value) => setForm((old) => ({ ...old, [key]: value }))
+  const [examples, setExamples] = useState(null)
+  const [loadingExamples, setLoadingExamples] = useState(false)
+  const set = (key, value) => setForm((old) => ({
+    ...old, [key]: value, ...(['title', 'description', 'category'].includes(key) && old[key] !== value && { aiFixture: null }),
+  }))
   const bind = (key) => ({ value: form[key], onChange: (event) => set(key, event.target.value) })
+
+  async function loadExamples() {
+    setLoadingExamples(true)
+    setError('')
+    try {
+      const { fixtures } = await apiRequest('/planning/ai/fixtures', { getToken })
+      setExamples(fixtures)
+    } catch (cause) {
+      setError(cause.message)
+    } finally {
+      setLoadingExamples(false)
+    }
+  }
+
+  function selectExample(id) {
+    const fixture = examples.find((item) => item.id === id)
+    if (!fixture) { set('aiFixture', null); return }
+    setForm((old) => ({ ...old, aiFixture: id, title: fixture.title, description: fixture.description, category: fixture.category }))
+  }
 
   async function submit(event) {
     event.preventDefault()
@@ -34,6 +58,14 @@ export default function AssignDutyDialog({ options, officers, categories, priori
             <DialogTitle>{duty ? 'Edit duty assignment' : 'Assign duty'}</DialogTitle>
             <DialogContent>
               <fieldset className="planning-form" disabled={busy}>
+                {!duty && <div className="planning-form-wide">
+                  {examples ? <Field label="Synthetic AI example">
+                    <Select value={form.aiFixture || ''} onChange={(_, data) => selectExample(data.value)}>
+                      <option value="">Choose an example</option>
+                      {examples.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
+                    </Select>
+                  </Field> : <Button type="button" size="small" onClick={loadExamples} disabled={loadingExamples}>Load synthetic AI examples</Button>}
+                </div>}
                 <Field label="Duty title" required hint="Visible to authorised teammates." className="planning-form-wide">
                   <Input {...bind('title')} required maxLength={160} />
                 </Field>
@@ -90,7 +122,30 @@ export default function AssignDutyDialog({ options, officers, categories, priori
                 </Field>
                 {form.type === 'flexible' && <Checkbox label="Prefer focus time" checked={form.requiresFocus}
                   onChange={(_, data) => set('requiresFocus', data.checked === true)} />}
-                <Field label="Location">
+                <Field label="Work location type">
+                  <Select value={form.fieldVisit ? 'field' : 'office'} onChange={(_, data) => set('fieldVisit', data.value === 'field')}>
+                    <option value="office">Office-based</option>
+                    <option value="field">Field visit</option>
+                  </Select>
+                </Field>
+                {form.fieldVisit && <Field label="Travel buffer (minutes)" required hint="Used between field visits at different or unknown locations.">
+                  <Input {...bind('travelMinutes')} value={String(form.travelMinutes)} type="number" min={1} max={1440} required />
+                </Field>}
+                {duty?.progress?.reviewRequired && form.type === 'flexible' && form.fieldVisit && (
+                  <Checkbox className="planning-form-wide" label="Approve rebooking the unfinished field visit"
+                    checked={form.approveRebooking} onChange={(_, data) => set('approveRebooking', data.checked === true)} />
+                )}
+                {form.type === 'flexible' && !form.fieldVisit && (
+                  <>
+                    <Checkbox className="planning-form-wide" label="Allow scheduling across multiple slots" checked={form.splittable}
+                      onChange={(_, data) => set('splittable', data.checked === true)} />
+                    {form.splittable && <Field label="Minimum per segment (minutes)" required hint="The full estimated effort must fit before the schedule can be accepted.">
+                      <Input {...bind('minSegmentMinutes')} value={String(form.minSegmentMinutes)} type="number"
+                        min={1} max={form.durationMinutes} required />
+                    </Field>}
+                  </>
+                )}
+                <Field label={form.fieldVisit ? 'Visit location' : 'Location'}>
                   <Input {...bind('location')} maxLength={250} />
                 </Field>
                 <Checkbox className="planning-form-wide" label="Share location with authorised teammates" checked={form.shareLocation}

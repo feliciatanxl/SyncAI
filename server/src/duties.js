@@ -1,4 +1,5 @@
 import { RuleError } from './teams.js'
+import { PLANNING_AI_FIXTURES } from './planningAiFixtures.js'
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const CATEGORIES = ['Inspection', 'Resident Feedback', 'Cleaning', 'Horticulture', 'Contractor', 'Maintenance', 'Admin', 'Other']
@@ -45,7 +46,9 @@ export function dutyInput(body) {
   const {
     officerId, category, type, durationMinutes, shareLocation = false, factors = {},
     startAt, endAt, windowStart, windowEnd, requiresOutlook = false, deadline, title, description, location, remarks,
-    slaDue, priority = null, requiresFocus = false,
+    slaDue, priority = null, requiresFocus = false, fieldVisit = false, travelMinutes = fieldVisit ? null : 0,
+    splittable = false, minSegmentMinutes = null,
+    approveRebooking = false, aiFixture = null,
   } = body ?? {}
   if (typeof officerId !== 'string' || !UUID.test(officerId)) invalid('Choose an officer.')
   if (!CATEGORIES.includes(category)) invalid('Choose a duty category.')
@@ -54,8 +57,24 @@ export function dutyInput(body) {
     invalid('Estimated duration must be between 1 and 1440 minutes.')
   }
   if (typeof shareLocation !== 'boolean') invalid('Choose whether the location is shared.')
+  if (typeof approveRebooking !== 'boolean') invalid('Confirm whether unfinished work can be rebooked.')
+  const fixture = typeof aiFixture === 'string' && Object.hasOwn(PLANNING_AI_FIXTURES, aiFixture) && PLANNING_AI_FIXTURES[aiFixture]
+  if (aiFixture !== null && (!fixture || title !== fixture.title || description !== fixture.description || category !== fixture.category)) {
+    invalid('Use an unchanged synthetic example or clear the synthetic example designation.')
+  }
+  if (typeof fieldVisit !== 'boolean' || !Number.isInteger(travelMinutes)
+    || (fieldVisit ? travelMinutes < 1 || travelMinutes > 1440 : travelMinutes !== 0)) {
+    invalid('Enter a travel buffer of 1 to 1440 minutes for a field visit. Office-based duties have no travel buffer.')
+  }
   if (!factors || typeof factors !== 'object' || Array.isArray(factors)) invalid('Provide priority factors as text fields.')
   const fixed = type === 'fixed'
+  if (typeof splittable !== 'boolean' || (splittable && (fixed || fieldVisit))) {
+    invalid('Only flexible office-based duties can be split.')
+  }
+  if (splittable ? !Number.isInteger(minSegmentMinutes) || minSegmentMinutes < 1 || minSegmentMinutes > durationMinutes
+    : minSegmentMinutes !== null) {
+    invalid('The minimum segment duration must be between 1 minute and the total estimated effort.')
+  }
   if (!fixed && (startAt != null || endAt != null)) invalid('Flexible duties cannot have a booked time.')
   const start = fixed ? instant(startAt, 'Start time', true) : null
   const end = fixed ? instant(endAt, 'End time', true) : null
@@ -77,7 +96,8 @@ export function dutyInput(body) {
   if (fixed && hasWindow && (start < earliest || end > latest)) invalid('The fixed booking must stay inside the appointment window.')
   if (fixed && hasWindow && cutoff && end > cutoff) invalid('The appointment must end by its deadline.')
   return {
-    officerId, category, type, durationMinutes, shareLocation,
+    officerId, category, type, durationMinutes, shareLocation, fieldVisit, travelMinutes, splittable, minSegmentMinutes,
+    approveRebooking, aiFixture,
     title: text(title, 'Title', 160, true),
     description: text(description, 'Description', 4000),
     location: text(location, 'Location', 250),

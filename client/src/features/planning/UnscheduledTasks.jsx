@@ -14,7 +14,9 @@ export default function UnscheduledTasks({ wide, open, onClose, tasks, loading, 
         <ul className="planning-backlog-list">
           {tasks.map((duty) => {
             const priorities = priorityFactors.filter(({ key }) => duty.factors?.[key]).map(({ label }) => label)
-            const overdue = duty.deadline && Date.parse(duty.deadline) <= +now
+            const due = [duty.deadline, duty.slaDue].filter(Boolean).sort()[0]
+            const overdue = due && Date.parse(due) <= +now
+            const sla = due && due === duty.slaDue
             return (
               <li key={duty.id}>
                 <button type="button" className="planning-task" onClick={() => viewDuty(duty)}>
@@ -22,9 +24,15 @@ export default function UnscheduledTasks({ wide, open, onClose, tasks, loading, 
                   <span>{duty.category}{!mine ? ' · ' + duty.officerName : ''}</span>
                   {priorities.length > 0 && <span className="planning-task-priority">Priority: {priorities.join(' · ')}</span>}
                   <span className="planning-task-timing">
-                    <span data-overdue={Boolean(overdue)}>{duty.deadline ? (overdue ? 'Overdue · ' : 'Due ') + deadlineLabel(duty.deadline) : 'No deadline'}</span>
-                    <span>{duty.durationMinutes} min</span>
+                    <span data-overdue={Boolean(overdue)}>{due
+                      ? (overdue ? (sla ? 'SLA overdue · ' : 'Overdue · ') : sla ? 'SLA due ' : 'Due ') + deadlineLabel(due)
+                      : 'No deadline'}</span>
+                    <span>{duty.missingEffort > 0 ? duty.missingEffort + ' min unscheduled'
+                      : (duty.progress?.unscheduledMinutes ?? duty.durationMinutes) + ' min'}</span>
                   </span>
+                  {(duty.progress?.reviewRequired || duty.progress?.carryOver) && <span>
+                    {duty.progress.reviewRequired ? 'Rebooking required' : 'Carry-over'}
+                  </span>}
                 </button>
               </li>
             )

@@ -10,20 +10,14 @@
   justify-content: flex-end;
 }
 
-.planning-event[data-source="proposed-duty"] {
-  background: var(--colorPalettePurpleBackground2);
-  border-inline-start: 3px dashed var(--colorPalettePurpleForeground2);
-  color: var(--colorNeutralForeground1);
+.planning-exception-list {
+  display: grid;
+  gap: .375rem;
+  padding-inline-start: 1.2rem;
 }
 
-.planning-event[data-source="accepted-duty"] {
-  background: var(--colorPaletteGreenBackground2);
-  border-inline-start: 3px solid var(--colorPaletteGreenForeground2);
-  color: var(--colorNeutralForeground1);
-}
-
-.planning-event-label {
-  font-weight: 400;
+.planning-exception-list > li > button {
+  margin-inline-start: .35rem;
 }
 
 .planning-preference-days {
@@ -248,6 +242,7 @@
 .planning-calendar-footer {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: .5rem;
   margin-block-start: .4rem;
   color: var(--colorNeutralForeground2);
@@ -310,69 +305,168 @@
   line-height: 1.3;
 }
 
+:is(.planning-event, .planning-event-legend li)[data-source="accepted-duty"] { --event-fill: #e7f3ea; --event-accent: #31845b; }
+:is(.planning-event, .planning-event-legend li)[data-source="proposed-duty"] { --event-fill: #fff4db; --event-accent: #d99b24; }
+:is(.planning-event, .planning-event-legend li)[data-source="outlook"] { --event-fill: #f0ebfa; --event-accent: #8b6cc4; }
+:is(.planning-event, .planning-event-legend li)[data-source="syncai-duty"] { --event-fill: #e8f1fc; --event-accent: #2878cb; }
+:is(.planning-event, .planning-event-legend li)[data-source="field-visit-travel"] { --event-fill: #f3f4f6; --event-accent: #9ca3af; }
+:is(.planning-event, .planning-event-legend li)[data-source="availability-exception"] { --event-fill: #fcebec; --event-accent: #d66b71; }
+
+/* FullCalendar portals the Month overflow outside the calendar and Fluent theme. */
+[role="dialog"]:has([role="list"] .planning-event) {
+  background-color: var(--colorNeutralBackground1, #fff);
+  color: var(--colorNeutralForeground1, #202939);
+  font-family: var(--fontFamilyBase, "Segoe UI", system-ui, sans-serif);
+}
+
+.planning-event,
+.planning-event-swatch {
+  box-sizing: border-box;
+  border-inline-start: 3px solid var(--event-accent);
+  border-radius: 4px;
+  background: var(--event-fill);
+  color: #202939;
+}
+
 .planning-event {
-  display: block;
-  max-width: 100%;
-  padding: .15rem .3rem;
-  border-inline-start: 2px solid var(--colorBrandStroke1);
-  border-radius: var(--borderRadiusSmall);
-  background: var(--colorBrandBackground2);
-  color: var(--colorBrandForeground2);
-  font-size: .75rem;
-  line-height: 1.2;
+  display: grid;
+  align-content: center;
+  inline-size: 100%;
+  min-inline-size: 0;
+  overflow: hidden;
+  padding: 2px clamp(2px, .4vw, 6px);
+  container: planning-event / inline-size;
+  font-size: .6875rem;
+  line-height: .75rem;
 }
 
-.planning-event[data-source="outlook"] {
-  background: var(--colorNeutralBackground3);
-  border-inline-start-color: var(--colorNeutralStrokeAccessible);
-  color: var(--colorNeutralForeground1);
+.planning-event[data-timed="true"] {
+  block-size: 100%;
+  padding-block: 0;
 }
 
-.planning-event strong,
-.planning-event > span {
+.planning-calendar-grid [role="button"] > :has(> .planning-event[data-timed="true"]) {
+  padding: 0 clamp(1px, .2vw, 3px);
+}
+
+.planning-event[data-brief="true"] .planning-event-content {
+  visibility: hidden;
+}
+
+.planning-event-content,
+.planning-event-main,
+.planning-event-meta {
+  display: flex;
+  min-inline-size: 0;
+  align-items: center;
+  gap: .25rem;
+}
+
+.planning-event-main {
+  flex: 0 1 auto;
+}
+
+.planning-event-name,
+.planning-event-meta > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.planning-event strong {
-  display: block;
+.planning-event-name {
   font-weight: 650;
 }
 
-.planning-event strong svg {
-  width: .675rem;
-  height: .675rem;
-  margin-inline-end: .2rem;
-  vertical-align: -.07rem;
+.planning-event-part {
+  display: none;
+  flex: none;
+  border-radius: 3px;
+  padding-inline: 2px;
+  background: color-mix(in srgb, var(--event-accent) 15%, var(--event-fill));
+  font-size: .625rem;
+  font-variant-numeric: tabular-nums;
 }
 
-.planning-event > span {
-  display: inline-block;
-  max-width: 100%;
-  font-size: .675rem;
-  vertical-align: bottom;
+.planning-event-icon {
+  flex: none;
+  inline-size: .6875rem;
+  block-size: .6875rem;
 }
 
-.planning-event[data-roomy="true"] strong {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  white-space: normal;
+.planning-event-meta {
+  display: none;
+  color: #455266;
+  font-size: .625rem;
+  font-variant-numeric: tabular-nums;
 }
 
-.planning-event > span + span::before {
-  content: ' · ';
+.planning-event[data-source="field-visit-travel"] {
+  border-inline-start-width: 2px;
+  color: #455266;
 }
 
-.planning-calendar-grid[data-view="timeGridDay"] .planning-event {
+.planning-event[data-source="field-visit-travel"] .planning-event-name {
+  font-weight: 550;
+}
+
+@container planning-event (min-width: 2.75rem) {
+  .planning-event-part {
+    display: inline;
+  }
+}
+
+@container planning-event (min-width: 6rem) {
+  .planning-event[data-stacked="true"] .planning-event-content {
+    flex-direction: column;
+    align-items: stretch;
+    gap: .1875rem;
+  }
+
+  .planning-event[data-stacked="true"] .planning-event-meta {
+    display: flex;
+  }
+}
+
+@container planning-event (min-width: 15rem) {
+  .planning-event[data-stacked="false"] .planning-event-content {
+    gap: .5rem;
+  }
+
+  .planning-event[data-stacked="false"] .planning-event-meta {
+    display: flex;
+    flex: 0 1 auto;
+    max-inline-size: 35%;
+  }
+}
+
+.planning-event-legend {
   display: flex;
-  align-items: baseline;
-  gap: .375rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem .75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: .6875rem;
 }
 
-.planning-calendar-grid[data-view="timeGridDay"] .planning-event > span {
-  flex-shrink: 0;
+.planning-event-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  white-space: nowrap;
+}
+
+.planning-event-swatch {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1rem;
+  block-size: .875rem;
+}
+
+.planning-event-swatch svg {
+  inline-size: .625rem;
+  block-size: .625rem;
 }
 
 .planning-backlog {
@@ -486,6 +580,246 @@
   margin-top: .75rem;
 }
 
+.planning-draft-review.planning-draft-review {
+  max-width: min(46rem, calc(100vw - 1rem));
+}
+
+.planning-review-section,
+.planning-duty-review {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.planning-review-section + .planning-review-section,
+.planning-duty-review {
+  margin-top: .9rem;
+  padding-top: .75rem;
+  border-top: 1px solid var(--colorNeutralStroke2);
+}
+
+.planning-review-section h3 {
+  margin: 0 0 .3rem;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.planning-review-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .25rem .75rem;
+}
+
+.planning-review-disclosure > summary {
+  padding-block: .25rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.planning-review-disclosure > summary:focus-visible {
+  outline: 2px solid var(--colorStrokeFocus2);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+.planning-review-disclosure > p,
+.planning-review-disclosure > dl,
+.planning-review-disclosure > ul {
+  margin-block: .3rem .5rem;
+}
+
+.planning-review-secondary,
+.planning-review-empty {
+  color: var(--colorNeutralForeground2);
+  font-size: .8125rem;
+}
+
+.planning-review-section > p,
+.planning-review-copy {
+  margin-block: .35rem;
+}
+
+.planning-review-copy > strong {
+  margin-inline-end: .25rem;
+}
+
+.planning-review-metrics,
+.planning-review-cards,
+.planning-review-labels,
+.planning-review-duties,
+.planning-review-insights {
+  margin-block: .5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.planning-review-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+}
+
+.planning-review-tag {
+  align-self: start;
+  padding: .1rem .45rem;
+  border-radius: 4px;
+  background: var(--colorNeutralBackground3);
+  color: var(--colorNeutralForeground2);
+  font-size: .75rem;
+  font-weight: 600;
+}
+
+.planning-review-tag[data-attention],
+.planning-review-metrics dd[data-attention] {
+  color: var(--colorPaletteDarkOrangeForeground1);
+}
+
+.planning-review-cards {
+  display: grid;
+  gap: .35rem;
+}
+
+.planning-review-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .3rem .55rem;
+  padding: .45rem .55rem;
+  background: var(--colorNeutralBackground2);
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: 6px;
+}
+
+.planning-review-card > svg {
+  align-self: start;
+  margin-top: .1rem;
+  color: var(--colorNeutralForeground2);
+}
+
+.planning-review-change {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 .35rem;
+  color: var(--colorNeutralForeground2);
+  font-size: .8125rem;
+}
+
+.planning-review-change b {
+  color: var(--colorNeutralForeground1);
+  font-weight: 600;
+}
+
+.planning-review-segment {
+  grid-column: 2 / -1;
+  max-width: 15rem;
+  min-width: 0;
+}
+
+.planning-review-apply {
+  margin-block: .45rem .15rem;
+}
+
+.planning-review-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: 6px;
+  background: var(--colorNeutralStroke2);
+}
+
+.planning-review-metrics > div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: end;
+  gap: .2rem;
+  padding: .45rem .65rem;
+  background: var(--colorNeutralBackground2);
+}
+
+.planning-review-metrics dt,
+.planning-review-metrics dd > span {
+  color: var(--colorNeutralForeground2);
+  font-size: .75rem;
+  font-weight: 500;
+}
+
+.planning-review-metrics dd {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.planning-review-warnings {
+  margin-block: .45rem;
+  padding-inline-start: 1.125rem;
+}
+
+.planning-review-duty > summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: .45rem;
+  padding: .4rem .1rem;
+  border-bottom: 1px solid var(--colorNeutralStroke2);
+}
+
+.planning-review-duty > summary::before {
+  content: '';
+  width: .35rem;
+  height: .35rem;
+  margin: .35rem .2rem 0;
+  border-inline-end: 1px solid currentColor;
+  border-block-end: 1px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.planning-review-duty[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.planning-review-duty-name > span {
+  display: block;
+  font-weight: 400;
+}
+
+.planning-review-rationale {
+  padding-inline-start: 1.8rem;
+  color: var(--colorNeutralForeground2);
+}
+
+.planning-review-period .planning-form {
+  margin-block: .35rem;
+}
+
+.planning-review-action-error {
+  flex: 0 0 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.planning-review-insights p {
+  margin: 0 0 .4rem;
+}
+
+@media (max-width: 35rem) {
+  .planning-review-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .planning-review-card {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .planning-review-card > :nth-child(n + 3) {
+    grid-column: 2;
+  }
+}
+
 .planning-details {
   display: grid;
   grid-template-columns: minmax(7rem, 1fr) minmax(0, 2fr);
@@ -548,19 +882,6 @@
     padding-inline: .25rem;
   }
 
-  .planning-calendar-grid:not([data-view="timeGridDay"]) .planning-event {
-    font-size: .6875rem;
-    padding-inline: .125rem;
-  }
-
-  .planning-calendar-grid:not([data-view="timeGridDay"]) .planning-event > span,
-  .planning-calendar-grid:not([data-view="timeGridDay"]) .planning-event svg {
-    display: none;
-  }
-
-  .planning-event[data-roomy="true"] strong {
-    overflow-wrap: anywhere;
-  }
 }
 
 @media (max-width: 40rem) {

@@ -50,6 +50,9 @@ await purge()
 setInterval(purge, 24 * 60 * 60 * 1000).unref()
 
 if (!env.GROQ_API_KEY) console.warn('GROQ_API_KEY is not set: Ask SyncAI will answer from its built-in help guide only.')
+if (!env.ENTRA_PLANNING_CLIENT_SECRET?.trim()) {
+  console.warn('ENTRA_PLANNING_CLIENT_SECRET is not set. My Plan cannot verify Outlook availability for schedule generation or acceptance.')
+}
 
 const port = Number(env.PORT) || 3000
 app.listen(port, () => console.log(`SyncAI API on http://localhost:${port}/api`))

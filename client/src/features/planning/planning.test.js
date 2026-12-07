@@ -36,4 +36,18 @@ describe('Team Calendar', () => {
     })
     expect(() => dutyPayload({ ...form, durationMinutes: 121 })).toThrow(/window must fit/)
   })
+
+  it('round-trips a manager-configured travel buffer and clears it for office work', () => {
+    const form = initialDuty({ duty: { fieldVisit: true, travelMinutes: 25, location: 'Block 101' } })
+    expect(dutyPayload(form)).toMatchObject({ fieldVisit: true, travelMinutes: 25, location: 'Block 101' })
+    expect(dutyPayload({ ...form, fieldVisit: false })).toMatchObject({ fieldVisit: false, travelMinutes: 0 })
+    expect(dutyPayload(initialDuty({}))).toMatchObject({ fieldVisit: false, travelMinutes: 0 })
+  })
+
+  it('submits a minimum only for an opted-in flexible office duty', () => {
+    const form = { ...initialDuty({}), durationMinutes: '180', splittable: true, minSegmentMinutes: '60' }
+    expect(dutyPayload(form)).toMatchObject({ splittable: true, minSegmentMinutes: 60, durationMinutes: 180 })
+    expect(dutyPayload({ ...form, fieldVisit: true })).toMatchObject({ splittable: false, minSegmentMinutes: null })
+    expect(() => dutyPayload({ ...form, minSegmentMinutes: '181' })).toThrow(/minimum segment/)
+  })
 })

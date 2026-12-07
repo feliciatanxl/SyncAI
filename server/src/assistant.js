@@ -105,6 +105,27 @@ const maskedQuestion = (messages) => {
 }
 
 export function createAssistant({ apiKey, fetchImpl = fetch, timeoutMs = 20_000, streamTimeoutMs = 60_000 }) {
+  async function complete(payload, signal) {
+    if (!apiKey) throw new AssistantError(503, 'assistant_off', 'SyncAI is not connected to its AI service yet.')
+    let res
+    try {
+      res = await fetchImpl(GROQ_URL, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: GROQ_MODEL, ...payload }),
+        signal,
+      })
+    } catch {
+      throw new AssistantError(504, 'assistant_unreachable', 'The AI service did not respond in time. Try again.')
+    }
+    if (res.status === 429) throw new AssistantError(429, 'assistant_busy', 'The AI service is busy. Try again in a minute.')
+    if (!res.ok) {
+      console.error('Groq request failed', res.status)
+      throw new AssistantError(502, 'assistant_failed', 'The AI service could not answer right now.')
+    }
+    return res
+  }
+
   // Sends the conversation to Groq and returns the raw response once its status is known to be OK.
   async function call(messages, { language = 'en', role = 'member', context = null }, { stream = false, signal } = {}) {
     if (!apiKey) throw new AssistantError(503, 'assistant_off', 'Ask SyncAI is not connected to its AI service yet.')
@@ -114,36 +135,26 @@ export function createAssistant({ apiKey, fetchImpl = fetch, timeoutMs = 20_000,
       + `\nThe person asking is a ${role}. Reply in ${LANGUAGES[language] ?? 'English'}.`
       + `\n\nLive figures:\n${figures || 'none available.'}`
     const timeout = AbortSignal.timeout(stream ? streamTimeoutMs : timeoutMs)
-    let res
-    try {
-      res = await fetchImpl(GROQ_URL, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: GROQ_MODEL,
-          messages: [{ role: 'system', content: system }, ...cleanConversation(messages)],
-          temperature: 0.3,
-          max_completion_tokens: 900,
-          reasoning_effort: 'low',
-          include_reasoning: false,
-          stream,
-        }),
-        signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-      })
-    } catch (err) {
-      if (err instanceof AssistantError) throw err
-      throw new AssistantError(504, 'assistant_unreachable', 'The AI service did not respond in time. Try again.')
-    }
-    if (res.status === 429) throw new AssistantError(429, 'assistant_busy', 'The AI service is busy. Try again in a minute.')
-    if (!res.ok) {
-      console.error('Groq request failed', res.status, await res.text().catch(() => ''))
-      throw new AssistantError(502, 'assistant_failed', 'The AI service could not answer right now.')
-    }
-    return res
+    return complete({
+      messages: [{ role: 'system', content: system }, ...cleanConversation(messages)],
+      temperature: 0.3, max_completion_tokens: 900, reasoning_effort: 'low', include_reasoning: false, stream,
+    }, signal ? AbortSignal.any([timeout, signal]) : timeout)
   }
 
   return {
     configured: Boolean(apiKey),
+
+    async structuredPlanning({ system, data, name, schema }) {
+      const response = await complete({
+        messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(data) }],
+        response_format: { type: 'json_schema', json_schema: { name, schema, strict: true } },
+        max_completion_tokens: 1300, reasoning_effort: 'low', include_reasoning: false,
+      }, AbortSignal.timeout(Math.min(timeoutMs, 8000)))
+      const body = await response.json()
+      const result = body?.choices?.[0]
+      if (result?.finish_reason !== 'stop' || typeof result.message?.content !== 'string' || result.message.content.length > 7000) return null
+      try { return JSON.parse(result.message.content) } catch { return null }
+    },
 
     // `options.onGuard(action)` is told when a guardrail fires ('assistant_blocked' / 'assistant_masked').
     async ask(messages, options = {}) {

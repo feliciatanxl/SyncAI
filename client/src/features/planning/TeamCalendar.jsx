@@ -9,18 +9,23 @@ import '@fullcalendar/react/themes/monarch/theme.css'
 import {
   Button, MessageBar, MessageBarBody, Spinner,
 } from '@fluentui/react-components'
-import { Add20Regular, CalendarLtr16Regular, CalendarLtr24Regular, LockClosed16Regular, TaskListLtr20Regular } from '@fluentui/react-icons'
+import { Add20Regular, CalendarLtr24Regular, TaskListLtr20Regular } from '@fluentui/react-icons'
 import GraphErrorBar from '../../components/GraphErrorBar.jsx'
 import PageHeader from '../../components/PageHeader.jsx'
 import { apiRequest } from '../../lib/api.js'
 import { useLocale, useT } from '../../lib/i18n.js'
 import { useNow } from '../../lib/time.js'
 import AssignDutyDialog from './AssignDutyDialog.jsx'
+import AvailabilityExceptionsDialog from './AvailabilityExceptionsDialog.jsx'
+import CalendarEventCard, { CalendarEventLegend } from './CalendarEventCard.jsx'
 import CalendarToolbar from './CalendarToolbar.jsx'
 import DutyDetails from './DutyDetails.jsx'
+import DutyProgressDialog from './DutyProgress.jsx'
 import OutlookEventDetails from './OutlookEventDetails.jsx'
+import ProposalTimeDialog from './ProposalTimeDialog.jsx'
 import SchedulePreferencesDialog from './SchedulePreferencesDialog.jsx'
-import ScheduleDraftDialog, { ProposedDutyDialog } from './ScheduleDraftDialog.jsx'
+import ScheduleDraftDialog, { ProposedDutyDialog, TravelDetailsDialog } from './ScheduleDraftDialog.jsx'
+import { scheduleError, scheduleRequest } from './scheduleApi.js'
 import UnscheduledTasks from './UnscheduledTasks.jsx'
 import { calendarEventMap, EVENT_SOURCE } from './calendarEvents.js'
 import { DEFAULT_PLANNING_VIEW, PLANNING_ZONE, toPlanningInput, visibleDuties, WORKING_WEEK_VIEW } from './planning.js'
@@ -73,10 +78,17 @@ export default function TeamCalendar({ me, getToken }) {
   const [result, setResult] = useState(null)
   const [edit, setEdit] = useState(null)
   const [preferencesOpen, setPreferencesOpen] = useState(false)
+  const [exceptionsOpen, setExceptionsOpen] = useState(false)
   const [draftOpen, setDraftOpen] = useState(false)
   const [draft, setDraft] = useState(null)
   const [draftLoadError, setDraftLoadError] = useState('')
   const [scheduleDetails, setScheduleDetails] = useState(null)
+  const [progressTarget, setProgressTarget] = useState(null)
+  const [travelDetails, setTravelDetails] = useState(null)
+  const [proposalEdit, setProposalEdit] = useState(null)
+  const [undo, setUndo] = useState(null)
+  const [proposalError, setProposalError] = useState('')
+  const editingProposal = useRef(false)
   const [details, setDetails] = useState(null)
   const [outlookDetails, setOutlookDetails] = useState(null)
   const [notice, setNotice] = useState('')
@@ -93,13 +105,14 @@ export default function TeamCalendar({ me, getToken }) {
   const deadlineFormatter = useMemo(() => new Intl.DateTimeFormat(locale, { timeZone: PLANNING_ZONE, month: 'short', day: 'numeric' }), [locale])
   const formatTime = (value) => formatter.format(new Date(value)) + ' SGT'
   const allDayFormatter = useMemo(() => new Intl.DateTimeFormat(locale, { timeZone: 'UTC', dateStyle: 'medium' }), [locale])
+  const formatAllDay = ({ start, end }) => allDayFormatter.formatRange(start, new Date(+end - 1))
   const outlook = useOutlookEvents(mine && me.status === 'active', period, scopeRevision)
 
   useEffect(() => {
     const controller = new AbortController()
-    apiRequest('/planning/drafts', { getToken, signal: controller.signal }).then(
+    scheduleRequest({ getToken, signal: controller.signal }).then(
       (result) => { if (!controller.signal.aborted) setDraft(result.draft ?? null) },
-      (error) => { if (!controller.signal.aborted) setDraftLoadError(error.message) },
+      (error) => { if (!controller.signal.aborted) setDraftLoadError(scheduleError(error)) },
     )
     return () => controller.abort()
   }, [getToken])
@@ -133,10 +146,15 @@ export default function TeamCalendar({ me, getToken }) {
   const selections = selectedOfficers.filter((id) => officers.some((officer) => officer.id === id))
   const visibility = { mine, userId: me.id, officers: selections, category }
   const shown = visibleDuties(assignments, visibility)
-  const fixed = shown.filter(({ status }) => status === 'protected')
-  const backlog = shown.filter(({ status }) => status === 'unscheduled')
+  const fixed = [...shown.filter(({ status }) => status === 'protected'),
+    ...(mine ? (current?.data?.fixedHistory ?? []).filter((item) => !category || item.category === category) : [])]
+  const proposedIds = new Set(mine ? draft?.entries.map(({ assignmentId }) => assignmentId) : [])
+  const incomplete = new Map(mine ? draft?.summary.unscheduled
+    .filter(({ incomplete }) => incomplete).map(({ id, unscheduledMinutes }) => [id, unscheduledMinutes]) : [])
+  const isBacklog = ({ id, status }) => status === 'review' || (status === 'unscheduled' && (!proposedIds.has(id) || incomplete.has(id)))
+  const backlog = shown.filter(isBacklog).map((duty) => ({ ...duty, missingEffort: incomplete.get(duty.id) }))
   const previousBacklog = loading && result?.data
-    ? visibleDuties(result.data.assignments, visibility).filter(({ status }) => status === 'unscheduled').length : 0
+    ? visibleDuties(result.data.assignments, visibility).filter(isBacklog).length : 0
   const taskCount = loading ? previousBacklog : backlog.length
   const backlogOpen = backlogPreference ?? (wide && taskCount > 0)
   const canAssign = eligible.length > 0
@@ -147,9 +165,13 @@ export default function TeamCalendar({ me, getToken }) {
       : current?.error ? 'Reload the calendar to check which officers can be assigned.'
         : hasTeam === false ? 'Ask an administrator to assign you a team to manage.' : 'No active officers are available on the teams you manage.'
   const visibleIds = new Set(shown.map(({ id }) => id))
-  const accepted = mine ? (current?.data?.accepted ?? []).filter(({ assignmentId }) => visibleIds.has(assignmentId)) : []
+  const accepted = mine ? (current?.data?.accepted ?? []).filter(({ assignmentId, progress }) =>
+    visibleIds.has(assignmentId) || (progress && !category)) : []
+  const dutyById = new Map(shown.map((duty) => [duty.id, duty]))
   const proposed = mine ? (draft?.entries ?? []).filter(({ assignmentId }) => !category || visibleIds.has(assignmentId)) : []
-  const eventMap = calendarEventMap({ duties: fixed, accepted, proposed, outlook: mine ? outlook.events ?? [] : [], outlookLabels: {
+  const fixedTravel = mine ? (draft?.summary.fixedTravel ?? []).filter(({ destinationId }) => !category || visibleIds.has(destinationId)) : []
+  const eventMap = calendarEventMap({ duties: fixed, accepted, proposed, fixedTravel, exceptions: mine ? current?.data?.exceptions ?? [] : [],
+    outlook: mine ? outlook.events ?? [] : [], outlookLabels: {
     busy: t('cal.show.busy'), untitled: t('cal.untitled'),
   } })
   const events = [...eventMap.values()].map(({ input }) => input)
@@ -169,6 +191,42 @@ export default function TeamCalendar({ me, getToken }) {
   function closeBacklog() {
     setBacklogPreference(false)
     if (wide) tasksButton.current?.focus()
+  }
+
+  async function changeProposal(entry, startAt, remember = true) {
+    if (!draft || editingProposal.current) throw new Error('Wait for the current draft change to finish.')
+    editingProposal.current = true
+    setProposalError('')
+    try {
+      const result = await scheduleRequest({
+        id: draft.id, assignmentId: entry.assignmentId, getToken, method: 'PUT',
+        body: { startAt, revision: draft.revision, segmentIndex: entry.segmentIndex ?? 1 },
+      })
+      setDraft(result.draft)
+      setUndo(remember ? entry : null)
+      setNotice(startAt ? 'Draft updated.' : entry.segmentCount > 1 ? 'Segment removed from the draft.' : 'Duty returned to the backlog.')
+    } finally {
+      editingProposal.current = false
+    }
+  }
+
+  async function confirmProgress(completedMinutes) {
+    const { assignmentId, entryId, assignmentRevision } = progressTarget
+    await apiRequest('/planning/assignments/' + assignmentId + '/progress', {
+      getToken, method: 'PUT', body: { entryId, assignmentRevision, completedMinutes },
+    })
+    setProgressTarget(null)
+    setUndo(null)
+    setNotice('Actual progress recorded.')
+    setRefresh((value) => value + 1)
+  }
+
+  function recommendationApproved() {
+    setDetails(null)
+    setScheduleDetails(null)
+    setUndo(null)
+    setNotice('Recommendation approved. Regenerate any open draft before accepting it.')
+    setRefresh((value) => value + 1)
   }
 
   function selectScope(nextMine) {
@@ -238,9 +296,13 @@ export default function TeamCalendar({ me, getToken }) {
         hours={{ fullDay, required: needsAllHours, toggle: () => setAllHours((show) => !show) }}
         outlook={outlook} outlookStatus={outlookStatus} />
 
-      {(notice || draftLoadError || current?.error || outlook.error || outlook.truncated || showConnect) && (
+      {(notice || proposalError || draftLoadError || current?.error || outlook.error || outlook.truncated || showConnect) && (
         <div className="planning-messages">
-          {notice && <MessageBar intent="success"><MessageBarBody>{notice}</MessageBarBody></MessageBar>}
+          {notice && <MessageBar intent="success"><MessageBarBody>{notice}{undo && mine && (
+            <Button size="small" appearance="subtle" onClick={() => changeProposal(undo, undo.startAt ?? null, false)
+              .catch((error) => setProposalError(scheduleError(error)))}>Undo draft change</Button>
+          )}</MessageBarBody></MessageBar>}
+          {proposalError && <MessageBar intent="error"><MessageBarBody>{proposalError}</MessageBarBody></MessageBar>}
           {draftLoadError && <MessageBar intent="error"><MessageBarBody>Couldn’t load the saved draft. {draftLoadError}</MessageBarBody></MessageBar>}
           {outlook.error && <GraphErrorBar error={outlook.error} />}
           {outlook.truncated && <MessageBar intent="warning"><MessageBarBody>Outlook data is incomplete for this period. Availability is unknown.</MessageBarBody></MessageBar>}
@@ -275,13 +337,14 @@ export default function TeamCalendar({ me, getToken }) {
               height="auto"
               allDaySlot={events.some((event) => event.allDay)}
               slotDuration="00:30"
-              slotMinHeight={22}
+              slotMinHeight={28}
               slotHeaderInterval="01:00"
               slotHeaderFormat={{ hour: '2-digit', minute: '2-digit', hour12: false }}
               slotHeaderInnerClass="planning-slot-time"
               slotMinTime={fullDay ? '00:00' : startHour}
               slotMaxTime={fullDay ? '24:00' : endHour}
-              eventMinHeight={20}
+              eventMinHeight={1}
+              slotEventOverlap={false}
               eventTimeFormat={{ hour: '2-digit', minute: '2-digit', hour12: false }}
               views={VIEW_OPTIONS}
               nowIndicator
@@ -296,35 +359,44 @@ export default function TeamCalendar({ me, getToken }) {
               datesSet={datesSet}
               dateClick={({ date }) => openAssignment(date)}
               events={events}
+              eventDrop={({ event, revert }) => {
+                const entry = eventMap.get(event.id)
+                const requestedStart = event.start?.toISOString()
+                revert()
+                if (!entry || event.extendedProps.source !== EVENT_SOURCE.proposed || !requestedStart) return
+                void changeProposal(entry.data, requestedStart)
+                  .catch((conflict) => setProposalEdit({ entry: entry.data, requestedStart, conflict }))
+              }}
               eventClick={({ event }) => {
                 const entry = eventMap.get(event.id)
                 if (!entry) return
                 if (event.extendedProps.source === EVENT_SOURCE.outlook) setOutlookDetails(entry)
+                else if (event.extendedProps.source === EVENT_SOURCE.exception) setExceptionsOpen(true)
+                else if (event.extendedProps.source === EVENT_SOURCE.travel) setTravelDetails(entry.data)
                 else if (event.extendedProps.source === EVENT_SOURCE.proposed || event.extendedProps.source === EVENT_SOURCE.accepted) {
-                  setScheduleDetails({ ...entry.data, accepted: event.extendedProps.source === EVENT_SOURCE.accepted })
+                  const accepted = event.extendedProps.source === EVENT_SOURCE.accepted
+                  const scheduledEffort = accepted ? entry.data.requiredMinutes : draft?.entries
+                    .filter(({ assignmentId }) => assignmentId === entry.data.assignmentId)
+                    .reduce((sum, { durationMinutes }) => sum + durationMinutes, 0)
+                  const parent = dutyById.get(entry.data.assignmentId)
+                  setScheduleDetails({ ...entry.data, accepted, scheduledEffort,
+                    dutyProgress: parent?.progress, progressHistory: parent?.progressHistory })
                 }
                 else setDetails(entry.data)
               }}
-              eventContent={({ event, timeText }) => {
-                const data = eventMap.get(event.id)?.data
-                const personal = event.extendedProps.source === EVENT_SOURCE.outlook
-                const proposed = event.extendedProps.source === EVENT_SOURCE.proposed
-                const accepted = event.extendedProps.source === EVENT_SOURCE.accepted
-                const Icon = personal ? CalendarLtr16Regular : proposed || accepted ? TaskListLtr20Regular : LockClosed16Regular
-                const label = personal ? 'Outlook' : proposed ? 'Proposed' : accepted ? 'Accepted' : 'Protected duty'
-                const roomy = isWeekView(view) && !event.allDay && event.end - event.start >= 45 * 60_000
+              eventContent={({ event, view: eventView }) => {
+                const entry = eventMap.get(event.id)
+                if (!entry) return null
                 return (
-                  <span className="planning-event" data-source={event.extendedProps.source} data-roomy={roomy} title={event.title}>
-                    <strong><Icon aria-hidden="true" /><span className={proposed || accepted ? 'planning-event-label' : 'visually-hidden'}>{label}: </span>{event.title}</strong>
-                    {timeText && <span className="planning-event-time">{timeText}</span>}
-                    {!mine && data?.officerName && <span className="planning-event-officer">{data.officerName}</span>}
-                  </span>
+                  <CalendarEventCard event={event} data={entry.data} viewType={eventView.type}
+                    officer={mine ? null : entry.data.officerName} formatTime={formatTime} formatAllDay={formatAllDay} />
                 )
               }}
             />
           </div>
           <div className="planning-calendar-footer">
             {loading ? <Spinner size="tiny" label="Loading duties" /> : emptyMessage && <span role="status">{emptyMessage}</span>}
+            <CalendarEventLegend />
             <span className="planning-zone-caption" title="Singapore time">SGT</span>
           </div>
         </section>
@@ -337,25 +409,43 @@ export default function TeamCalendar({ me, getToken }) {
       </div>
       {mine && outlookDetails && (
         <OutlookEventDetails event={outlookDetails.data} title={outlookDetails.input.title} formatTime={formatTime}
-          formatAllDay={({ start, end }) => allDayFormatter.formatRange(start, new Date(+end - 1))}
+          formatAllDay={formatAllDay}
           onClose={() => setOutlookDetails(null)} />
       )}
       {details && (
         <DutyDetails duty={details} priorityFactors={priorityFactors} formatTime={formatTime}
+          advice={!details.cancelledAt && (details.officerId === me.id || details.canManage)
+            ? { getToken, onApproved: recommendationApproved } : undefined}
           onClose={() => setDetails(null)} onCancel={cancel}
+          onPlace={mine && draft && details.status === 'unscheduled' && isBacklog(details) ? () => {
+            const omitted = draft.omittedSegments?.filter(({ assignmentId }) => assignmentId === details.id)
+              .sort((a, b) => a.segmentIndex - b.segmentIndex)[0]
+            setProposalEdit(omitted
+              ? { entry: { ...omitted, startAt: null }, requestedStart: omitted.startAt }
+              : { entry: { ...details, assignmentId: details.id,
+                durationMinutes: details.progress?.unscheduledMinutes ?? details.durationMinutes } })
+            setDetails(null)
+          } : undefined}
+          onRecord={mine && details.progressRevision && !details.blockProgress && details.progress?.remainingMinutes > 0 ? () => {
+            setProgressTarget({ assignmentId: details.id, assignmentRevision: details.progressRevision,
+              title: details.title, maximum: details.progress.remainingMinutes, reviewRequired: true })
+            setDetails(null)
+          } : undefined}
           onEdit={(duty) => { setDetails(null); setEdit({ duty }); setNotice('') }} />
       )}
       {draftOpen && (
         <ScheduleDraftDialog draft={draft} now={now} getToken={getToken} onClose={() => setDraftOpen(false)}
           onGenerated={(next) => {
             setDraft(next)
+            setUndo(null)
             setDraftLoadError('')
             setNotice('')
-            setDraftOpen(false)
+            setDraftOpen(next.summary.outlookStatus === 'unknown')
             calendar.current?.getApi().changeView(next.mode === 'week' ? DEFAULT_PLANNING_VIEW : 'timeGridDay', next.date)
           }}
           onResolved={(action) => {
             setDraft(null)
+            setUndo(null)
             setDraftOpen(false)
             setNotice(action === 'accept' ? 'Schedule accepted.' : 'Draft discarded.')
             if (action === 'accept') setRefresh((value) => value + 1)
@@ -363,17 +453,34 @@ export default function TeamCalendar({ me, getToken }) {
       )}
       {mine && scheduleDetails && (
         <ProposedDutyDialog entry={scheduleDetails} formatTime={formatTime} priorityFactors={priorityFactors}
+          advice={dutyById.has(scheduleDetails.assignmentId) ? { getToken, onApproved: recommendationApproved } : undefined}
+          onEdit={() => { setProposalEdit({ entry: scheduleDetails }); setScheduleDetails(null) }}
+          onRecord={scheduleDetails.accepted && !scheduleDetails.progress && scheduleDetails.dutyProgress?.remainingMinutes > 0 ? () => {
+            setProgressTarget({ assignmentId: scheduleDetails.assignmentId, entryId: scheduleDetails.id, title: scheduleDetails.title,
+              maximum: Math.min(scheduleDetails.durationMinutes, scheduleDetails.dutyProgress.remainingMinutes),
+              reviewRequired: scheduleDetails.fieldVisit })
+            setScheduleDetails(null)
+          } : undefined}
           onClose={() => setScheduleDetails(null)} />
       )}
+      {progressTarget && <DutyProgressDialog {...progressTarget} onSave={confirmProgress} onClose={() => setProgressTarget(null)} />}
+      {mine && travelDetails && <TravelDetailsDialog entry={travelDetails} formatTime={formatTime}
+        onClose={() => setTravelDetails(null)} />}
       {preferencesOpen && (
-        <SchedulePreferencesDialog getToken={getToken} onClose={() => setPreferencesOpen(false)} onSaved={() => {
+        <SchedulePreferencesDialog getToken={getToken} onClose={() => setPreferencesOpen(false)}
+          onManageExceptions={() => { setPreferencesOpen(false); setExceptionsOpen(true) }} onSaved={() => {
           setPreferencesOpen(false)
           setNotice('Schedule preferences saved.')
         }} />
       )}
+      {exceptionsOpen && <AvailabilityExceptionsDialog getToken={getToken} formatTime={formatTime}
+        onClose={() => setExceptionsOpen(false)} onChanged={() => setRefresh((value) => value + 1)} />}
+      {mine && draft && proposalEdit && <ProposalTimeDialog {...proposalEdit} draftDate={draft.date}
+        formatTime={formatTime} onClose={() => setProposalEdit(null)}
+        onSave={(startAt) => changeProposal(proposalEdit.entry, startAt)} />}
       {edit && (
         <AssignDutyDialog options={edit} officers={edit.duty ? eligible.filter(({ teamId }) => teamId === edit.duty.teamId) : eligible}
-          categories={categories} priorityFactors={priorityFactors}
+          categories={categories} priorityFactors={priorityFactors} getToken={getToken}
           onClose={() => setEdit(null)} onSave={save} />
       )}
     </div>

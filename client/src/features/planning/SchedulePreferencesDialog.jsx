@@ -42,7 +42,7 @@ function PeriodFields({ label, period, onChange }) {
   )
 }
 
-export default function SchedulePreferencesDialog({ getToken, onClose, onSaved }) {
+export default function SchedulePreferencesDialog({ getToken, onClose, onSaved, onManageExceptions }) {
   const [form, setForm] = useState(null)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -129,6 +129,7 @@ export default function SchedulePreferencesDialog({ getToken, onClose, onSaved }
             </DialogContent>
             <DialogActions>
               <Button onClick={onClose} disabled={saving}>Close</Button>
+              <Button type="button" onClick={onManageExceptions} disabled={saving}>Availability exceptions</Button>
               <Button type="submit" appearance="primary" disabled={!form || saving}>{saving ? 'Saving…' : 'Save preferences'}</Button>
             </DialogActions>
           </DialogBody>

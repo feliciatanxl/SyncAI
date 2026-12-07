@@ -1,7 +1,9 @@
 import { CATEGORIES, PRIORITY_FACTORS } from './duties.js'
 import { buildAvailability, DEFAULT_PREFERENCES, validateFixedAvailability } from './planningAvailability.js'
-import { createScheduleWorkflow, acceptedEntries, lockOfficer } from './scheduleWorkflow.js'
+import { createScheduleWorkflow, acceptedCommitments, acceptedEntries, lockOfficer } from './scheduleWorkflow.js'
+import { createPlanningExceptions, listExceptions } from './planningExceptions.js'
 import { RuleError } from './teams.js'
+import { effortBalance, progressColumns, progressJoins, recordDutyProgress } from './dutyProgress.js'
 
 const officerName = "COALESCE(NULLIF(o.display_name, ''), 'Officer')"
 const fields = `
@@ -10,7 +12,8 @@ const fields = `
   d.title, d.category, a.cancelled_at AS "cancelledAt",
   CASE WHEN a.cancelled_at IS NOT NULL THEN 'cancelled'
        WHEN a.type = 'fixed' THEN 'protected'
-       WHEN scheduled.id IS NOT NULL THEN 'scheduled' ELSE 'unscheduled' END AS status,
+       WHEN EXISTS (SELECT 1 FROM schedule_entries scheduled WHERE scheduled.assignment_id = a.id AND scheduled.active)
+         THEN 'scheduled' ELSE 'unscheduled' END AS status,
   CASE WHEN access.full_details OR d.share_location THEN d.location END AS location,
   CASE WHEN access.full_details THEN d.description END AS description,
   CASE WHEN access.full_details THEN d.deadline END AS deadline,
@@ -24,6 +27,14 @@ const fields = `
   CASE WHEN access.full_details THEN d.sla_due END AS "slaDue",
   CASE WHEN access.full_details THEN d.manual_priority END AS priority,
   CASE WHEN access.full_details THEN d.requires_focus END AS "requiresFocus",
+  CASE WHEN access.full_details THEN d.field_visit END AS "fieldVisit",
+  CASE WHEN access.full_details THEN d.travel_minutes END AS "travelMinutes",
+  CASE WHEN access.full_details THEN d.min_segment_minutes IS NOT NULL END AS splittable,
+  CASE WHEN access.full_details THEN d.min_segment_minutes END AS "minSegmentMinutes",
+  CASE WHEN access.full_details THEN d.ai_fixture END AS "aiFixture",
+  CASE WHEN access.full_details THEN ${progressColumns} END AS effort,
+  CASE WHEN access.full_details THEN effort.history END AS "progressHistory",
+  CASE WHEN a.officer_id = $1 AND a.type = 'fixed' THEN a.revision END AS "progressRevision",
   CASE WHEN access.can_manage THEN a.team_id END AS "teamId",
   CASE WHEN access.can_manage THEN a.revision END AS revision,
   access.can_manage AS "canManage"
@@ -54,14 +65,15 @@ function requireTeam(team) {
 
 function dutyValues(input) {
   return [input.title, input.description, input.category, input.durationMinutes, input.deadline,
-    input.location, input.shareLocation, input.factors, input.remarks, input.slaDue, input.priority, input.requiresFocus]
+    input.location, input.shareLocation, input.factors, input.remarks, input.slaDue, input.priority, input.requiresFocus,
+    input.fieldVisit, input.travelMinutes, input.minSegmentMinutes, input.aiFixture]
 }
 
-async function record(db, assignment, actorId, action, previousOfficerId = null) {
+async function record(db, assignment, actorId, action, previousOfficerId = null, details = {}) {
   await db.query(`
-    INSERT INTO duty_assignment_history (assignment_id, actor_id, officer_id, previous_officer_id, action, revision)
-    VALUES ($1, $2, $3, $4, $5, $6)
-  `, [assignment.id, actorId, assignment.officer_id, previousOfficerId, action, assignment.revision])
+    INSERT INTO duty_assignment_history (assignment_id, actor_id, officer_id, previous_officer_id, action, revision, details)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
+  `, [assignment.id, actorId, assignment.officer_id, previousOfficerId, action, assignment.revision, details])
   return { id: assignment.id, revision: assignment.revision }
 }
 
@@ -80,9 +92,15 @@ async function getPreferences(db, officerId) {
 
 async function fixedCommitments(db, officerId, { start, end }, exclude = null) {
   const { rows } = await db.query(`
-    SELECT start_at AS start, end_at AS "end" FROM duty_assignments
-    WHERE officer_id = $1 AND type = 'fixed' AND cancelled_at IS NULL
-      AND start_at < $3 AND end_at > $2 AND ($4::uuid IS NULL OR id <> $4)
+    SELECT a.id, a.revision AS "assignmentRevision", a.start_at AS start, a.end_at AS "end", d.title, d.field_visit AS "fieldVisit",
+      d.travel_minutes AS "travelMinutes", d.location
+    FROM duty_assignments a JOIN duties d ON d.id = a.duty_id
+    WHERE a.officer_id = $1 AND a.type = 'fixed' AND a.cancelled_at IS NULL
+      AND a.start_at < $3 AND a.end_at > $2 AND ($4::uuid IS NULL OR a.id <> $4)
+      AND (d.field_visit OR NOT EXISTS (
+        SELECT 1 FROM duty_progress p WHERE p.assignment_id = a.id AND p.entry_id IS NULL AND p.assignment_revision = a.revision
+      ))
+    ORDER BY a.id
   `, [officerId, start, end, exclude])
   return rows
 }
@@ -114,12 +132,87 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
     const range = { start: input.startAt, end: input.endAt }
     const fixed = await fixedCommitments(db, input.officerId, range, id)
     const accepted = await acceptedEntries(db, input.officerId, range)
-    validateFixedAvailability(range, [...fixed, ...accepted.map(({ startAt: start, endAt: end }) => ({ start, end }))],
+    validateFixedAvailability(range, [...fixed, ...accepted.flatMap(({ startAt: start, endAt: end, travel = [] }) =>
+      [{ start, end }, ...travel.map(({ startAt, endAt }) => ({ start: startAt, end: endAt }))])],
       await readOutlook(input.officerId, range), input.requiresOutlook)
   }
 
+  const schedule = createScheduleWorkflow({ transaction, activePlanner, getPreferences, fixedCommitments, readOutlook })
+
+  async function aiDuty(db, actor, id, managerOnly = false) {
+    const { rows: [duty] } = await db.query(`
+      SELECT a.id, a.revision, a.officer_id, a.team_id, a.type, a.cancelled_at, a.duty_id,
+        d.title, d.description, d.category, d.ai_fixture AS "aiFixture", d.manual_priority AS priority,
+        d.deadline, d.sla_due AS "slaDue", d.requires_focus AS "requiresFocus", d.field_visit AS "fieldVisit",
+        d.min_segment_minutes AS "minSegmentMinutes", d.duration_minutes AS "durationMinutes", d.priority_factors AS factors,
+        EXISTS (SELECT 1 FROM schedule_entries e WHERE e.assignment_id = a.id AND e.active) AS booked
+      FROM duty_assignments a JOIN duties d ON d.id = a.duty_id WHERE a.id = $1
+    `, [id])
+    if (!duty || duty.cancelled_at || ((managerOnly || actor.id !== duty.officer_id)
+      && !await authorisedTeam(db, actor.id, duty.officer_id, duty.team_id))) throw notFound()
+    return duty
+  }
+
   return {
-    ...createScheduleWorkflow({ transaction, activePlanner, getPreferences, fixedCommitments, readOutlook }),
+    ...schedule,
+    ...createPlanningExceptions({ transaction, activePlanner, lockOfficer }),
+    recordProgress(actor, assignmentId, entryId, progress) {
+      return transaction(async (db) => {
+        await activePlanner(db, actor.id, true)
+        await lockOfficer(db, actor.id)
+        return recordDutyProgress(db, actor, assignmentId, entryId, progress)
+      })
+    },
+    aiDuty(actor, id, managerOnly = false) {
+      return transaction(async (db) => {
+        await activePlanner(db, actor.id)
+        return aiDuty(db, actor, id, managerOnly)
+      })
+    },
+    async aiDraft(actor, id) {
+      const draft = await schedule.activeDraft(actor)
+      if (draft?.id !== id) throw new RuleError(404, 'draft_not_found', 'Schedule draft not found.')
+      const permitted = await transaction(async (db) => {
+        const { rows } = await db.query(`
+          SELECT a.id FROM duty_assignments a JOIN duties d ON d.id = a.duty_id
+          WHERE a.officer_id = $1 AND a.cancelled_at IS NULL AND d.ai_fixture IS NOT NULL
+        `, [actor.id])
+        return new Set(rows.map(({ id }) => id))
+      }, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+      return { draft, permitted }
+    },
+    approveAdvice(actor, target, recommendation, changes, minSegmentMinutes) {
+      return transaction(async (db) => {
+        await lockOfficer(db, target.officer_id)
+        const duty = await aiDuty(db, actor, target.id, true)
+        if (duty.revision !== recommendation.revision || duty.officer_id !== target.officer_id) {
+          throw new RuleError(409, 'assignment_changed', 'The duty changed. Request a fresh recommendation.')
+        }
+        if (duty.booked || duty.type === 'fixed') {
+          throw new RuleError(409, 'ai_duty_booked', 'Use the assignment editor for booked duties. AI approval leaves accepted bookings in place.')
+        }
+        const before = { priority: duty.priority, requiresFocus: duty.requiresFocus, minSegmentMinutes: duty.minSegmentMinutes }
+        const after = { ...before }
+        if (changes.includes('priority') && recommendation.priority !== 'unchanged') after.priority = recommendation.priority
+        if (changes.includes('focus') && recommendation.focus === 'suggest') after.requiresFocus = true
+        if (changes.includes('split') && recommendation.split === 'suggest' && !duty.fieldVisit
+          && Number.isInteger(minSegmentMinutes) && minSegmentMinutes >= 1 && minSegmentMinutes <= duty.durationMinutes) {
+          after.minSegmentMinutes = minSegmentMinutes
+        }
+        const changed = [before.priority !== after.priority && 'priority', before.requiresFocus !== after.requiresFocus && 'focus',
+          before.minSegmentMinutes !== after.minSegmentMinutes && 'split'].filter(Boolean)
+        if (!changes.length || changes.some((field) => !changed.includes(field))) {
+          throw new RuleError(400, 'invalid_ai_approval', 'Select valid recommended changes and enter a segment minimum when enabling splitting.')
+        }
+        await db.query('UPDATE duties SET manual_priority = $2, requires_focus = $3, min_segment_minutes = $4 WHERE id = $1',
+          [duty.duty_id, after.priority, after.requiresFocus, after.minSegmentMinutes])
+        const { rows: [assignment] } = await db.query(`
+          UPDATE duty_assignments SET revision = revision + 1, updated_at = now() WHERE id = $1
+          RETURNING id, officer_id, revision
+        `, [duty.id])
+        return record(db, assignment, actor.id, 'updated', null, { source: 'planning_ai', recommendationId: recommendation.id, before, after })
+      })
+    },
     preferences(actor) {
       return transaction(async (db) => {
         await activePlanner(db, actor.id)
@@ -143,8 +236,8 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
         const preferences = await getPreferences(db, actor.id)
         const fixed = await fixedCommitments(db, actor.id, range)
         const accepted = await acceptedEntries(db, actor.id, range)
-        return buildAvailability({ range, preferences, fixed,
-          accepted: accepted.map(({ startAt: start, endAt: end }) => ({ start, end })),
+        return buildAvailability({ range, preferences, fixed, exceptions: await listExceptions(db, actor.id, range),
+          accepted: acceptedCommitments(accepted), travel: accepted.flatMap(({ travel }) => travel),
           outlook: await readOutlook(actor.id, range, auth) })
       }, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
     },
@@ -169,7 +262,7 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
           FROM duty_assignments a
           JOIN duties d ON d.id = a.duty_id
           JOIN users o ON o.id = a.officer_id
-          LEFT JOIN schedule_entries scheduled ON scheduled.assignment_id = a.id AND scheduled.active
+          ${progressJoins}
           CROSS JOIN LATERAL (
             SELECT (o.role = 'member' AND o.status = 'active' AND EXISTS (
               SELECT 1 FROM team_memberships viewer
@@ -189,7 +282,29 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
             )
           ORDER BY a.start_at NULLS LAST, d.deadline NULLS LAST, d.title, a.id
         `, [actor.id, kind, start, end])
-        return { officers, assignments, accepted: await acceptedEntries(db, actor.id, { start, end }),
+        const { rows: fixedHistory } = await db.query(`
+          SELECT p.id, p.assignment_id AS "assignmentId", p.title, p.start_at AS "startAt", p.end_at AS "endAt",
+            d.category, 'protected' AS status, p.planned_minutes AS "durationMinutes",
+            jsonb_build_object('completedMinutes', p.completed_minutes, 'plannedMinutes', p.planned_minutes,
+              'recordedAt', p.recorded_at) AS "blockProgress"
+          FROM duty_progress p JOIN duty_assignments a ON a.id = p.assignment_id JOIN duties d ON d.id = a.duty_id
+          WHERE p.actor_id = $1 AND p.entry_id IS NULL AND p.start_at < $3 AND p.end_at > $2
+            AND NOT (a.officer_id = $1 AND a.type = 'fixed' AND a.cancelled_at IS NULL
+              AND a.start_at = p.start_at AND a.end_at = p.end_at)
+        `, [actor.id, start, end])
+        const duties = assignments.map(({ effort, progressHistory, ...duty }) => {
+          if (!effort) return duty
+          const progress = effortBalance(effort)
+          const status = duty.status === 'cancelled' || duty.type === 'fixed' ? duty.status
+            : progress.status === 'completed' ? 'completed' : progress.reviewRequired ? 'review'
+              : progress.unscheduledMinutes > 0 ? 'unscheduled' : 'scheduled'
+          const history = progressHistory ?? []
+          const blockProgress = duty.type === 'fixed' ? history.find((entry) => entry.entryId === null
+            && Date.parse(entry.startAt) === +duty.startAt && Date.parse(entry.endAt) === +duty.endAt) : undefined
+          return { ...duty, status, progress, progressHistory: history, blockProgress }
+        })
+        return { officers, assignments: duties, fixedHistory, accepted: await acceptedEntries(db, actor.id, { start, end }, true),
+          exceptions: await listExceptions(db, actor.id, { start, end }),
           categories: CATEGORIES, priorityFactors: PRIORITY_FACTORS }
       }, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
     },
@@ -201,8 +316,8 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
         await verifyBooking(db, input)
         const { rows: [duty] } = await db.query(`
           INSERT INTO duties (title, description, category, duration_minutes, deadline, location, share_location, priority_factors, remarks,
-            sla_due, manual_priority, requires_focus)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id
+            sla_due, manual_priority, requires_focus, field_visit, travel_minutes, min_segment_minutes, ai_fixture)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id
         `, dutyValues(input))
         const { rows: [assignment] } = await db.query(`
           INSERT INTO duty_assignments (duty_id, team_id, officer_id, assigned_by, type, start_at, end_at, appointment_window, requires_outlook)
@@ -235,6 +350,23 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
         if (!cancel && current.officer_id !== input.officerId) {
           requireTeam(await authorisedTeam(db, actor.id, input.officerId, current.team_id))
         }
+        if (!cancel) {
+          const { rows: [saved] } = await db.query(`
+            SELECT d.duration_minutes AS required, ${progressColumns} AS effort
+            FROM duty_assignments a JOIN duties d ON d.id = a.duty_id ${progressJoins} WHERE a.id = $1
+          `, [id])
+          const progress = effortBalance(saved.effort)
+          if (progress.recorded && input.durationMinutes !== saved.required) {
+            throw new RuleError(409, 'progress_effort_locked', 'Keep the original estimated effort once work has been confirmed.')
+          }
+          if (progress.reviewRequired && current.type === 'fixed' &&
+            (input.type !== 'fixed' || (current.start_at.toISOString() === input.startAt && current.end_at.toISOString() === input.endAt))) {
+            throw new RuleError(409, 'rebooking_required', 'Choose a new fixed time to rebook the unfinished appointment.')
+          }
+          if (progress.reviewRequired && current.type === 'flexible' && (!input.fieldVisit || !input.approveRebooking)) {
+            throw new RuleError(409, 'rebooking_required', 'Confirm rebooking for the unfinished field visit.')
+          }
+        }
         // Retain accepted history in its draft. Changed work goes back to the backlog
         // so a previously accepted slot never silently represents a different duty.
         await db.query('UPDATE schedule_entries SET active = false WHERE assignment_id = $1 AND active', [id])
@@ -252,7 +384,8 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
         await db.query(`
           UPDATE duties SET title = $1, description = $2, category = $3, duration_minutes = $4, deadline = $5,
             location = $6, share_location = $7, priority_factors = $8, remarks = $9,
-            sla_due = $10, manual_priority = $11, requires_focus = $12 WHERE id = $13
+            sla_due = $10, manual_priority = $11, requires_focus = $12,
+            field_visit = $13, travel_minutes = $14, min_segment_minutes = $15, ai_fixture = $16 WHERE id = $17
         `, [...dutyValues(input), current.duty_id])
         const { rows: [assignment] } = await db.query(`
           UPDATE duty_assignments SET officer_id = $2, type = $3, start_at = $4, end_at = $5,

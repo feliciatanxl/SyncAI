@@ -32,6 +32,15 @@ export default function HowItDecides() {
           </div>
         ))}
       </div>
+      <section className="panel">
+        <h2>My Plan scheduling and AI review</h2>
+        <p>The scheduler orders work by the earliest recorded deadline or SLA, then recorded manual priority.
+          It calculates feasible slots with verified Outlook availability, working hours, protected appointments,
+          travel, effort and existing reservations.</p>
+        <p>Optional AI review can suggest priority, focus work and splitting, or flag uncertainties and missing information.
+          Managers confirm any selected assignment changes, and officers review and accept schedules. The same
+          scheduling constraints apply when AI is unavailable. External AI review currently uses approved synthetic examples only.</p>
+      </section>
     </>
   )
 }
