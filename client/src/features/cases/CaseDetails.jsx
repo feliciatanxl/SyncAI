@@ -164,7 +164,7 @@ export function CaseDetailsBody({ kase, tab, onTab, onClose, now, officerName, o
   )
 }
 
-function TabPanel({ kase, tab, onTab, me, now, officers, teams, integrations, officerName, actions, focusTarget, onClearFocus }) {
+function TabPanel({ kase, tab, onTab, me, now, officers, reassignableOfficers, teams, integrations, officerName, actions, focusTarget, onClearFocus }) {
   const [explainId, setExplainId] = useState(null)
   const [outcomeFocus, setOutcomeFocus] = useState(null)
   const activeFocus = focusTarget ?? outcomeFocus
@@ -184,7 +184,7 @@ function TabPanel({ kase, tab, onTab, me, now, officers, teams, integrations, of
         {tab === 'blockers' && <BlockersTab key={focusKey} kase={kase} actions={actions} focusTarget={activeFocus} onClearFocus={clearFocus} />}
         {tab === 'closure' && <ReadinessTab key={focusKey} kase={kase} me={me} onTab={(nextTab) => { clearFocus(); onTab(nextTab) }} actions={actions} focusTarget={activeFocus} onClearFocus={clearFocus} />}
         {tab === 'evidence' && <EvidenceTab key={focusKey} kase={kase} me={me} actions={actions} focusTarget={activeFocus} onClearFocus={clearFocus} />}
-        {tab === 'history' && <HistoryTab kase={kase} me={me} officers={officers} actions={actions} integrations={integrations} />}
+        {tab === 'history' && <HistoryTab kase={kase} me={me} officers={officers} reassignableOfficers={reassignableOfficers} teams={teams} actions={actions} integrations={integrations} />}
         {tab === 'comms' && <CommunicationsTab key={focusKey} kase={kase} me={me} teams={teams} actions={actions} integrations={integrations} focusTarget={activeFocus} />}
         {tab === 'brief' && <BriefTab kase={kase} now={now} officerName={officerName} onTab={(nextTab) => { clearFocus(); onTab(nextTab) }} onInspect={inspect} actions={actions} />}
       </div>

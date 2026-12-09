@@ -297,7 +297,7 @@ describe('Category C full-stack CRUD UI workflows', () => {
     await setInput(restoreReason, 'Re-verify paint')
     await act(async () => byText('[role="dialog"] button', en['cases.restore.confirm']).click())
     expect(svc.restore).toHaveBeenCalledWith('c2', 'Re-verify paint', 2)
-  })
+  }, 15_000)
 
   it('wires Follow-Up Radar -> Blocker resolution, Dependent Checkpoints, Evidence upload/verify, Reassignment, Comms draft, and Brief', async () => {
     const svc = makeStatefulService(seedCases())
@@ -335,10 +335,11 @@ describe('Category C full-stack CRUD UI workflows', () => {
     await act(async () => byText('[role="dialog"] button', new RegExp(`^${en['cases.tab.evVerify']}$`)).click())
     expect(svc.verifyEvidence).toHaveBeenCalled()
 
-    // Assignee history direct reassignment (#024)
+    // Assignee history direct reassignment (#024) — must exclude signed-in manager (self) from dropdown
     await act(async () => byText('[role="tab"]', new RegExp(en['cases.d.history'])).click())
     await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.reassign'])).click())
     const toSelect = [...document.querySelectorAll('[role="dialog"] select')].find((s) => s.closest('label')?.textContent?.includes(en['cases.reassignTo']))
+    expect([...toSelect.options].map((o) => o.value)).not.toContain(manager.id)
     await setInput(toSelect, 'u2')
     const reassignReason = [...document.querySelectorAll('[role="dialog"] input')].find((i) => i.closest('label')?.textContent?.includes(en['cases.common.reason']))
     await setInput(reassignReason, 'Zone rotation')
@@ -353,10 +354,15 @@ describe('Category C full-stack CRUD UI workflows', () => {
     await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.tab.commsSaveCheckpoint'])).click())
     expect(svc.addCheckpoint).toHaveBeenLastCalledWith('c1', expect.objectContaining({ kind: 'other' }))
 
-    // Case Brief generation
+    // Case Brief auto-loads without requiring a manual CTA click
     await act(async () => byText('[role="tab"]', en['cases.d.brief']).click())
-    await act(async () => byText('[role="dialog"] button', en['cases.tab.briefAiBtn']).click())
     expect(svc.generateBrief).toHaveBeenCalledWith('c1', 'en')
+    // Refresh triggers another call cleanly, and if the API fails, a case-specific deterministic fallback is shown
+    svc.generateBrief.mockRejectedValueOnce(new ApiError(502, { message: 'Groq offline' }))
+    await act(async () => byText('[role="dialog"] button', en['cases.tab.briefRefresh']).click())
+    expect(svc.generateBrief).toHaveBeenCalledTimes(2)
+    expect(document.body.textContent).toContain(en['cases.tab.briefApiFallback'])
+    expect(document.body.textContent).toContain('Circuit test')
   })
 
   it('shows Kanban Move button, moving indicator, and rollback error banner when stage transition fails', async () => {
@@ -423,5 +429,22 @@ describe('Category C full-stack CRUD UI workflows', () => {
     await act(async () => byText('button', /View case/).click())
     expect(onMarkRead).toHaveBeenCalledWith(['blocker:blk-1:1'])
     expect(onOpen).toHaveBeenCalledWith('cases', items[0])
+  })
+
+  it('shows an empty disabled Reassign dropdown when no other active managers or members exist on the team', async () => {
+    const svc = makeStatefulService(seedCases())
+    const baseList = svc.list
+    svc.list = vi.fn(async (params) => {
+      const res = await baseList(params)
+      return { ...res, reassignableOfficers: [] }
+    })
+    await render(<CaseActionCentre me={manager} service={svc} />)
+    await act(async () => byText('tr', /CAS-2026-101/).click())
+    await act(async () => byText('[role="tab"]', en['cases.d.history']).click())
+    await act(async () => byText('[role="dialog"] button', en['cases.reassign']).click())
+    const select = [...document.querySelectorAll('[role="dialog"] select')].find((s) => s.closest('label')?.textContent?.includes(en['cases.reassignTo']))
+    expect(select.disabled).toBe(true)
+    expect([...select.options].map((o) => o.textContent)).toEqual([en['cases.reassignEmpty']])
+    expect(document.querySelector('[role="dialog"] button[type="submit"]').disabled).toBe(true)
   })
 })

@@ -460,11 +460,24 @@ export function createCaseStore(pool) {
       )).rows
       const managedOfficerIds = user.role === 'manager' ? officers.map((o) => o.id).filter((id) => id !== user.id) : []
       const teams = (await pool.query(CREATE_TEAMS, [user.id])).rows
+      const reassignableOfficers = user.role === 'manager'
+        ? (await pool.query(
+          `SELECT m.team_id AS "teamId", u.id, coalesce(u.display_name, u.email, 'Officer') AS name, m.kind AS role
+           FROM team_memberships m
+           JOIN users u ON u.id = m.user_id AND u.status = 'active'
+           WHERE m.team_id IN (${MANAGED_TEAMS})
+             AND m.kind IN ('member', 'manager')
+             AND u.id <> $1
+           ORDER BY lower(coalesce(u.display_name, u.email))`,
+          [user.id],
+        )).rows
+        : []
       return {
         cases,
         archivedCount,
         officers,
         managedOfficerIds,
+        reassignableOfficers,
         teams,
         categories: CATEGORIES,
         integrations: { tasksApi: false, approvalsApi: false, rippleApi: false },
@@ -622,6 +635,7 @@ export function createCaseStore(pool) {
       const reason = text(body?.reason, 'reason', 500)
       return change(user, id, async (db, kase) => {
         assertVersion(kase, body?.expectedVersion)
+        if (toOfficerId === user.id) throw new RuleError(400, 'self_reassign_not_allowed', 'You cannot reassign a case to yourself.')
         if (toOfficerId === kase.ownerId) throw new RuleError(400, 'same_officer', 'Choose a different officer.')
         const eligible = (await db.query(TEAM_OFFICERS, [kase.teamId])).rows
         const nextOwner = eligible.find((o) => o.id === toOfficerId)
@@ -1313,12 +1327,42 @@ export function createCaseStore(pool) {
         ...(kase.followUpDue ? [] : ['No follow-up deadline recorded on case.']),
       ]
       const recommendations = []
-      if (blockers.length) recommendations.push('Follow up with responsible external parties and record blocker resolution once cleared.')
-      if (missingEvidence.length || rejectedEvidence.length) recommendations.push('Upload valid supporting attachments for missing or rejected evidence items.')
-      if (pendingEvidence.length) recommendations.push('Have a manager review and verify pending evidence attachments.')
-      if (openCheckpoints.length) recommendations.push('Complete remaining progress checkpoints and record inspection or callback outcomes.')
+      if (deadlineStatus === 'overdue') {
+        recommendations.push(`Prioritise response immediately — SLA deadline for ${kase.number} is overdue (${fmtAuditTime(kase.deadline)}).`)
+      } else if (deadlineStatus === 'due_within_24h') {
+        recommendations.push(`Complete urgent follow-up within 24 hours before SLA deadline (${fmtAuditTime(kase.deadline)}).`)
+      }
+      for (const b of blockers) {
+        recommendations.push(`Follow up with ${b.responsibleParty || b.partyType || 'responsible party'} to clear blocker: ${b.title}.`)
+      }
+      for (const e of [...missingEvidence, ...rejectedEvidence]) {
+        recommendations.push(`Upload valid attachment for ${e.status === 'rejected' ? 'rejected' : 'missing'} evidence: ${e.title}.`)
+      }
+      for (const e of pendingEvidence) {
+        recommendations.push(`Verify pending evidence upload: ${e.title}.`)
+      }
+      for (const cp of openCheckpoints) {
+        recommendations.push(`Complete ${cp.requiredForClosure ? 'mandatory ' : ''}checkpoint: ${cp.title}.`)
+      }
       if (!recommendations.length && stage === 'ready_for_closure') recommendations.push('Case satisfies closure prerequisites for manager sign-off.')
       if (!recommendations.length) recommendations.push('Review timeline updates and confirm next operational step.')
+
+      const summaryParts = [
+        `Case ${kase.number} (${kase.category || 'General'}) is currently ${STAGE_LABEL[stage] ?? stage} with ${URGENCY_LABEL[kase.urgency] ?? kase.urgency} urgency`,
+      ]
+      if (deadlineStatus === 'overdue') summaryParts[0] += ' and has passed its response deadline.'
+      else if (deadlineStatus === 'due_within_24h') summaryParts[0] += ' and is due within 24 hours.'
+      else summaryParts[0] += '.'
+      if (blockers.length) summaryParts.push(`Blocked on ${blockers.length} item(s): ${blockers.map((b) => b.title).join('; ')}.`)
+      if (pendingEvidence.length || missingEvidence.length || rejectedEvidence.length) {
+        summaryParts.push(`Evidence attention needed: ${pendingEvidence.length} awaiting verification, ${missingEvidence.length} missing, ${rejectedEvidence.length} rejected.`)
+      }
+      if (openCheckpoints.length) {
+        summaryParts.push(`${openCheckpoints.length} of ${checkpoints.length} checkpoints remain open.`)
+      } else if (gaps.length === 0 && stage !== 'closed') {
+        summaryParts.push('All closure prerequisites are currently satisfied.')
+      }
+      const deterministicSummary = summaryParts.join(' ')
 
       // Strictly privacy-safe metadata sent to Groq: zero resident names, unit/block, descriptions, notes, or filenames.
       const sanitizedForAi = {
@@ -1352,6 +1396,7 @@ export function createCaseStore(pool) {
         caseId: kase.id,
         caseNumber: kase.number,
         stage,
+        deterministicSummary,
         recordedFacts: facts,
         calculatedFindings,
         missingInfo,

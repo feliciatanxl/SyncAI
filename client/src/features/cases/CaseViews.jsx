@@ -5,7 +5,7 @@ import { useLocale, useT } from '../../lib/i18n.js'
 import { caseStage, deadlineCountdown, formatDuration, STAGES } from './caseLogic.js'
 
 const URGENCY_COLOR = { critical: 'danger', high: 'warning', medium: 'informative', low: 'subtle' }
-const STAGE_COLOR = { open: 'subtle', in_progress: 'brand', pending_external: 'warning', ready_for_closure: 'informative', closed: 'success' }
+const STAGE_COLOR = { open: 'important', in_progress: 'brand', pending_external: 'warning', ready_for_closure: 'informative', closed: 'success' }
 
 export const UrgencyBadge = ({ urgency }) => {
   const t = useT()
@@ -14,7 +14,7 @@ export const UrgencyBadge = ({ urgency }) => {
 
 export const StageBadge = ({ stage }) => {
   const t = useT()
-  return <Badge className="case-badge" appearance="outline" color={STAGE_COLOR[stage]}>{t(`cases.stage.${stage}`)}</Badge>
+  return <Badge className={`case-badge case-stage-${stage}`} appearance="outline" color={STAGE_COLOR[stage] ?? 'important'}>{t(`cases.stage.${stage}`)}</Badge>
 }
 
 // "5 h left" / "Overdue by 2 h", coloured by urgency; the date itself is in the title for exactness.

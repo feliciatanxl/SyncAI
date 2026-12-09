@@ -463,8 +463,12 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     assert.equal(conflict.body.code, 'concurrent_modification')
   })
 
-  test('managers reassign within their team with history; members and cross-team officers are refused', async () => {
+  test('managers reassign within their team with history; members, self and cross-team officers are refused', async () => {
     assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/assignee`, { toOfficerId: ids.offA2, reason: 'Handover' })).status, 403)
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A1}/assignee`, { toOfficerId: ids.mgrA, reason: 'Self' })).body.code, 'self_reassign_not_allowed')
+    const listed = (await call('mgrA', 'GET', '/cases')).body
+    assert.equal(listed.reassignableOfficers.some((o) => o.id === ids.mgrA), false)
+    assert.equal(listed.reassignableOfficers.some((o) => o.id === ids.offA2 && o.teamId === ids.teamA), true)
     assert.equal((await call('mgrA', 'POST', `/cases/${ids.A1}/assignee`, { toOfficerId: ids.offB, reason: 'Wrong team' })).status, 400)
     const res = await call('mgrA', 'POST', `/cases/${ids.A1}/assignee`, { toOfficerId: ids.offA2, reason: 'Officer on leave' })
     assert.equal(res.status, 200)
@@ -624,6 +628,7 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     const brief = await call('offA', 'POST', `/cases/${ids.A1}/brief`, { language: 'en' })
     assert.equal(brief.status, 200)
     assert.equal(brief.body.aiSource, 'groq')
+    assert.ok(brief.body.deterministicSummary.includes('A1'))
     assert.ok(Array.isArray(brief.body.recordedFacts))
     assert.ok(Array.isArray(brief.body.calculatedFindings))
     assert.ok(Array.isArray(brief.body.missingInfo))

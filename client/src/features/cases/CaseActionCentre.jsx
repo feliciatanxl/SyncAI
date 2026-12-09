@@ -329,6 +329,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
         me={me}
         now={now}
         officers={data.officers}
+        reassignableOfficers={data.reassignableOfficers}
         teams={data.teams ?? []}
         categories={data.categories ?? []}
         integrations={data.integrations}

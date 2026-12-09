@@ -241,4 +241,24 @@ describe('v2 CRUD, archive, cycles, and drafting helpers', () => {
     expect(draft.urgency).toBe('high')
     expect(draft.teamId).toBe('tm1')
   })
+
+  it('produces case-specific fallback summaries and prioritised recommendations when AI is unavailable', async () => {
+    const logic = await import('./caseLogic.js')
+    const sample = base({
+      number: 'CAS-2026-0004',
+      urgency: 'critical',
+      deadline: hours(-3),
+      blockers: [{ id: 'b1', title: 'Contractor quote pending', responsibleParty: 'Acme', resolved: false }],
+      evidence: [{ id: 'e1', title: 'Ceiling photo', status: 'pending_review', requiredForClosure: true, fileName: 'photo.png' }],
+      checkpoints: [{ id: 'cp1', title: 'Site inspection', completed: false, requiredForClosure: true }],
+    })
+    const summary = logic.caseDeterministicSummary(sample, now)
+    expect(summary).toContain('CAS-2026-0004')
+    expect(summary).toContain('overdue')
+    expect(summary).toContain('Contractor quote pending')
+    const recs = logic.caseRecommendations(sample, now)
+    expect(recs.some((r) => r.tab === 'evidence' && r.action.includes('Ceiling photo'))).toBe(true)
+    expect(recs.some((r) => r.tab === 'closure' && r.action.includes('Site inspection'))).toBe(true)
+    expect(recs.some((r) => r.tab === 'blockers')).toBe(true)
+  })
 })

@@ -256,6 +256,123 @@ export function extractTaskDraft(rawText, kase, teams = [], now = new Date()) {
   }
 }
 
+// Case-specific fallback narrative & prioritised actionable recommendations from this case's real records.
+export function caseRecommendations(c, now = new Date()) {
+  if (!c) return []
+  const recs = []
+  const seen = new Set()
+  const add = (action, reason, tab) => {
+    const key = `${tab || ''}:${action.toLowerCase()}`
+    if (seen.has(key)) return
+    seen.add(key)
+    recs.push({ action, reason, tab })
+  }
+
+  const stage = caseStage(c)
+  const { tone, minutes } = deadlineCountdown(c.deadline, now)
+  if (stage !== 'closed') {
+    if (tone === 'overdue') {
+      add(
+        `Escalate overdue response for ${c.number}`,
+        `Response deadline passed ${formatDuration(minutes)} ago.`,
+        'timeline',
+      )
+    } else if (tone === 'soon') {
+      add(
+        `Prioritise SLA response (${formatDuration(minutes)} remaining)`,
+        `Case urgency is ${c.urgency || 'normal'} and due within 24 hours.`,
+        'timeline',
+      )
+    }
+  }
+
+  for (const f of detectFollowUps(c, now)) {
+    const tab = f.ruleId === 'resident_callback'
+      ? 'comms'
+      : f.record?.type === 'blocker'
+        ? 'blockers'
+        : f.record?.type === 'evidence'
+          ? 'evidence'
+          : f.record?.type === 'checkpoint'
+            ? 'closure'
+            : 'timeline'
+    add(f.nextStep, f.reason, tab)
+  }
+
+  for (const b of activeBlockers(c)) {
+    add(
+      b.suggestedAction || `Follow up on blocker: ${b.title}`,
+      `Held on ${b.responsibleParty || b.partyType || 'external party'}.`,
+      'blockers',
+    )
+  }
+
+  for (const e of activeEvidence(c)) {
+    if (e.status === 'pending_review') {
+      add(`Verify pending evidence: ${e.title}`, `${e.fileName || e.type || 'Attachment'} is awaiting manager verification.`, 'evidence')
+    } else if (e.status === 'rejected') {
+      add(`Replace rejected evidence: ${e.title}`, e.rejectionReason || 'Previous file was rejected during verification.', 'evidence')
+    } else if (e.status === 'missing') {
+      add(`Upload missing evidence: ${e.title}`, e.requiredForClosure ? 'Required before closure.' : 'Placeholder awaits upload.', 'evidence')
+    }
+  }
+
+  for (const cp of activeCheckpoints(c)) {
+    if (!cp.completed) {
+      add(
+        `Complete checkpoint: ${cp.title}`,
+        `${cp.requiredForClosure ? 'Mandatory for closure' : 'Open checkpoint'}${cp.requiresManager ? ' · Manager sign-off required' : ''}.`,
+        'closure',
+      )
+    }
+  }
+
+  const readiness = closureReadiness(c)
+  if (stage !== 'closed') {
+    if (readiness.ready && stage !== 'ready_for_closure') {
+      add('Move stage to Closure Ready', 'All blockers, checkpoints, and evidence prerequisites are satisfied.', 'closure')
+    } else if (readiness.ready && stage === 'ready_for_closure') {
+      add('Complete Closure & Audited sign-off', 'Prerequisites met; ready for authorised closure sign-off.', 'closure')
+    }
+  }
+
+  if (!recs.length && stage !== 'closed') {
+    add(`Record latest operational update for ${c.number}`, 'Confirm current status on the case timeline.', 'timeline')
+  }
+  return recs
+}
+
+export function caseDeterministicSummary(c, now = new Date()) {
+  if (!c) return ''
+  const stageLabel = {
+    open: 'Open / Intake',
+    in_progress: 'In Progress',
+    pending_external: 'Blocked',
+    ready_for_closure: 'Closure Ready',
+    closed: 'Closed & Audited',
+  }[caseStage(c)] ?? caseStage(c)
+  const { tone, minutes } = deadlineCountdown(c.deadline, now)
+  const slaText = tone === 'overdue'
+    ? `and is overdue by ${formatDuration(minutes)}`
+    : tone === 'soon'
+      ? `with deadline in ${formatDuration(minutes)}`
+      : ''
+  const parts = [`${c.number} (${c.category || 'General'}) is ${stageLabel} at ${c.urgency || 'medium'} urgency ${slaText}.`.replace(/\s+\./, '.')]
+  const blockers = activeBlockers(c)
+  const evs = activeEvidence(c)
+  const pendingEv = evs.filter((e) => e.status === 'pending_review')
+  const missingEv = evs.filter((e) => e.status === 'missing' || e.status === 'rejected')
+  const openCp = activeCheckpoints(c).filter((cp) => !cp.completed)
+  if (blockers.length) parts.push(`Active blockers (${blockers.length}): ${blockers.map((b) => b.title).join('; ')}.`)
+  if (pendingEv.length) parts.push(`Awaiting verification: ${pendingEv.map((e) => e.title).join(', ')}.`)
+  if (missingEv.length) parts.push(`Missing/rejected evidence: ${missingEv.map((e) => e.title).join(', ')}.`)
+  if (openCp.length) parts.push(`Open checkpoints (${openCp.length}): ${openCp.map((cp) => cp.title).join(', ')}.`)
+  if (!blockers.length && !pendingEv.length && !missingEv.length && !openCp.length && caseStage(c) !== 'closed') {
+    parts.push('All operational prerequisites are currently complete and ready for closure review.')
+  }
+  return parts.join(' ')
+}
+
 // Plain-English case brief, assembled by fixed templates from the case's own records.
 export function caseBrief(c, now = new Date()) {
   const followUps = detectFollowUps(c, now)
