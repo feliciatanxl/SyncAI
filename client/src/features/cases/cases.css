@@ -242,6 +242,11 @@
 .case-table td { padding: 12px 8px; vertical-align: middle; border-bottom: 1px solid var(--colorNeutralStroke3); }
 .case-table tbody tr:last-child td { border-bottom: 0; }
 .case-table th:first-child, .case-table tbody tr > td:first-child { padding-left: 16px; }
+.case-table th:nth-child(3), .case-table tbody tr > td:nth-child(3),
+.case-table th:nth-child(5), .case-table tbody tr > td:nth-child(5),
+.case-table th:nth-child(6), .case-table tbody tr > td:nth-child(6),
+.case-table th:nth-child(7), .case-table tbody tr > td:nth-child(7) { text-align: center; }
+.case-table tbody tr > td:nth-child(6) .case-cell-main { justify-items: center; }
 .case-table th:last-child, .case-table tbody tr > td:last-child { padding-inline: 10px; text-align: center; }
 .case-cell-main { display: grid; gap: 3px; }
 .case-cell-main .case-title { font-size: 0.95rem; }
@@ -259,6 +264,11 @@
   .case-table tr { margin-bottom: 10px; }
   .case-table td { padding: 5px 0; }
   .case-table tbody tr > td:first-child { padding-left: 0; }
+  .case-table tbody tr > td:nth-child(3),
+  .case-table tbody tr > td:nth-child(5),
+  .case-table tbody tr > td:nth-child(6),
+  .case-table tbody tr > td:nth-child(7) { text-align: left; }
+  .case-table tbody tr > td:nth-child(6) .case-cell-main { justify-items: start; }
   .case-table tbody tr:last-child td { border-bottom: 0; }
   .case-table td.case-actions { width: auto; }
 }

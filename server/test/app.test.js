@@ -585,3 +585,61 @@ test('assistant feedback is logged anonymously without any text', async () => {
     assert.deepEqual({ action: entry.action, actorId: entry.actorId, targetId: entry.targetId, details: entry.details }, { action: 'assistant_not_helpful', actorId: null, targetId: null, details: {} })
   } finally { server.close() }
 })
+
+test('summarizeCaseBrief parses explainable JSON recommendations, sanitizes fields, and falls back for plain prose', async () => {
+  const jsonReply = [
+    '```json',
+    JSON.stringify({
+      summary: 'Case needs contractor chase; contact 91234567 not permitted.',
+      priorityAssessment: { level: 'immediate', rationale: 'SLA is overdue and S1234567A blocker holds stage.' },
+      risks: ['SLA breach escalating', 'Mandatory evidence still missing'],
+      recommendations: [
+        {
+          action: 'Chase external contractor blocker',
+          why: 'Overdue blocker holds case from pending_external to in_progress.',
+          basedOn: 'evidencePendingReview:1, requiredForClosure:true',
+          impact: 'Unlocks workflow transition',
+          priority: 'critical',
+          tab: 'blockers',
+        },
+        {
+          action: 'Review case timeline',
+          why: 'Confirm latest notes.',
+          basedOn: '2 timeline events',
+          impact: 'Audit readiness',
+          priority: 'bogus_priority',
+          tab: 'bogus_tab',
+        },
+      ],
+    }),
+    '```',
+  ].join('\n')
+
+  const structuredAssistant = createAssistant({
+    apiKey: 'k',
+    fetchImpl: async () => new Response(JSON.stringify({ choices: [{ message: { content: jsonReply } }] }), { status: 200 }),
+  })
+  const out = await structuredAssistant.summarizeCaseBrief({ caseNumber: 'CAS-1', counts: {} }, { language: 'en' })
+  assert.equal(out.structured, true)
+  assert.match(out.summary, /\[phone removed\]/)
+  assert.equal(out.priorityAssessment.level, 'immediate')
+  assert.match(out.priorityAssessment.rationale, /\[NRIC removed\]/)
+  assert.equal(out.risks.length, 2)
+  assert.equal(out.recommendations.length, 2)
+  assert.equal(out.recommendations[0].source, 'groq')
+  assert.equal(out.recommendations[0].tab, 'blockers')
+  assert.match(out.recommendations[0].basedOn, /evidence item\(s\) awaiting review.*required for closure/)
+  assert.doesNotMatch(out.recommendations[0].basedOn, /evidencePendingReview|requiredForClosure/)
+  assert.match(out.recommendations[0].why, /blocked to in progress/)
+  assert.equal(out.recommendations[1].priority, 'normal')
+  assert.equal(out.recommendations[1].tab, null)
+
+  const proseAssistant = createAssistant({
+    apiKey: 'k',
+    fetchImpl: async () => new Response(JSON.stringify({ choices: [{ message: { content: 'Plain summary only.' } }] }), { status: 200 }),
+  })
+  const proseOut = await proseAssistant.summarizeCaseBrief({ caseNumber: 'CAS-1' })
+  assert.equal(proseOut.structured, false)
+  assert.equal(proseOut.summary, 'Plain summary only.')
+  assert.equal(proseOut.recommendations, null)
+})

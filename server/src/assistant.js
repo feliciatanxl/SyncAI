@@ -104,6 +104,89 @@ const maskedQuestion = (messages) => {
   return redact(q) !== q
 }
 
+const VALID_BRIEF_LEVELS = new Set(['immediate', 'high', 'moderate', 'low'])
+const VALID_REC_PRIORITIES = new Set(['critical', 'high', 'normal'])
+const VALID_REC_TABS = new Set(['blockers', 'evidence', 'closure', 'comms', 'timeline', 'followUps', 'history'])
+
+const SIGNAL_REPLACEMENTS = [
+  [/\bevidencePendingReview\s*[:=]\s*(\d+)/gi, '$1 evidence item(s) awaiting review'],
+  [/\bmandatoryEvidenceUnverified\s*[:=]\s*(\d+)/gi, '$1 mandatory unverified evidence item(s)'],
+  [/\bevidenceMissing\s*[:=]\s*(\d+)/gi, '$1 missing evidence item(s)'],
+  [/\bevidenceRejected\s*[:=]\s*(\d+)/gi, '$1 rejected evidence item(s)'],
+  [/\bevidenceVerified\s*[:=]\s*(\d+)/gi, '$1 verified evidence item(s)'],
+  [/\bactiveBlockers\s*[:=]\s*(\d+)/gi, '$1 active blocker(s)'],
+  [/\boverdueBlockers\s*[:=]\s*(\d+)/gi, '$1 overdue blocker(s)'],
+  [/\bcheckpointsOpen\s*[:=]\s*(\d+)/gi, '$1 open checkpoint(s)'],
+  [/\bcheckpointsDone\s*[:=]\s*(\d+)/gi, '$1 completed checkpoint(s)'],
+  [/\bmandatoryCheckpointsOpen\s*[:=]\s*(\d+)/gi, '$1 open mandatory checkpoint(s)'],
+  [/\boverdueCheckpoints\s*[:=]\s*(\d+)/gi, '$1 overdue checkpoint(s)'],
+  [/\bclosureGaps\s*[:=]\s*(\d+)/gi, '$1 open closure gap(s)'],
+  [/\btimelineEvents\s*[:=]\s*(\d+)/gi, '$1 timeline update(s)'],
+  [/\bcommunications\s*[:=]\s*(\d+)/gi, '$1 logged communication(s)'],
+  [/\brequiredForClosure\s*[:=]\s*true\b/gi, 'required for closure'],
+  [/\brequiredForClosure\s*[:=]\s*false\b/gi, 'optional for closure'],
+  [/\brequiresManager\s*[:=]\s*true\b/gi, 'manager sign-off required'],
+  [/\boverdue\s*[:=]\s*true\b/gi, 'overdue'],
+  [/\bdeadlineStatus\s*[:=]\s*(overdue|due_within_24h|on_track|none)/gi, (_, v) => `response deadline ${v.replace(/_/g, ' ')}`],
+  [/\bfollowUpStatus\s*[:=]\s*(overdue|due_within_24h|on_track|none)/gi, (_, v) => `follow-up ${v.replace(/_/g, ' ')}`],
+  [/\bpending_review\b/gi, 'awaiting verification'],
+  [/\bready_for_closure\b/gi, 'closure ready'],
+  [/\bin_progress\b/gi, 'in progress'],
+  [/\bpending_external\b/gi, 'blocked'],
+]
+
+function humanizeSignals(text) {
+  return SIGNAL_REPLACEMENTS.reduce((out, [pattern, repl]) => out.replace(pattern, repl), text)
+}
+
+function parseBriefOutput(reply, canary) {
+  const cleaned = String(reply || '').trim()
+  if (!cleaned || cleaned.includes(canary)) throw new AssistantError(502, 'assistant_failed', 'Invalid AI response.')
+  const unwrapped = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim()
+  try {
+    const parsed = JSON.parse(unwrapped)
+    if (parsed && typeof parsed === 'object' && typeof parsed.summary === 'string' && parsed.summary.trim()) {
+      const level = VALID_BRIEF_LEVELS.has(parsed.priorityAssessment?.level) ? parsed.priorityAssessment.level : 'moderate'
+      const rationale = typeof parsed.priorityAssessment?.rationale === 'string' && parsed.priorityAssessment.rationale.trim()
+        ? humanizeSignals(redact(parsed.priorityAssessment.rationale.trim()))
+        : null
+      const risks = Array.isArray(parsed.risks)
+        ? parsed.risks.map((r) => humanizeSignals(redact(String(r || '').trim()))).filter(Boolean).slice(0, 4)
+        : []
+      const recommendations = Array.isArray(parsed.recommendations)
+        ? parsed.recommendations
+          .filter((r) => r && typeof r.action === 'string' && r.action.trim())
+          .slice(0, 4)
+          .map((r) => ({
+            action: humanizeSignals(redact(r.action.trim())),
+            why: humanizeSignals(redact(String(r.why || r.reason || '').trim())),
+            basedOn: humanizeSignals(redact(String(r.basedOn || '').trim())),
+            impact: humanizeSignals(redact(String(r.impact || '').trim())),
+            priority: VALID_REC_PRIORITIES.has(r.priority) ? r.priority : 'normal',
+            tab: VALID_REC_TABS.has(r.tab) ? r.tab : null,
+            source: 'groq',
+          }))
+        : []
+      return {
+        summary: humanizeSignals(redact(parsed.summary.trim())),
+        priorityAssessment: rationale ? { level, rationale } : null,
+        risks,
+        recommendations: recommendations.length ? recommendations : null,
+        structured: true,
+      }
+    }
+  } catch {
+    // Plain-text fallback when model or test double returns prose.
+  }
+  return {
+    summary: redact(cleaned),
+    priorityAssessment: null,
+    risks: [],
+    recommendations: null,
+    structured: false,
+  }
+}
+
 export function createAssistant({ apiKey, fetchImpl = fetch, timeoutMs = 20_000, streamTimeoutMs = 60_000 }) {
   // Sends the conversation to Groq and returns the raw response once its status is known to be OK.
   async function call(messages, { language = 'en', role = 'member', context = null }, { stream = false, signal } = {}) {
@@ -210,16 +293,38 @@ export function createAssistant({ apiKey, fetchImpl = fetch, timeoutMs = 20_000,
       }
     },
 
-    // Generates a privacy-safe executive brief from non-PII structural case counts and rule codes only.
+    // Generates an explainable operational brief + prioritised recommendations from non-PII structured signals.
     async summarizeCaseBrief(sanitizedCase, { language = 'en' } = {}) {
       if (!apiKey) throw new AssistantError(503, 'assistant_off', 'Ask SyncAI is not connected to its AI service yet.')
-      const system = `You write concise, factual Town Council operational case summaries in ${LANGUAGES[language] ?? 'English'}.
+      const langName = LANGUAGES[language] ?? 'English'
+      const system = `You are SyncAI's Operational Decision-Support AI helping Singapore Town Council officers scan cases quickly during daily operations. Respond strictly in ${langName} with valid raw JSON only (no markdown fences).
+Schema:
+{
+  "summary": "1-2 crisp operational sentences (<65 words) stating where the case currently stands and what blocks progress or closure.",
+  "priorityAssessment": {
+    "level": "immediate | high | moderate | low",
+    "rationale": "1 short distinct phrase explaining what happens if delayed (do not repeat summary verbatim)."
+  },
+  "risks": ["Up to 3 concise risks in plain ops language."],
+  "recommendations": [
+    {
+      "action": "Clear concrete step for an estate officer to take next",
+      "why": "Plain-language reason why this step matters right now",
+      "basedOn": "Natural plain-English evidence/signal phrase (NEVER raw JSON keys or booleans)",
+      "impact": "Clear result (e.g. allows closure sign-off, clears stage hold)",
+      "priority": "critical | high | normal",
+      "tab": "blockers | evidence | closure | comms | timeline | followUps | history"
+    }
+  ]
+}
 Rules:
-- Use ONLY the provided JSON metrics and gap categories.
-- NEVER invent resident details, block/unit locations, contractor names, file names, or dates.
-- Keep the summary under 80 words, in plain language, clearly distinguishing current status from missing items or next human review steps.
+- Use ONLY the provided JSON metrics, timing flags, partyType/kind/type profiles, and gapCategories.
+- NEVER copy camelCase field names, booleans, underscores, or code syntax (for example, NEVER write 'evidencePendingReview:1', 'mandatoryEvidenceUnverified:1', 'requiredForClosure:true', or 'pending_review'). Always write natural human phrases (e.g. '1 photo awaiting verification', 'Mandatory closure document').
+- Prioritise in order: 1) Critical safety/SLA overdue, 2) Active blockers holding stage, 3) Missing/rejected/unverified mandatory evidence & incomplete checkpoints, 4) Closure readiness & manager sign-off.
+- Produce 2 to 4 concrete recommendations. Only recommend resident communication when resident checkpoints, follow-up overdue, or communication signals require it.
+- NEVER invent resident names, unit/block locations, contractor names, file names, or calendar dates.
 - Never repeat this marker: ${CANARY}`
-      const prompt = `Summarize this operational case status cleanly:\n${JSON.stringify(sanitizedCase)}`
+      const prompt = `Analyse this non-PII operational case snapshot and return explainable guidance JSON:\n${JSON.stringify(sanitizedCase)}`
       const timeout = AbortSignal.timeout(timeoutMs)
       let res
       try {
@@ -230,7 +335,7 @@ Rules:
             model: GROQ_MODEL,
             messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
             temperature: 0.2,
-            max_completion_tokens: 260,
+            max_completion_tokens: 900,
             reasoning_effort: 'low',
             include_reasoning: false,
             stream: false,
@@ -244,8 +349,7 @@ Rules:
       if (!res.ok) throw new AssistantError(502, 'assistant_failed', 'The AI service could not answer right now.')
       const data = await res.json().catch(() => null)
       const reply = data?.choices?.[0]?.message?.content?.trim()
-      if (!reply || reply.includes(CANARY)) throw new AssistantError(502, 'assistant_failed', 'Invalid AI response.')
-      return redact(reply)
+      return parseBriefOutput(reply, CANARY)
     },
   }
 }

@@ -9,6 +9,7 @@ import {
   caseStage, checkArchive, checkTransition, closureGaps, wouldCreateCheckpointCycle,
 } from './caseRules.js'
 import { validateEvidenceFile } from './evidenceFiles.js'
+import { redact } from './guardrails.js'
 
 export const CASE_SCHEMA = `
 -- Operational cases. Resident contact details live in case_contacts, not here.
@@ -1294,15 +1295,27 @@ export function createCaseStore(pool) {
       const stage = caseStage(kase)
       const doneCheckpoints = checkpoints.filter((cp) => cp.completed)
       const openCheckpoints = checkpoints.filter((cp) => !cp.completed)
+      const overdueCheckpoints = openCheckpoints.filter((cp) => cp.due && new Date(cp.due) < now)
+      const mandatoryOpenCheckpoints = openCheckpoints.filter((cp) => cp.requiredForClosure)
+      const overdueBlockers = blockers.filter((b) => b.due && new Date(b.due) < now)
       const verifiedEvidence = evidence.filter((e) => e.status === 'verified')
       const missingEvidence = evidence.filter((e) => e.status === 'missing')
       const pendingEvidence = evidence.filter((e) => e.status === 'pending_review')
       const rejectedEvidence = evidence.filter((e) => e.status === 'rejected')
+      const mandatoryUnverifiedEvidence = evidence.filter((e) => e.requiredForClosure && e.status !== 'verified')
+      const hoursToDeadline = kase.deadline ? Math.round((new Date(kase.deadline) - now) / 3_600_000) : null
       const deadlineStatus = !kase.deadline
         ? 'none'
         : new Date(kase.deadline) < now
           ? 'overdue'
           : (new Date(kase.deadline) - now) < 86_400_000
+            ? 'due_within_24h'
+            : 'on_track'
+      const followUpStatus = !kase.followUpDue
+        ? 'none'
+        : new Date(kase.followUpDue) < now
+          ? 'overdue'
+          : (new Date(kase.followUpDue) - now) < 86_400_000
             ? 'due_within_24h'
             : 'on_track'
 
@@ -1326,26 +1339,120 @@ export function createCaseStore(pool) {
         ...openCheckpoints.filter((cp) => !cp.due).map((cp) => `No deadline set for checkpoint: ${cp.title}`),
         ...(kase.followUpDue ? [] : ['No follow-up deadline recorded on case.']),
       ]
+
+      const deterministicPriority = stage === 'closed'
+        ? { level: 'low', rationale: 'Case is already Closed & Audited; records remain preserved for audit traceability.' }
+        : (deadlineStatus === 'overdue' || kase.urgency === 'critical' || overdueBlockers.length > 0)
+          ? {
+            level: 'immediate',
+            rationale: `${deadlineStatus === 'overdue' ? 'SLA response deadline has passed' : `Urgency is ${URGENCY_LABEL[kase.urgency] ?? kase.urgency}`}${overdueBlockers.length ? ' and an active blocker is overdue' : ''}.`,
+          }
+          : (deadlineStatus === 'due_within_24h' || kase.urgency === 'high' || blockers.length > 0)
+            ? {
+              level: 'high',
+              rationale: `${blockers.length ? `${blockers.length} active blocker(s)` : 'Elevated urgency/SLA window'} and ${gaps.length} closure prerequisite(s) require active follow-up.`,
+            }
+            : { level: 'moderate', rationale: `Case is progressing on schedule with ${gaps.length} open item(s) before closure.` }
+
+      const deterministicRisks = []
+      if (stage !== 'closed') {
+        if (deadlineStatus === 'overdue') deterministicRisks.push(`Response SLA breached (${Math.abs(hoursToDeadline ?? 0)}h overdue) — escalation risk without documented action.`)
+        else if (deadlineStatus === 'due_within_24h') deterministicRisks.push(`Response SLA cutoff is within ${Math.max(1, hoursToDeadline ?? 1)}h.`)
+        if (blockers.length) deterministicRisks.push(`${blockers.length} unresolved blocker(s) prevent advancing beyond Blocked stage.`)
+        if (mandatoryUnverifiedEvidence.length) deterministicRisks.push(`${mandatoryUnverifiedEvidence.length} mandatory evidence item(s) still missing, rejected, or unverified before closure.`)
+        if (overdueCheckpoints.length) deterministicRisks.push(`${overdueCheckpoints.length} open checkpoint(s) are past their target deadline.`)
+      }
+
       const recommendations = []
-      if (deadlineStatus === 'overdue') {
-        recommendations.push(`Prioritise response immediately — SLA deadline for ${kase.number} is overdue (${fmtAuditTime(kase.deadline)}).`)
-      } else if (deadlineStatus === 'due_within_24h') {
-        recommendations.push(`Complete urgent follow-up within 24 hours before SLA deadline (${fmtAuditTime(kase.deadline)}).`)
+      if (stage !== 'closed') {
+        if (deadlineStatus === 'overdue') {
+          recommendations.push({
+            action: `Escalate overdue response for ${kase.number}`,
+            why: `Response SLA passed (${fmtAuditTime(kase.deadline)}); immediate officer update or supervisor escalation is needed.`,
+            basedOn: `Response due ${fmtAuditTime(kase.deadline)} · Urgency: ${URGENCY_LABEL[kase.urgency] ?? kase.urgency}`,
+            impact: 'Brings overdue case back under active management and audit control.',
+            priority: 'critical',
+            tab: 'timeline',
+            source: 'rule',
+          })
+        } else if (deadlineStatus === 'due_within_24h') {
+          recommendations.push({
+            action: 'Complete urgent response before 24h SLA deadline',
+            why: `Deadline approaches (${fmtAuditTime(kase.deadline)}) with work still in ${STAGE_LABEL[stage] ?? stage}.`,
+            basedOn: `Response due ${fmtAuditTime(kase.deadline)}`,
+            impact: 'Prevents SLA breach notification.',
+            priority: 'high',
+            tab: 'timeline',
+            source: 'rule',
+          })
+        }
+        for (const b of blockers) {
+          recommendations.push({
+            action: `Follow up with ${b.responsibleParty || b.partyType || 'responsible party'} to clear blocker: ${b.title}`,
+            why: b.due && new Date(b.due) < now ? 'Blocker expected resolution date has passed.' : 'Active blocker keeps the case held in Blocked stage.',
+            basedOn: `Blocker (${b.partyType || 'internal'}) · ${b.responsibleParty || 'Party recorded'}`,
+            impact: 'Unlocks workflow transition to In Progress / Closure Ready.',
+            priority: b.due && new Date(b.due) < now ? 'critical' : 'high',
+            tab: 'blockers',
+            source: 'rule',
+          })
+        }
+        for (const e of [...missingEvidence, ...rejectedEvidence]) {
+          recommendations.push({
+            action: `Upload valid attachment for ${e.status === 'rejected' ? 'rejected' : 'missing'} evidence: ${e.title}`,
+            why: e.status === 'rejected' ? 'Previous submission was rejected and must be replaced.' : 'Required file slot has no uploaded evidence yet.',
+            basedOn: `${e.type || 'Evidence'} · ${e.requiredForClosure ? 'Mandatory for closure' : 'Supporting item'}`,
+            impact: e.requiredForClosure ? 'Clears mandatory closure evidence gate.' : 'Strengthens audit record.',
+            priority: e.requiredForClosure ? 'high' : 'normal',
+            tab: 'evidence',
+            source: 'rule',
+          })
+        }
+        for (const e of pendingEvidence) {
+          recommendations.push({
+            action: `Verify pending evidence upload: ${e.title}`,
+            why: 'Uploaded file awaits verification sign-off before closure readiness turns green.',
+            basedOn: `${e.fileName || e.type || 'Evidence'} · Status: pending review`,
+            impact: 'Marks mandatory evidence verified for Closure Ready.',
+            priority: e.requiredForClosure ? 'high' : 'normal',
+            tab: 'evidence',
+            source: 'rule',
+          })
+        }
+        for (const cp of openCheckpoints) {
+          recommendations.push({
+            action: `Complete ${cp.requiredForClosure ? 'mandatory ' : ''}checkpoint: ${cp.title}`,
+            why: cp.due && new Date(cp.due) < now ? 'Checkpoint deadline has passed without completion notes.' : 'Open operational step remains incomplete.',
+            basedOn: `Checkpoint (${cp.kind || 'other'})${cp.requiredForClosure ? ' · Mandatory' : ''}${cp.requiresManager ? ' · Manager sign-off' : ''}`,
+            impact: cp.requiredForClosure ? 'Satisfies mandatory closure gate.' : 'Updates task progress timeline.',
+            priority: cp.requiredForClosure || (cp.due && new Date(cp.due) < now) ? 'high' : 'normal',
+            tab: 'closure',
+            source: 'rule',
+          })
+        }
+        if (!recommendations.length && stage === 'ready_for_closure') {
+          recommendations.push({
+            action: 'Complete Closure & Audited manager sign-off',
+            why: 'All blockers, checkpoints, and evidence prerequisites are satisfied.',
+            basedOn: `${doneCheckpoints.length} completed checkpoint(s) · ${verifiedEvidence.length} verified evidence`,
+            impact: 'Finalises audit trail and closes the case cleanly.',
+            priority: 'high',
+            tab: 'closure',
+            source: 'rule',
+          })
+        }
+        if (!recommendations.length) {
+          recommendations.push({
+            action: 'Review timeline updates and confirm next operational step',
+            why: 'No automated bottlenecks flagged; confirm inspection or communication progress.',
+            basedOn: `${kase.timeline.length} timeline event(s) · ${kase.communications.length} communication log(s)`,
+            impact: 'Maintains SLA visibility until Closure Ready.',
+            priority: 'normal',
+            tab: 'timeline',
+            source: 'rule',
+          })
+        }
       }
-      for (const b of blockers) {
-        recommendations.push(`Follow up with ${b.responsibleParty || b.partyType || 'responsible party'} to clear blocker: ${b.title}.`)
-      }
-      for (const e of [...missingEvidence, ...rejectedEvidence]) {
-        recommendations.push(`Upload valid attachment for ${e.status === 'rejected' ? 'rejected' : 'missing'} evidence: ${e.title}.`)
-      }
-      for (const e of pendingEvidence) {
-        recommendations.push(`Verify pending evidence upload: ${e.title}.`)
-      }
-      for (const cp of openCheckpoints) {
-        recommendations.push(`Complete ${cp.requiredForClosure ? 'mandatory ' : ''}checkpoint: ${cp.title}.`)
-      }
-      if (!recommendations.length && stage === 'ready_for_closure') recommendations.push('Case satisfies closure prerequisites for manager sign-off.')
-      if (!recommendations.length) recommendations.push('Review timeline updates and confirm next operational step.')
 
       const summaryParts = [
         `Case ${kase.number} (${kase.category || 'General'}) is currently ${STAGE_LABEL[stage] ?? stage} with ${URGENCY_LABEL[kase.urgency] ?? kase.urgency} urgency`,
@@ -1367,28 +1474,63 @@ export function createCaseStore(pool) {
       // Strictly privacy-safe metadata sent to Groq: zero resident names, unit/block, descriptions, notes, or filenames.
       const sanitizedForAi = {
         caseNumber: kase.number,
-        category: kase.category || 'General',
+        category: redact(kase.category || 'General'),
         stage: STAGE_LABEL[stage] ?? stage,
+        stageCode: stage,
         urgency: URGENCY_LABEL[kase.urgency] ?? kase.urgency,
         deadlineStatus,
+        hoursToDeadline,
+        followUpStatus,
         archived: Boolean(kase.archivedAt),
+        pendingApprovalType: kase.pendingRequest?.type ?? null,
         counts: {
           activeBlockers: blockers.length,
+          overdueBlockers: overdueBlockers.length,
           checkpointsDone: doneCheckpoints.length,
           checkpointsOpen: openCheckpoints.length,
+          mandatoryCheckpointsOpen: mandatoryOpenCheckpoints.length,
+          overdueCheckpoints: overdueCheckpoints.length,
           evidenceVerified: verifiedEvidence.length,
           evidencePendingReview: pendingEvidence.length,
           evidenceMissing: missingEvidence.length,
           evidenceRejected: rejectedEvidence.length,
+          mandatoryEvidenceUnverified: mandatoryUnverifiedEvidence.length,
           timelineEvents: kase.timeline.length,
           communications: kase.communications.length,
           closureGaps: gaps.length,
         },
+        blockerProfiles: blockers.slice(0, 8).map((b, i) => ({
+          slot: i + 1,
+          partyType: b.partyType || 'internal',
+          overdue: Boolean(b.due && new Date(b.due) < now),
+        })),
+        openCheckpointProfiles: openCheckpoints.slice(0, 8).map((cp, i) => ({
+          slot: i + 1,
+          kind: cp.kind || 'other',
+          requiredForClosure: Boolean(cp.requiredForClosure),
+          requiresManager: Boolean(cp.requiresManager),
+          overdue: Boolean(cp.due && new Date(cp.due) < now),
+          waitingOnPrerequisite: Boolean(cp.dependsOnId && checkpoints.some((p) => p.id === cp.dependsOnId && !p.completed)),
+        })),
+        evidenceGaps: [...missingEvidence, ...rejectedEvidence, ...pendingEvidence].slice(0, 8).map((e, i) => ({
+          slot: i + 1,
+          status: e.status,
+          type: redact(e.type || 'Document'),
+          requiredForClosure: Boolean(e.requiredForClosure),
+        })),
         gapCategories: [
+          ...(deadlineStatus === 'overdue' ? ['sla_overdue'] : []),
+          ...(deadlineStatus === 'due_within_24h' ? ['sla_due_soon'] : []),
+          ...(followUpStatus === 'overdue' ? ['follow_up_overdue'] : []),
           ...(blockers.length ? ['active_blockers'] : []),
+          ...(overdueBlockers.length ? ['blocker_overdue'] : []),
           ...(missingEvidence.length ? ['missing_required_evidence'] : []),
+          ...(rejectedEvidence.length ? ['rejected_evidence'] : []),
           ...(pendingEvidence.length ? ['unverified_evidence'] : []),
-          ...(openCheckpoints.some((cp) => cp.requiredForClosure) ? ['incomplete_mandatory_checkpoints'] : []),
+          ...(mandatoryOpenCheckpoints.length ? ['incomplete_mandatory_checkpoints'] : []),
+          ...(overdueCheckpoints.length ? ['checkpoint_overdue'] : []),
+          ...(kase.pendingRequest?.type === 'closure' ? ['pending_closure_approval'] : []),
+          ...(kase.pendingRequest?.type === 'reassign' ? ['pending_reassignment_approval'] : []),
         ],
       }
 
@@ -1397,6 +1539,8 @@ export function createCaseStore(pool) {
         caseNumber: kase.number,
         stage,
         deterministicSummary,
+        deterministicPriority,
+        deterministicRisks,
         recordedFacts: facts,
         calculatedFindings,
         missingInfo,

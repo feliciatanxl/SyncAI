@@ -54,7 +54,25 @@ describe('Case API (PostgreSQL)', { skip }, () => {
       apiKey: 'test-groq-key',
       fetchImpl: async (_u, init) => {
         sentToGroq = JSON.parse(init.body)
-        return new Response(JSON.stringify({ choices: [{ message: { content: 'Case summary generated from status counts.' } }] }), { status: 200 })
+        return new Response(JSON.stringify({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                summary: 'Case summary generated from non-PII status signals.',
+                priorityAssessment: { level: 'high', rationale: 'Active operational gaps require follow-up.' },
+                risks: ['Unresolved gaps may delay closure readiness.'],
+                recommendations: [{
+                  action: 'Follow up on active case bottleneck',
+                  why: 'Open gaps hold progression.',
+                  basedOn: 'Stage and gap metrics',
+                  impact: 'Advances case toward Closure Ready',
+                  priority: 'high',
+                  tab: 'blockers',
+                }],
+              }),
+            },
+          }],
+        }), { status: 200 })
       },
     })
     const app = createApp({ verifyToken, users: createUserStore(pool), cases: createCaseStore(pool), assistant })
@@ -623,18 +641,29 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     assert.equal(n2.body.items.find((x) => x.id === firstId).read, true)
     assert.equal(n2.body.unreadCount, n1.body.unreadCount - 1)
 
-    // Add private note & check AI Case Brief sends zero PII to Groq
+    // Add private note & check AI Case Brief returns explainable AI guidance while sending zero PII/free text to Groq
     await call('offA', 'POST', `/cases/${ids.A1}/notes`, { text: 'Spoke to Mdm Tan 91234567 at Blk 211 #05-12' })
     const brief = await call('offA', 'POST', `/cases/${ids.A1}/brief`, { language: 'en' })
     assert.equal(brief.status, 200)
     assert.equal(brief.body.aiSource, 'groq')
+    assert.equal(brief.body.aiPriority?.level, 'high')
+    assert.ok(Array.isArray(brief.body.aiRisks) && brief.body.aiRisks.length > 0)
+    assert.ok(Array.isArray(brief.body.aiRecommendations) && brief.body.aiRecommendations[0].source === 'groq')
+    assert.ok(brief.body.aiRecommendations[0].why && brief.body.aiRecommendations[0].basedOn && brief.body.aiRecommendations[0].impact)
+    assert.ok(brief.body.deterministicPriority?.level)
     assert.ok(brief.body.deterministicSummary.includes('A1'))
     assert.ok(Array.isArray(brief.body.recordedFacts))
     assert.ok(Array.isArray(brief.body.calculatedFindings))
     assert.ok(Array.isArray(brief.body.missingInfo))
-    assert.ok(Array.isArray(brief.body.recommendations))
-    const groqPayload = JSON.stringify(sentToGroq)
-    assert.doesNotMatch(groqPayload, /Mdm Tan|91234567|#05-12|Fictional resident/)
+    assert.ok(Array.isArray(brief.body.recommendations) && brief.body.recommendations[0].source === 'rule')
+    const groqPayloadA1 = JSON.stringify(sentToGroq)
+    assert.doesNotMatch(groqPayloadA1, /Mdm Tan|91234567|#05-12|Fictional resident/)
+
+    const briefA2 = await call('mgrA', 'POST', `/cases/${ids.A2}/brief`, { language: 'en' })
+    assert.equal(briefA2.status, 200)
+    const groqPayloadA2 = JSON.stringify(sentToGroq)
+    assert.match(groqPayloadA2, /contractor/)
+    assert.doesNotMatch(groqPayloadA2, /Waiting on contractor/)
   })
 
   // ---- Query filters & empty database states ----

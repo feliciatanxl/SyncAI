@@ -354,9 +354,34 @@ describe('Category C full-stack CRUD UI workflows', () => {
     await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.tab.commsSaveCheckpoint'])).click())
     expect(svc.addCheckpoint).toHaveBeenLastCalledWith('c1', expect.objectContaining({ kind: 'other' }))
 
-    // Case Brief auto-loads without requiring a manual CTA click
+    // Case Brief auto-loads structured explainable Groq recommendations without manual click
+    svc.generateBrief.mockResolvedValueOnce({
+      aiSource: 'groq',
+      model: 'openai/gpt-oss-120b',
+      aiSummary: 'AI evaluated operational gaps across timeline and checkpoints.',
+      aiPriority: { level: 'high', rationale: 'Open mandatory checkpoint keeps case out of Closure Ready.' },
+      aiRisks: ['Delayed inspection sign-off can push SLA toward overdue.'],
+      aiRecommendations: [{
+        action: 'Finalise electrical safety sign-off step',
+        why: 'Mandatory safety verification must finish before closure.',
+        basedOn: '1 open mandatory inspection checkpoint',
+        impact: 'Unlocks Closure Ready review',
+        priority: 'high',
+        tab: 'closure',
+        source: 'groq',
+      }],
+      recordedFacts: ['Case CAS-2026-101 is in stage In Progress.'],
+      calculatedFindings: [],
+      missingInfo: [],
+    })
     await act(async () => byText('[role="tab"]', en['cases.d.brief']).click())
     expect(svc.generateBrief).toHaveBeenCalledWith('c1', 'en')
+    expect(document.body.textContent).toContain('AI evaluated operational gaps across timeline and checkpoints.')
+    expect(document.body.textContent).toContain('Finalise electrical safety sign-off step')
+    expect(document.body.textContent).toContain('1 open mandatory inspection checkpoint')
+    expect(document.body.textContent).toContain('Unlocks Closure Ready review')
+    expect(document.body.textContent).toContain(en['cases.tab.briefSourceAi'])
+
     // Refresh triggers another call cleanly, and if the API fails, a case-specific deterministic fallback is shown
     svc.generateBrief.mockRejectedValueOnce(new ApiError(502, { message: 'Groq offline' }))
     await act(async () => byText('[role="dialog"] button', en['cases.tab.briefRefresh']).click())

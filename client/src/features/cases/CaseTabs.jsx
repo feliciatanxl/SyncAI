@@ -1,5 +1,5 @@
 // Case dialog section tabs backed by real PostgreSQL API actions (with demo mode compatibility).
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import './caseTabs.css'
 import { MessageBar, MessageBarBody, Spinner } from '@fluentui/react-components'
 import {
@@ -11,7 +11,8 @@ import {
 import { useLocale, useT } from '../../lib/i18n.js'
 import { SINGAPORE } from '../../lib/time.js'
 import {
-  activeBlockers, activeCheckpoints, activeEvidence, caseBrief, caseDeterministicSummary, caseRecommendations, caseStage, closureReadiness,
+  activeBlockers, activeCheckpoints, activeEvidence, caseBrief, caseDeterministicSummary, casePriorityAssessment,
+  caseRecommendations, caseRiskSignals, caseStage, closureReadiness,
   detectFollowUps, extractTaskDraft, wouldCreateCheckpointCycle, wouldCreateTaskCycle,
 } from './caseLogic.js'
 import { Countdown, StageBadge, UrgencyBadge } from './CaseViews.jsx'
@@ -722,6 +723,68 @@ export function ReadinessTab({ kase, me, onTab, actions, focusTarget, onClearFoc
   )
 }
 
+const fmtBytes = (n) => (n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round((n || 0) / 1024))} KB`)
+
+function FileDropzone({ file, onFile, accept, compact = false, required = false, label }) {
+  const t = useT()
+  const inputRef = useRef(null)
+  const [dragging, setDragging] = useState(false)
+  const clear = () => {
+    if (inputRef.current) inputRef.current.value = ''
+    onFile(null)
+  }
+  const onDrop = (e) => {
+    e.preventDefault()
+    setDragging(false)
+    const dropped = e.dataTransfer?.files?.[0]
+    if (dropped) onFile(dropped)
+  }
+  return (
+    <div className="pt-field">
+      {label && <span className="small muted">{label}</span>}
+      <div
+        className={`pt-dropzone${compact ? ' is-compact' : ''}${dragging ? ' is-dragging' : ''}${file ? ' has-file' : ''}`}
+        onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false) }}
+        onDrop={onDrop}
+      >
+        <label className="pt-dropzone-pick">
+          <input
+            ref={inputRef}
+            type="file"
+            className="pt-file-hidden"
+            accept={accept}
+            required={required}
+            onChange={(e) => onFile(e.target.files?.[0] ?? null)}
+          />
+          <span className="pt-dropzone-icon" aria-hidden="true">
+            {file ? <Folder16Regular /> : <ArrowUpload16Regular />}
+          </span>
+          <span className="pt-dropzone-text">
+            {file ? (
+              <>
+                <strong>{file.name}</strong>
+                <span className="small muted">{fmtBytes(file.size)}</span>
+              </>
+            ) : (
+              <>
+                <strong>{t('cases.tab.evDropPrompt')}</strong>
+                {!compact && <span className="small muted">{t('cases.tab.evDropHint')}</span>}
+              </>
+            )}
+          </span>
+          {!file && <span className="pt-btn pt-secondary pt-nowrap">{t('cases.tab.evBrowse')}</span>}
+        </label>
+        {file && (
+          <button type="button" className="pt-btn pt-secondary pt-nowrap" onClick={clear}>
+            {t('cases.tab.evClearFile')}
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export function EvidenceTab({ kase, me, actions, focusTarget, onClearFocus }) {
   const t = useT()
   const locale = useLocale()
@@ -735,6 +798,7 @@ export function EvidenceTab({ kase, me, actions, focusTarget, onClearFocus }) {
 
   const [form, setForm] = useState({ title: '', type: 'Photo', description: '', requiredForClosure: true, missingSlot: false })
   const [selectedFile, setSelectedFile] = useState(null)
+  const [fileKey, setFileKey] = useState(0)
   const [activeId, setActiveId] = useState(focusTarget?.type === 'evidence' ? focusTarget.id : null)
   const [mode, setMode] = useState(focusTarget?.type === 'evidence' ? 'upload' : null)
   const [slotFile, setSlotFile] = useState(null)
@@ -763,6 +827,7 @@ export function EvidenceTab({ kase, me, actions, focusTarget, onClearFocus }) {
     if (ok) {
       setForm({ title: '', type: 'Photo', description: '', requiredForClosure: true, missingSlot: false })
       setSelectedFile(null)
+      setFileKey((k) => k + 1)
     }
   }
 
@@ -831,20 +896,33 @@ export function EvidenceTab({ kase, me, actions, focusTarget, onClearFocus }) {
           <label className="pt-field"><span className="small muted">{t('cases.tab.evDescField')}</span>
             <textarea className="pt-input" rows={2} value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} maxLength={1000} />
           </label>
-          <label className="pt-field"><span className="small muted">{t('cases.tab.evFileField')}</span>
-            <input
-              type="file"
-              accept=".jpg,.jpeg,.png,.webp,.pdf,.txt,image/jpeg,image/png,image/webp,application/pdf,text/plain"
-              onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
-            />
-          </label>
-          <div className="pt-inline8">
-            <label className="small"><input type="checkbox" checked={form.requiredForClosure} onChange={(e) => setForm((f) => ({ ...f, requiredForClosure: e.target.checked }))} /> {t('cases.ev.required')}</label>
+          <FileDropzone
+            key={fileKey}
+            label={t('cases.tab.evFileField')}
+            accept=".jpg,.jpeg,.png,.webp,.pdf,.txt,image/jpeg,image/png,image/webp,application/pdf,text/plain"
+            file={selectedFile}
+            onFile={setSelectedFile}
+          />
+          <div className="pt-ev-options">
+            <label className="pt-check-card">
+              <input type="checkbox" checked={form.requiredForClosure} onChange={(e) => setForm((f) => ({ ...f, requiredForClosure: e.target.checked }))} />
+              <span>{t('cases.ev.required')}</span>
+            </label>
             {!selectedFile && (
-              <label className="small"><input type="checkbox" checked={form.missingSlot} onChange={(e) => setForm((f) => ({ ...f, missingSlot: e.target.checked }))} /> {t('cases.tab.evMissingSlot')}</label>
+              <label className="pt-check-card">
+                <input type="checkbox" checked={form.missingSlot} onChange={(e) => setForm((f) => ({ ...f, missingSlot: e.target.checked }))} />
+                <span>{t('cases.tab.evMissingSlot')}</span>
+              </label>
             )}
           </div>
-          <div className="pt-actions-end">
+          <div className="pt-ev-form-footer">
+            <span className="small muted">
+              {selectedFile
+                ? `${selectedFile.name} (${fmtBytes(selectedFile.size)})`
+                : form.missingSlot
+                  ? t('cases.tab.evMissingSlot')
+                  : t('cases.tab.evNeedFileOrSlot')}
+            </span>
             <button type="submit" className="pt-btn pt-primary" disabled={busy || !form.title.trim() || (!selectedFile && !form.missingSlot)}>
               <Add12Regular /> {t('cases.tab.evAdd')}
             </button>
@@ -923,7 +1001,13 @@ export function EvidenceTab({ kase, me, actions, focusTarget, onClearFocus }) {
 
                     {active && mode === 'upload' && (
                       <form className="pt-box pt-form" onSubmit={(ev) => uploadSlotSubmit(ev, e.id)}>
-                        <input type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.txt" required onChange={(ev) => setSlotFile(ev.target.files?.[0] ?? null)} />
+                        <FileDropzone
+                          compact
+                          required
+                          accept=".jpg,.jpeg,.png,.webp,.pdf,.txt,image/jpeg,image/png,image/webp,application/pdf,text/plain"
+                          file={slotFile}
+                          onFile={setSlotFile}
+                        />
                         <div className="pt-actions-end">
                           <button type="button" className="pt-btn pt-subtle" onClick={() => setActiveId(null)}>{t('cases.common.cancel')}</button>
                           <button type="submit" className="pt-btn pt-primary" disabled={busy || !slotFile}>{t('cases.tab.evUploadFile')}</button>
@@ -1359,14 +1443,18 @@ export function CommunicationsTab({ kase, teams, actions, integrations, focusTar
   )
 }
 
-function briefText(kase, b, summaryText, recs) {
+function briefText(kase, b, summaryText, priorityAssessment, risks, recs) {
   return [
     `${kase.number} — ${kase.title}`, '',
-    ...(summaryText ? ['Operational Summary:', summaryText, ''] : []),
+    ...(summaryText ? ['AI Operational Summary:', summaryText, ''] : []),
+    ...(priorityAssessment?.rationale ? [`Priority (${priorityAssessment.level}): ${priorityAssessment.rationale}`, ''] : []),
+    ...(risks.length ? ['Risk & Bottleneck Watch:', ...risks.map((x) => `- ${x}`), ''] : []),
     b.summary, '',
+    'Explainable Recommended Actions:',
+    ...recs.map((r) => `- ${r.action}${r.why ? ` | Why: ${r.why}` : ''}${r.basedOn ? ` | Based on: ${r.basedOn}` : ''}${r.impact ? ` | Unlocks: ${r.impact}` : ''}`),
+    '',
     'Work completed:', ...b.completed.map((x) => `- ${x}`), '',
-    'Outstanding:', ...b.outstanding.map((x) => `- ${x}`), '',
-    'Recommended next actions:', ...recs.map((r) => `- ${r.action}${r.reason ? ` (${r.reason})` : ''}`),
+    'Outstanding:', ...b.outstanding.map((x) => `- ${x}`),
   ].join('\n')
 }
 
@@ -1377,8 +1465,12 @@ export function BriefTab({ kase, now, officerName, onTab, onInspect, actions }) 
   const b = caseBrief(kase, now)
   const r = closureReadiness(kase)
   const findings = detectFollowUps(kase, now)
-  const done = activeCheckpoints(kase).filter((cp) => cp.completed)
+  const blockers = activeBlockers(kase)
+  const allCheckpoints = activeCheckpoints(kase)
+  const done = allCheckpoints.filter((cp) => cp.completed)
+  const openCpCount = allCheckpoints.length - done.length
   const evs = activeEvidence(kase)
+  const evGapCount = evs.filter((e) => e.status !== 'verified').length
   const stage = caseStage(kase)
   const fallbackSummary = caseDeterministicSummary(kase, now)
   const localRecs = caseRecommendations(kase, now)
@@ -1401,25 +1493,84 @@ export function BriefTab({ kase, now, officerName, onTab, onInspect, actions }) 
   const loadingAi = Boolean(actions?.generateBrief) && !currentAi
   const aiBrief = currentAi?.res ?? null
   const apiError = currentAi?.err ?? null
+  const isGroq = aiBrief?.aiSource === 'groq'
   const summaryText = aiBrief?.aiSummary || aiBrief?.deterministicSummary || fallbackSummary
+  const priorityAssessment = aiBrief?.aiPriority || aiBrief?.deterministicPriority || casePriorityAssessment(kase, now)
+  const risks = aiBrief?.aiRisks?.length ? aiBrief.aiRisks : (aiBrief?.deterministicRisks?.length ? aiBrief.deterministicRisks : caseRiskSignals(kase, now))
 
-  const mergedRecs = [...localRecs]
-  if (Array.isArray(aiBrief?.recommendations)) {
-    const existingText = mergedRecs.map((x) => x.action.toLowerCase()).join(' | ')
-    for (const item of aiBrief.recommendations) {
-      const text = String(item || '').trim()
-      if (!text || existingText.includes(text.slice(0, 24).toLowerCase())) continue
-      mergedRecs.push({ action: text, reason: aiBrief.aiSource === 'groq' ? 'Generated from case operational context.' : 'Derived from case rules & closure readiness.', tab: null })
+  const hasAiRecs = isGroq && Array.isArray(aiBrief?.aiRecommendations) && aiBrief.aiRecommendations.length > 0
+  const normalizeRec = (item, fallbackSource = 'rule') => {
+    if (!item) return null
+    if (typeof item === 'string') {
+      const text = item.trim()
+      return text ? { action: text, why: 'Derived from case rules & closure readiness.', basedOn: null, impact: null, priority: 'normal', tab: null, source: fallbackSource } : null
+    }
+    const action = String(item.action || '').trim()
+    if (!action) return null
+    return {
+      action,
+      why: String(item.why || item.reason || '').trim(),
+      basedOn: String(item.basedOn || '').trim() || null,
+      impact: String(item.impact || '').trim() || null,
+      priority: item.priority || 'normal',
+      tab: item.tab || null,
+      source: item.source || fallbackSource,
     }
   }
+
+  const mergedRecs = []
+  const seenActions = new Set()
+  const pushUniqueRec = (rec) => {
+    if (!rec) return
+    const key = rec.action.slice(0, 28).toLowerCase()
+    if (seenActions.has(key)) return
+    seenActions.add(key)
+    mergedRecs.push(rec)
+  }
+
+  if (hasAiRecs) {
+    for (const item of aiBrief.aiRecommendations) pushUniqueRec(normalizeRec(item, 'groq'))
+    const coveredTabs = new Set(mergedRecs.map((x) => x.tab).filter(Boolean))
+    for (const item of localRecs) {
+      if (mergedRecs.length >= 6) break
+      if (!item.tab || !coveredTabs.has(item.tab)) pushUniqueRec(normalizeRec(item, 'rule'))
+    }
+  } else {
+    for (const item of localRecs) pushUniqueRec(normalizeRec(item, 'rule'))
+    if (Array.isArray(aiBrief?.recommendations)) {
+      for (const item of aiBrief.recommendations) pushUniqueRec(normalizeRec(item, 'rule'))
+    }
+  }
+
+  const tabLabel = (tab) => ({
+    timeline: t('cases.d.timeline'),
+    followUps: t('cases.d.followUps'),
+    blockers: t('cases.d.blockers'),
+    closure: t('cases.d.closure'),
+    evidence: t('cases.d.evidence'),
+    history: t('cases.d.history'),
+    comms: t('cases.d.comms'),
+  }[tab] || tab)
+
+  const priorityTag = {
+    immediate: { label: t('cases.tab.briefPriorityImmediate'), cls: 'pt-tag-bad', box: 'pt-ai-priority-immediate' },
+    high: { label: t('cases.tab.briefPriorityHigh'), cls: 'pt-tag-warn', box: 'pt-ai-priority-high' },
+    moderate: { label: t('cases.tab.briefPriorityModerate'), cls: 'pt-tag-brand', box: 'pt-ai-priority-moderate' },
+    low: { label: t('cases.tab.briefPriorityLow'), cls: 'pt-tag-ok', box: '' },
+  }[priorityAssessment?.level] ?? { label: t('cases.tab.briefPriorityModerate'), cls: 'pt-tag-brand', box: 'pt-ai-priority-moderate' }
+
+  const recBadgeCls = (p) => (p === 'critical' ? 'pt-tag-bad' : p === 'high' ? 'pt-tag-warn' : 'pt-tag-neutral')
+  const missingList = [...new Set([...(b.missing ?? []), ...(aiBrief?.missingInfo ?? [])])]
+  const isOverdue = Boolean(kase.deadline && new Date(kase.deadline) < now && stage !== 'closed')
 
   return (
     <div className="pt-stack pt-gap16">
       <div className="pt-row pt-brief-bar">
         <div className="pt-inline8">
-          <span className={`pt-tag ${aiBrief?.aiSource === 'groq' ? 'pt-tag-brand' : 'pt-tag-neutral'}`}>
-            <Sparkle12Regular /> {aiBrief?.aiSource === 'groq' ? t('cases.tab.briefAiTitle') : t('cases.tab.briefFallback')}
+          <span className={`pt-tag ${isGroq ? 'pt-tag-brand' : 'pt-tag-neutral'}`}>
+            <Sparkle12Regular /> {isGroq ? t('cases.tab.briefAiTitle') : t('cases.tab.briefFallback')}
           </span>
+          {loadingAi && <Spinner size="tiny" label={t('cases.tab.briefLoading')} />}
         </div>
         <div className="pt-inline8">
           {actions?.generateBrief && (
@@ -1427,23 +1578,12 @@ export function BriefTab({ kase, now, officerName, onTab, onInspect, actions }) 
               <ArrowCounterclockwise16Regular /> {t('cases.tab.briefRefresh')}
             </button>
           )}
-          <button type="button" className="pt-btn pt-secondary" onClick={() => copy(briefText(kase, b, summaryText, mergedRecs))}><Copy16Regular /> Copy</button>
+          <button type="button" className="pt-btn pt-secondary" onClick={() => copy(briefText(kase, b, summaryText, priorityAssessment, risks, mergedRecs))}><Copy16Regular /> Copy</button>
         </div>
       </div>
 
-      <div className="pt-section">
-        <div className="pt-row pt-mb8">
-          <h4 className="pt-h4"><Sparkle12Regular /> {t('cases.tab.briefAiTitle')}</h4>
-          {loadingAi && <Spinner size="tiny" label={t('cases.tab.briefLoading')} />}
-        </div>
-        <p className="pt-fs14 pt-fg2 pt-m0">{summaryText}</p>
-        {!loadingAi && !aiBrief?.aiSummary && (apiError || aiBrief?.fallbackReason) && (
-          <p className="small muted pt-mt8 pt-m0">{aiBrief?.fallbackReason || t('cases.tab.briefApiFallback')}</p>
-        )}
-      </div>
-
-      <div className="pt-box pt-pad16">
-        <div className="pt-row pt-start pt-mb12">
+      <div className="pt-ai-hero">
+        <div className="pt-ai-case-strip">
           <div>
             <div className="pt-inline8 pt-mb4">
               <span className="pt-case-no">{kase.number}</span>
@@ -1454,84 +1594,115 @@ export function BriefTab({ kase, now, officerName, onTab, onInspect, actions }) 
             <h3 className="pt-brief-title">{kase.title}</h3>
             <p className="small muted pt-m0">{[kase.category, [kase.estate, kase.block, kase.unit].filter(Boolean).join(' · ')].filter(Boolean).join(' · ')}</p>
           </div>
-          <div className="pt-right">
-            <div className="small muted">{t('cases.ws.assigned')}</div>
-            <strong className="pt-fs14">{officerName(kase.ownerId)}{kase.estate ? ` · ${kase.estate}` : ''}</strong>
+          <div className="pt-ai-meta-grid">
+            <div className="pt-ai-meta-cell">
+              <span className="pt-ai-meta-label">{t('cases.ws.assigned')}</span>
+              <span className="pt-ai-meta-val">{officerName(kase.ownerId)}{kase.estate ? ` · ${kase.estate}` : ''}</span>
+            </div>
+            <div className="pt-ai-meta-cell">
+              <span className="pt-ai-meta-label">{t('cases.responseDueLabel')}</span>
+              <span className={`pt-ai-meta-val${isOverdue ? ' pt-ai-meta-overdue' : ''}`}>{kase.deadline ? fmtSgDate(kase.deadline, locale) : t('cases.brief.none')}</span>
+            </div>
+            <div className="pt-ai-meta-cell">
+              <span className="pt-ai-meta-label">{t('cases.followUpDueLabel')}</span>
+              <span className="pt-ai-meta-val">{kase.followUpDue ? fmtSgDate(kase.followUpDue, locale) : t('cases.brief.none')}</span>
+            </div>
+            <div className="pt-ai-meta-cell">
+              <span className="pt-ai-meta-label">{t('cases.d.closure')}</span>
+              <span className="pt-ai-meta-val">{r.ready ? t('cases.ws.ready') : `${r.items.length} open`}</span>
+            </div>
           </div>
         </div>
-        <div className="pt-due-grid">
-          <div><span className="small muted pt-block">{t('cases.responseDueLabel')}</span><span className="pt-fs13 pt-bold6">{kase.deadline ? fmtSgDate(kase.deadline, locale) : t('cases.brief.none')}</span></div>
-          {kase.followUpDue && <div><span className="small muted pt-block">{t('cases.followUpDueLabel')}</span><span className="pt-fs13 pt-bold6">{fmtSgDate(kase.followUpDue, locale)}</span></div>}
+
+        <div className={`pt-ai-triage ${priorityTag.box}`}>
+          <div className="pt-row">
+            <div className="pt-inline8">
+              <span className={`pt-tag ${priorityTag.cls} pt-bold`}>{priorityTag.label}</span>
+              <strong className="pt-fs13">{t('cases.tab.briefPriorityTitle')}</strong>
+            </div>
+          </div>
+          <p className="pt-fs14 pt-fg2 pt-m0">{summaryText}</p>
+          {priorityAssessment?.rationale && priorityAssessment.rationale.toLowerCase().slice(0, 24) !== summaryText.toLowerCase().slice(0, 24) && (
+            <p className="small muted pt-m0">{priorityAssessment.rationale}</p>
+          )}
+          {!loadingAi && !aiBrief?.aiSummary && (apiError || aiBrief?.fallbackReason) && (
+            <p className="small muted pt-m0">{aiBrief?.fallbackReason || t('cases.tab.briefApiFallback')}</p>
+          )}
+        </div>
+
+        <div className="pt-ai-tiles">
+          <button type="button" className={`pt-ai-tile${blockers.length ? ' is-alert' : ''}`} onClick={() => onTab('blockers')}>
+            <span className="pt-ai-tile-label">{t('cases.d.blockers')}</span>
+            <span className="pt-ai-tile-val">{blockers.length}</span>
+          </button>
+          <button type="button" className={`pt-ai-tile${openCpCount ? ' is-alert' : ''}`} onClick={() => onTab('closure')}>
+            <span className="pt-ai-tile-label">{t('cases.d.closure')}</span>
+            <span className="pt-ai-tile-val">{done.length} / {allCheckpoints.length}</span>
+          </button>
+          <button type="button" className={`pt-ai-tile${evGapCount ? ' is-alert' : ''}`} onClick={() => onTab('evidence')}>
+            <span className="pt-ai-tile-label">{t('cases.d.evidence')}</span>
+            <span className="pt-ai-tile-val">{evGapCount ? `${evGapCount} pending` : `${evs.length} OK`}</span>
+          </button>
+          <button type="button" className={`pt-ai-tile${findings.length ? ' is-alert' : ''}`} onClick={() => onTab('followUps')}>
+            <span className="pt-ai-tile-label">{t('cases.d.followUps')}</span>
+            <span className="pt-ai-tile-val">{findings.length}</span>
+          </button>
         </div>
       </div>
 
       <div className="pt-section">
-        <h4 className="pt-h4 pt-mb8"><Info16Regular /> {t('cases.tab.briefFacts')}</h4>
-        <p className="pt-fs14 pt-fg2 pt-m0">{b.summary}</p>
-        {aiBrief?.recordedFacts?.length > 0 && (
-          <ul className="case-bullets small pt-mt8">{aiBrief.recordedFacts.map((f) => <li key={f}>{f}</li>)}</ul>
-        )}
-      </div>
-
-      <div className="pt-section">
-        <h4 className="pt-h4 pt-mb10"><Checkmark16Regular /> {t('cases.brief.done')}</h4>
-        {done.length === 0 ? <p className="small muted pt-m0">{t('cases.brief.none')}</p> : (
-          <ul className="pt-ul">
-            {done.map((cp) => (
-              <li key={cp.id} className="pt-work">
-                <div className="pt-inline8"><span className="pt-ok"><Checkmark16Regular /></span><strong>{cp.title}</strong></div>
-                <span className="pt-tag pt-tag-ok">{cp.completedAt ? fmtSgDate(cp.completedAt, locale) : t('cases.done')}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-
-      <div className={`pt-section ${findings.length ? 'pt-section-warn' : ''}`}>
-        <div className="pt-row pt-mb10">
-          <h4 className="pt-h4"><TargetArrow16Regular /> {t('cases.tab.briefCalc')} ({findings.length})</h4>
-          {findings.length > 0 && <button type="button" className="pt-btn pt-ghost" onClick={() => onTab('followUps')}>{t('cases.d.followUps')} →</button>}
+        <div className="pt-row pt-mb4">
+          <h4 className="pt-h4">
+            <Sparkle12Regular /> {t('cases.tab.briefRecs')}
+            <span className="pt-tag pt-tag-brand pt-bold">{mergedRecs.length}</span>
+            <span className={`pt-tag ${hasAiRecs ? 'pt-tag-brand' : 'pt-tag-neutral'}`}>
+              {hasAiRecs ? t('cases.tab.briefSourceAi') : t('cases.tab.briefSourceRule')}
+            </span>
+          </h4>
         </div>
-        {findings.length === 0 ? <p className="small muted pt-m0">{t('cases.radar.empty')}</p> : (
-          <ul className="pt-ul">
-            {findings.map((f) => {
-              const x = explainFinding(kase, f)
-              return (
-                <li key={f.id} className="pt-loose">
-                  <div className="pt-row"><strong className="pt-fs13">{x.ruleName}</strong><span className="pt-tag pt-tag-bad pt-bold6">{x.ruleCode}</span></div>
-                  <p className="small pt-fg2 pt-loose-why">{x.explanation}</p>
-                  <div className="pt-row pt-loose-foot">
-                    <span className="muted">{x.suggestedAction}</span>
-                    <button type="button" className="pt-btn pt-secondary pt-nowrap" onClick={() => onInspect(f.id)}>{t('cases.fu.why')}</button>
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-      </div>
-
-      <div className="pt-section">
-        <h4 className="pt-h4 pt-mb10"><Warning16Regular /> {t('cases.tab.briefMissing')}</h4>
-        {b.missing.length === 0 ? <p className="small muted pt-m0">{t('cases.brief.none')}</p> : (
-          <ul className="case-bullets small">{b.missing.map((m) => <li key={m}>{m}</li>)}</ul>
-        )}
-      </div>
-
-      <div className="pt-section">
-        <h4 className="pt-h4 pt-mb10"><ArrowRight16Regular /> Recommended Next Actions</h4>
+        <p className="small muted pt-m0 pt-mb12">{t('cases.tab.briefRecsSub')}</p>
         {mergedRecs.length === 0 ? <p className="small muted pt-m0">{t('cases.brief.none')}</p> : (
-          <div className="pt-list8">
+          <div className="pt-list10">
             {mergedRecs.map((rec, i) => (
-              <div key={`${rec.action}:${i}`} className="pt-rec pt-row">
-                <div className="pt-inline8" style={{ alignItems: 'flex-start', flex: 1, minWidth: 0 }}>
-                  <span className="pt-num">{i + 1}</span>
-                  <div><strong className="pt-fs13">{rec.action}</strong>{rec.reason && <p className="small muted pt-mt2">{rec.reason}</p>}</div>
+              <div key={`${rec.action}:${i}`} className={`pt-ai-rec ${rec.priority === 'critical' ? 'pt-ai-rec-critical' : rec.priority === 'high' ? 'pt-ai-rec-high' : ''}`}>
+                <div className="pt-ai-rec-head">
+                  <div className="pt-ai-rec-main">
+                    <span className="pt-num">{i + 1}</span>
+                    <div className="pt-ai-rec-title-row">
+                      <span className="pt-ai-rec-title">{rec.action}</span>
+                      <span className={`pt-tag pt-tag-cap ${recBadgeCls(rec.priority)}`}>{rec.priority}</span>
+                      {hasAiRecs && rec.source !== 'groq' && (
+                        <span className="pt-tag pt-tag-neutral">{t('cases.tab.briefSourceRule')}</span>
+                      )}
+                    </div>
+                  </div>
+                  {rec.tab && (
+                    <button type="button" className="pt-btn pt-secondary pt-nowrap" onClick={() => onTab(rec.tab)}>
+                      {t('cases.tab.briefOpenAction', { tab: tabLabel(rec.tab) })} <ArrowRight16Regular />
+                    </button>
+                  )}
                 </div>
-                {rec.tab && (
-                  <button type="button" className="pt-btn pt-secondary pt-nowrap" onClick={() => onTab(rec.tab)}>
-                    {t('cases.ws.view')} <ArrowRight16Regular />
-                  </button>
+                {(rec.why || rec.basedOn || rec.impact) && (
+                  <div className="pt-ai-explain">
+                    {rec.why && (
+                      <div className="pt-ai-explain-row">
+                        <span className="pt-ai-explain-label">{t('cases.tab.briefWhy')}</span>
+                        <span className="pt-ai-explain-val">{rec.why}</span>
+                      </div>
+                    )}
+                    {rec.basedOn && (
+                      <div className="pt-ai-explain-row">
+                        <span className="pt-ai-explain-label">{t('cases.tab.briefBasedOn')}</span>
+                        <span className="pt-ai-explain-val">{rec.basedOn}</span>
+                      </div>
+                    )}
+                    {rec.impact && (
+                      <div className="pt-ai-explain-row">
+                        <span className="pt-ai-explain-label">{t('cases.tab.briefImpact')}</span>
+                        <span className="pt-ai-explain-val">{rec.impact}</span>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
             ))}
@@ -1539,12 +1710,83 @@ export function BriefTab({ kase, now, officerName, onTab, onInspect, actions }) 
         )}
       </div>
 
-      <div className="pt-section">
-        <div className="pt-row pt-mb10">
-          <h4 className="pt-h4"><Checkmark16Regular /> {t('cases.d.closure')} <span className={`pt-tag ${r.ready ? 'pt-tag-ok' : 'pt-tag-warn'} pt-bold`}>{r.ready ? t('cases.ws.ready') : `${r.items.length}`}</span></h4>
-          <button type="button" className="pt-btn pt-ghost" onClick={() => onTab('closure')}>→</button>
+      <div className="pt-ai-ground">
+        <div className="pt-row">
+          <div>
+            <h4 className="pt-h4">{t('cases.tab.briefSignalsTitle')}</h4>
+            <p className="small muted pt-mt4 pt-m0">{t('cases.tab.briefSignalsSub')}</p>
+          </div>
+          {findings.length > 0 ? (
+            <button type="button" className="pt-btn pt-secondary pt-nowrap" onClick={() => onTab('followUps')}>
+              <TargetArrow16Regular /> {findings.length} {t('cases.d.followUps')} →
+            </button>
+          ) : (
+            <span className="pt-tag pt-tag-ok">0 {t('cases.d.followUps')}</span>
+          )}
         </div>
-        <p className="small pt-fg2 pt-m0">{r.ready ? t('cases.closure.ready') : r.items.join(', ')}</p>
+
+        <div className="pt-ai-ground-grid">
+          <div className={`pt-section ${risks.length || missingList.length ? 'pt-section-warn' : ''}`}>
+            <div className="pt-row pt-mb8">
+              <h4 className="pt-h4"><Warning16Regular /> {t('cases.tab.briefRisks')}</h4>
+              {risks.length + missingList.length > 0 && <span className="pt-tag pt-tag-warn pt-bold">{risks.length + missingList.length}</span>}
+            </div>
+            {risks.length === 0 && missingList.length === 0 ? <p className="small muted pt-m0">{t('cases.tab.briefRisksEmpty')}</p> : (
+              <ul className="case-bullets small pt-m0">
+                {risks.map((x) => <li key={`r:${x}`}>{x}</li>)}
+                {missingList.map((m) => <li key={`m:${m}`}>{m}</li>)}
+              </ul>
+            )}
+          </div>
+
+          <div className="pt-section">
+            <div className="pt-row pt-mb8">
+              <h4 className="pt-h4"><Info16Regular /> {t('cases.tab.briefFacts')}</h4>
+              <span className={`pt-tag ${r.ready ? 'pt-tag-ok' : 'pt-tag-warn'} pt-bold`}>{r.ready ? t('cases.ws.ready') : `${r.items.length} left`}</span>
+            </div>
+            <p className="pt-fs13 pt-fg2 pt-m0">{b.summary}</p>
+            {aiBrief?.recordedFacts?.length > 0 && (
+              <ul className="case-bullets small pt-mt8">{aiBrief.recordedFacts.map((f) => <li key={f}>{f}</li>)}</ul>
+            )}
+            <div className="pt-mt8">
+              <strong className="pt-fs12">{t('cases.brief.done')} ({done.length})</strong>
+              {done.length === 0 ? <p className="small muted pt-m0">{t('cases.brief.none')}</p> : (
+                <ul className="pt-ul pt-mt4">
+                  {done.map((cp) => (
+                    <li key={cp.id} className="pt-work">
+                      <div className="pt-inline8"><span className="pt-ok"><Checkmark16Regular /></span><strong>{cp.title}</strong></div>
+                      <span className="pt-tag pt-tag-ok">{cp.completedAt ? fmtSgDate(cp.completedAt, locale) : t('cases.done')}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {findings.length > 0 && (
+          <div className="pt-section pt-section-warn">
+            <div className="pt-row pt-mb10">
+              <h4 className="pt-h4"><TargetArrow16Regular /> {t('cases.tab.briefCalc')} ({findings.length})</h4>
+              <button type="button" className="pt-btn pt-ghost" onClick={() => onTab('followUps')}>{t('cases.d.followUps')} →</button>
+            </div>
+            <ul className="pt-ul">
+              {findings.map((f) => {
+                const x = explainFinding(kase, f)
+                return (
+                  <li key={f.id} className="pt-loose">
+                    <div className="pt-row"><strong className="pt-fs13">{x.ruleName}</strong><span className="pt-tag pt-tag-bad pt-bold6">{x.ruleCode}</span></div>
+                    <p className="small pt-fg2 pt-loose-why">{x.explanation}</p>
+                    <div className="pt-row pt-loose-foot">
+                      <span className="muted">{x.suggestedAction}</span>
+                      <button type="button" className="pt-btn pt-secondary pt-nowrap" onClick={() => onInspect(f.id)}>{t('cases.fu.why')}</button>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        )}
       </div>
 
       <div className="pt-box pt-row">

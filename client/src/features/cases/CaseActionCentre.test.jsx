@@ -25,7 +25,9 @@ describe('CaseDetailsBody', () => {
 
   it('shows the case’s own records', () => {
     expect(wrap(<CaseDetailsBody {...props} tab="evidence" />)).toContain('Joint inspection notice copy')
-    expect(wrap(<CaseDetailsBody {...props} tab="brief" />)).toContain('Recommended Next Actions')
+    const briefHtml = wrap(<CaseDetailsBody {...props} tab="brief" />)
+    expect(briefHtml).toContain('Explainable AI Recommendations')
+    expect(briefHtml).toContain('Why recommended')
     expect(wrap(<CaseDetailsBody {...props} tab="comms" />)).toContain('simulated')
   })
 })

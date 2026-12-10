@@ -256,33 +256,39 @@ export function extractTaskDraft(rawText, kase, teams = [], now = new Date()) {
   }
 }
 
-// Case-specific fallback narrative & prioritised actionable recommendations from this case's real records.
+// Case-specific fallback narrative & prioritised explainable recommendations from this case's real records.
 export function caseRecommendations(c, now = new Date()) {
   if (!c) return []
   const recs = []
   const seen = new Set()
-  const add = (action, reason, tab) => {
+  const add = ({ action, why, basedOn, impact, priority = 'normal', tab = null }) => {
     const key = `${tab || ''}:${action.toLowerCase()}`
     if (seen.has(key)) return
     seen.add(key)
-    recs.push({ action, reason, tab })
+    recs.push({ action, reason: why, why, basedOn, impact, priority, tab, source: 'rule' })
   }
 
   const stage = caseStage(c)
   const { tone, minutes } = deadlineCountdown(c.deadline, now)
   if (stage !== 'closed') {
     if (tone === 'overdue') {
-      add(
-        `Escalate overdue response for ${c.number}`,
-        `Response deadline passed ${formatDuration(minutes)} ago.`,
-        'timeline',
-      )
+      add({
+        action: `Escalate overdue response for ${c.number}`,
+        why: `Response deadline passed ${formatDuration(minutes)} ago while case remains in ${stage.replace(/_/g, ' ')}.`,
+        basedOn: `Urgency: ${c.urgency || 'normal'} · Response SLA overdue by ${formatDuration(minutes)}`,
+        impact: 'Restores SLA accountability and documents supervisor response.',
+        priority: 'critical',
+        tab: 'timeline',
+      })
     } else if (tone === 'soon') {
-      add(
-        `Prioritise SLA response (${formatDuration(minutes)} remaining)`,
-        `Case urgency is ${c.urgency || 'normal'} and due within 24 hours.`,
-        'timeline',
-      )
+      add({
+        action: `Prioritise SLA response (${formatDuration(minutes)} remaining)`,
+        why: `Case urgency is ${c.urgency || 'normal'} and the response deadline expires within 24 hours.`,
+        basedOn: `Response due in ${formatDuration(minutes)}`,
+        impact: 'Prevents an SLA breach and overdue radar escalation.',
+        priority: 'high',
+        tab: 'timeline',
+      })
     }
   }
 
@@ -296,50 +302,154 @@ export function caseRecommendations(c, now = new Date()) {
           : f.record?.type === 'checkpoint'
             ? 'closure'
             : 'timeline'
-    add(f.nextStep, f.reason, tab)
+    add({
+      action: f.nextStep,
+      why: f.reason,
+      basedOn: `Follow-Up rule (${f.ruleId}) · ${f.record?.label || c.number}`,
+      impact: 'Clears this Follow-Up Radar alert and updates case health.',
+      priority: tone === 'overdue' || f.ruleId === 'missing_evidence' ? 'high' : 'normal',
+      tab,
+    })
   }
 
   for (const b of activeBlockers(c)) {
-    add(
-      b.suggestedAction || `Follow up on blocker: ${b.title}`,
-      `Held on ${b.responsibleParty || b.partyType || 'external party'}.`,
-      'blockers',
-    )
+    const bOverdue = b.due && new Date(b.due) < now
+    add({
+      action: b.suggestedAction || `Follow up on blocker: ${b.title}`,
+      why: bOverdue
+        ? `Blocker resolution target passed; held on ${b.responsibleParty || b.partyType || 'external party'}.`
+        : `Case progression is held by ${b.responsibleParty || b.partyType || 'external party'}.`,
+      basedOn: `Active blocker (${b.partyType || 'internal'}): ${b.title}`,
+      impact: 'Moves the case out of Blocked so work can proceed toward closure.',
+      priority: bOverdue ? 'critical' : 'high',
+      tab: 'blockers',
+    })
   }
 
   for (const e of activeEvidence(c)) {
     if (e.status === 'pending_review') {
-      add(`Verify pending evidence: ${e.title}`, `${e.fileName || e.type || 'Attachment'} is awaiting manager verification.`, 'evidence')
+      add({
+        action: `Verify pending evidence: ${e.title}`,
+        why: `${e.fileName || e.type || 'Uploaded file'} is waiting for manager verification review.`,
+        basedOn: `Evidence item: ${e.title} · Status: pending review`,
+        impact: e.requiredForClosure ? 'Satisfies a mandatory Closure Ready evidence gate.' : 'Finalises verification audit trail.',
+        priority: e.requiredForClosure ? 'high' : 'normal',
+        tab: 'evidence',
+      })
     } else if (e.status === 'rejected') {
-      add(`Replace rejected evidence: ${e.title}`, e.rejectionReason || 'Previous file was rejected during verification.', 'evidence')
+      add({
+        action: `Replace rejected evidence: ${e.title}`,
+        why: e.rejectionReason || 'Previous upload was rejected during verification and must be replaced.',
+        basedOn: `Evidence item: ${e.title} · Status: rejected`,
+        impact: e.requiredForClosure ? 'Unblocks mandatory closure evidence check.' : 'Completes supporting documentation.',
+        priority: 'high',
+        tab: 'evidence',
+      })
     } else if (e.status === 'missing') {
-      add(`Upload missing evidence: ${e.title}`, e.requiredForClosure ? 'Required before closure.' : 'Placeholder awaits upload.', 'evidence')
+      add({
+        action: `Upload missing evidence: ${e.title}`,
+        why: e.requiredForClosure ? 'This evidence item is marked mandatory before the case can close.' : 'A placeholder slot awaits supporting site documentation.',
+        basedOn: `Evidence slot: ${e.title} (${e.type || 'Document'})`,
+        impact: e.requiredForClosure ? 'Clears mandatory closure documentation gap.' : 'Completes case evidence vault.',
+        priority: e.requiredForClosure ? 'high' : 'normal',
+        tab: 'evidence',
+      })
     }
   }
 
   for (const cp of activeCheckpoints(c)) {
     if (!cp.completed) {
-      add(
-        `Complete checkpoint: ${cp.title}`,
-        `${cp.requiredForClosure ? 'Mandatory for closure' : 'Open checkpoint'}${cp.requiresManager ? ' · Manager sign-off required' : ''}.`,
-        'closure',
-      )
+      const cpOverdue = cp.due && new Date(cp.due) < now
+      add({
+        action: `Complete checkpoint: ${cp.title}`,
+        why: cpOverdue
+          ? `Checkpoint deadline passed without completion notes${cp.requiresManager ? ' (manager sign-off required)' : ''}.`
+          : `${cp.requiredForClosure ? 'Mandatory checkpoint for closure' : 'Open progress checkpoint'}${cp.requiresManager ? ' · Manager sign-off required' : ''}.`,
+        basedOn: `Checkpoint (${cp.kind || 'other'}): ${cp.title}`,
+        impact: cp.requiredForClosure ? 'Advances closure readiness toward 100%.' : 'Documents verified task progress.',
+        priority: cp.requiredForClosure || cpOverdue ? 'high' : 'normal',
+        tab: 'closure',
+      })
     }
   }
 
   const readiness = closureReadiness(c)
   if (stage !== 'closed') {
     if (readiness.ready && stage !== 'ready_for_closure') {
-      add('Move stage to Closure Ready', 'All blockers, checkpoints, and evidence prerequisites are satisfied.', 'closure')
+      add({
+        action: 'Move stage to Closure Ready',
+        why: 'All blockers, checkpoints, and evidence prerequisites are now satisfied.',
+        basedOn: '0 blockers · All mandatory checkpoints & evidence complete',
+        impact: 'Queues the case cleanly for Closure & Audited sign-off.',
+        priority: 'high',
+        tab: 'closure',
+      })
     } else if (readiness.ready && stage === 'ready_for_closure') {
-      add('Complete Closure & Audited sign-off', 'Prerequisites met; ready for authorised closure sign-off.', 'closure')
+      add({
+        action: 'Complete Closure & Audited sign-off',
+        why: 'All operational closure prerequisites are verified and ready for final approval.',
+        basedOn: 'Stage: Closure Ready · Readiness checks passed',
+        impact: 'Archives audit trail cleanly as Closed & Audited.',
+        priority: 'high',
+        tab: 'closure',
+      })
     }
   }
 
   if (!recs.length && stage !== 'closed') {
-    add(`Record latest operational update for ${c.number}`, 'Confirm current status on the case timeline.', 'timeline')
+    add({
+      action: `Record latest operational update for ${c.number}`,
+      why: 'No open blockers or overdue gates detected; keep inspection or follow-up log current.',
+      basedOn: `Stage: ${stage.replace(/_/g, ' ')} · ${(c.timeline ?? []).length} timeline event(s)`,
+      impact: 'Keeps SLA audit timeline complete for shift handover.',
+      priority: 'normal',
+      tab: 'timeline',
+    })
   }
   return recs
+}
+
+export function casePriorityAssessment(c, now = new Date()) {
+  if (!c) return { level: 'moderate', rationale: '' }
+  const stage = caseStage(c)
+  const blockers = activeBlockers(c)
+  const overdueBlockers = blockers.filter((b) => b.due && new Date(b.due) < now)
+  const { tone, minutes } = deadlineCountdown(c.deadline, now)
+  const gaps = closureReadiness(c).items.length
+  if (stage === 'closed') {
+    return { level: 'low', rationale: 'Case is Closed & Audited; records are preserved for audit traceability.' }
+  }
+  if (tone === 'overdue' || c.urgency === 'critical' || overdueBlockers.length > 0) {
+    return {
+      level: 'immediate',
+      rationale: `${tone === 'overdue' ? `Response SLA overdue by ${formatDuration(minutes)}` : `Critical urgency case`}${overdueBlockers.length ? ' with an overdue blocker' : ''}.`,
+    }
+  }
+  if (tone === 'soon' || c.urgency === 'high' || blockers.length > 0) {
+    return {
+      level: 'high',
+      rationale: `${blockers.length ? `${blockers.length} active blocker(s)` : 'Elevated urgency/SLA window'} with ${gaps} closure gap(s) remaining.`,
+    }
+  }
+  return {
+    level: 'moderate',
+    rationale: `On track with ${gaps} open operational item(s) remaining before closure.`,
+  }
+}
+
+export function caseRiskSignals(c, now = new Date()) {
+  if (!c || caseStage(c) === 'closed') return []
+  const risks = []
+  const { tone, minutes } = deadlineCountdown(c.deadline, now)
+  const blockers = activeBlockers(c)
+  const evGaps = activeEvidence(c).filter((e) => e.requiredForClosure && e.status !== 'verified')
+  const cpOverdue = activeCheckpoints(c).filter((cp) => !cp.completed && cp.due && new Date(cp.due) < now)
+  if (tone === 'overdue') risks.push(`Response SLA passed ${formatDuration(minutes)} ago — escalation risk without documented follow-up.`)
+  else if (tone === 'soon') risks.push(`Response SLA due within ${formatDuration(minutes)} — prioritise before cutoff.`)
+  if (blockers.length) risks.push(`${blockers.length} unresolved blocker(s) hold this case from progressing toward closure.`)
+  if (evGaps.length) risks.push(`${evGaps.length} mandatory evidence item(s) remain unverified, missing, or rejected.`)
+  if (cpOverdue.length) risks.push(`${cpOverdue.length} open checkpoint(s) exceeded their scheduled due time.`)
+  return risks
 }
 
 export function caseDeterministicSummary(c, now = new Date()) {

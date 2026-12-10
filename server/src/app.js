@@ -362,19 +362,41 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
     if (!brief) return fail(res, 404, 'Case not found.')
     const language = ['en', 'zh', 'ms', 'ta'].includes(req.body?.language) ? req.body.language : 'en'
     let aiSummary = null
+    let aiPriority = null
+    let aiRisks = null
+    let aiRecommendations = null
     let aiSource = 'deterministic_fallback'
     let fallbackReason = 'AI service is not configured.'
     if (assistant?.configured && assistant.summarizeCaseBrief) {
       try {
-        aiSummary = await assistant.summarizeCaseBrief(brief.sanitizedForAi, { language })
-        aiSource = 'groq'
-        fallbackReason = null
+        const aiResult = await assistant.summarizeCaseBrief(brief.sanitizedForAi, { language })
+        if (typeof aiResult === 'string') {
+          aiSummary = aiResult
+        } else if (aiResult) {
+          aiSummary = aiResult.summary ?? null
+          aiPriority = aiResult.priorityAssessment ?? null
+          aiRisks = Array.isArray(aiResult.risks) && aiResult.risks.length ? aiResult.risks : null
+          aiRecommendations = Array.isArray(aiResult.recommendations) && aiResult.recommendations.length ? aiResult.recommendations : null
+        }
+        if (aiSummary) {
+          aiSource = 'groq'
+          fallbackReason = null
+        }
       } catch (err) {
         fallbackReason = err.message || 'AI service unavailable; using deterministic brief.'
       }
     }
     const { sanitizedForAi: _omitted, ...publicBrief } = brief
-    res.json({ ...publicBrief, aiSummary, aiSource, model: aiSummary ? GROQ_MODEL : null, fallbackReason })
+    res.json({
+      ...publicBrief,
+      aiSummary,
+      aiPriority,
+      aiRisks,
+      aiRecommendations,
+      aiSource,
+      model: aiSummary ? GROQ_MODEL : null,
+      fallbackReason,
+    })
   })
 
   // Persistent operational notifications
