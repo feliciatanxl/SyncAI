@@ -1,10 +1,11 @@
 import express from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { ACTIONS } from './activity.js'
-import { GROQ_MODEL } from './assistant.js'
+import { buildDeterministicActions, buildDeterministicReply, GROQ_MODEL } from './assistant.js'
 import { readMultipartFormData } from './evidenceFiles.js'
 import { adminContext, cleanCaseContext } from './guardrails.js'
 import { KINDS, cleanTeamName } from './teams.js'
+import { captureWhatsAppRawBody, mountWhatsAppWebhookRoutes } from './whatsappWebhook.js'
 
 const ROLES = ['admin', 'manager', 'member']
 const STATUSES = ['pending', 'active', 'disabled']
@@ -54,8 +55,24 @@ const ALLOWED_METHODS = {
   '/cases/:id/evidence/:evidenceId/verify': ['POST'],
   '/cases/:id/evidence/:evidenceId/withdraw': ['POST'],
   '/cases/:id/brief': ['POST'],
+  '/cases/:id/contacts': ['GET', 'POST'],
+  '/cases/:id/contacts/:contactId': ['PATCH'],
+  '/cases/:id/contacts/:contactId/phone': ['POST'],
+  '/cases/:id/whatsapp/messages': ['GET'],
+  '/cases/:id/whatsapp/templates': ['GET'],
+  '/cases/:id/whatsapp/draft-context': ['POST'],
+  '/cases/:id/whatsapp/draft': ['POST'],
+  '/cases/:id/whatsapp/send': ['POST'],
+  '/cases/:id/whatsapp/messages/:messageId/reconcile': ['POST'],
+  '/cases/:id/whatsapp/messages/:messageId/acknowledge': ['POST'],
+  '/cases/:id/communications/analyze': ['POST'],
+  '/cases/:id/communications/action': ['POST'],
   '/cases/:id/request/decision': ['POST'],
   '/cases/:id/reassignment': ['POST'],
+  '/whatsapp/status': ['GET'],
+  '/whatsapp/unmatched': ['GET'],
+  '/whatsapp/unmatched/:messageId/assign': ['POST'],
+  '/webhooks/whatsapp': ['GET', 'POST'],
   '/notifications': ['GET'],
   '/notifications/read': ['POST'],
 }
@@ -64,7 +81,7 @@ const ALLOWED_METHODS = {
 // `trustProxy` is how many proxies sit in front (Railway: 1), so the rate limit sees each person's real IP.
 // `cases` is the Case Action Centre store (see cases.js); without one the case routes answer 503.
 // `assistant` answers Ask SyncAI questions (see assistant.js); without one the route answers 503.
-export function createApp({ verifyToken, users, cases = null, requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30 }) {
+export function createApp({ verifyToken, users, cases = null, requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30, whatsapp = null, whatsappPerWindow = 60 }) {
   const app = express()
   app.disable('x-powered-by')
   app.set('trust proxy', trustProxy)
@@ -90,7 +107,10 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
     }
     next()
   })
-  app.use(express.json({ limit: '100kb' }))
+  app.use(express.json({
+    limit: '100kb',
+    verify: captureWhatsAppRawBody,
+  }))
   app.use(
     '/api',
     rateLimit({
@@ -407,6 +427,142 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
   api.post('/notifications/read', authenticate, allow('manager', 'member'), async (req, res) => {
     if (!cases) return fail(res, 503, 'The case service is not available.')
     res.json(await cases.markNotificationsRead(req.user, req.body?.ids))
+  })
+
+  // ---- WhatsApp Cloud API, Contacts, Groq Drafting & Communication Intelligence ----
+  const whatsappSendLimit = rateLimit({
+    windowMs: 10 * 60 * 1000,
+    limit: whatsappPerWindow,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    keyGenerator: (req) => req.user.id,
+    handler: (_req, res) => fail(res, 429, 'Too many WhatsApp messages sent in a short window. Wait a few minutes and try again.'),
+  })
+  const defaultWhatsappStatus = {
+    enabled: false,
+    outboundConfigured: false,
+    templatesConfigured: false,
+    webhookConfigured: false,
+    webhookReceiving: false,
+    allowlistActive: false,
+    allowlistCount: 0,
+    apiVersion: 'v22.0',
+    retentionDays: 180,
+  }
+
+  api.get('/whatsapp/status', authenticate, allow('manager', 'member'), (_req, res) => {
+    res.json(whatsapp ? whatsapp.getPublicStatus() : defaultWhatsappStatus)
+  })
+  api.get('/whatsapp/unmatched', authenticate, allow('manager', 'member'), async (req, res) => {
+    if (!cases) return fail(res, 503, 'The case service is not available.')
+    res.json(await cases.listUnmatchedMessages(req.user))
+  })
+  api.post('/whatsapp/unmatched/:messageId/assign', authenticate, allow('manager', 'member'), async (req, res) => {
+    if (!cases) return fail(res, 503, 'The case service is not available.')
+    res.json(await cases.assignUnmatchedMessage(req.user, req.params.messageId, req.body))
+  })
+
+  api.get('/cases/:id/contacts', ...caseAccess, async (req, res) => {
+    res.json(await cases.listContacts(req.user, req.params.id))
+  })
+  api.post('/cases/:id/contacts', ...caseAccess, async (req, res) => {
+    res.status(201).json(await cases.upsertContact(req.user, req.params.id, req.body))
+  })
+  api.patch('/cases/:id/contacts/:contactId', ...caseAccess, async (req, res) => {
+    res.json(await cases.upsertContact(req.user, req.params.id, req.body, req.params.contactId))
+  })
+  api.post('/cases/:id/contacts/:contactId/phone', ...caseAccess, async (req, res) => {
+    res.json(await cases.revealContactPhone(req.user, req.params.id, req.params.contactId))
+  })
+
+  api.get('/cases/:id/whatsapp/messages', ...caseAccess, async (req, res) => {
+    res.json(await cases.listWhatsAppMessages(req.user, req.params.id, req.query))
+  })
+  api.get('/cases/:id/whatsapp/templates', ...caseAccess, async (req, res) => {
+    const kase = await cases.get(req.user, req.params.id)
+    if (!kase) return fail(res, 404, 'Case not found.')
+    res.json(whatsapp ? await whatsapp.listTemplates({ force: req.query.refresh === '1' }) : { configured: false, templates: [] })
+  })
+  api.post('/cases/:id/whatsapp/draft-context', ...caseAccess, async (req, res) => {
+    const ctx = await cases.buildDraftContext(req.user, req.params.id, req.body)
+    res.json({ preview: ctx.preview })
+  })
+  api.post('/cases/:id/whatsapp/draft', ...caseAccess, assistantLimit, async (req, res) => {
+    const language = ['en', 'zh', 'ms', 'ta'].includes(req.body?.language) ? req.body.language : 'en'
+    const tone = ['professional', 'friendly', 'concise', 'empathetic'].includes(req.body?.tone) ? req.body.tone : 'professional'
+    const mode = ['generate', 'rewrite', 'translate'].includes(req.body?.mode) ? req.body.mode : 'generate'
+    const ctx = await cases.buildDraftContext(req.user, req.params.id, req.body)
+
+    let fallbackReason = 'AI drafting service is not configured; using verified operational fallback.'
+    if (assistant?.configured && assistant.draftCaseReply) {
+      try {
+        const result = await assistant.draftCaseReply(ctx.sanitizedForAi, {
+          language,
+          tone,
+          mode,
+          existingDraft: ctx.existingDraft,
+          instruction: ctx.instruction,
+        })
+        return res.json({
+          ...result,
+          fallbackReason: null,
+          preview: ctx.preview,
+        })
+      } catch (err) {
+        if (err.code === 'unsafe_input') throw err
+        fallbackReason = err.message || 'AI service unavailable; using verified operational fallback.'
+      }
+    }
+    const fallback = buildDeterministicReply(ctx.sanitizedForAi, {
+      language,
+      tone,
+      mode,
+      existingDraft: ctx.existingDraft,
+    })
+    res.json({ ...fallback, fallbackReason, preview: ctx.preview })
+  })
+  api.post('/cases/:id/whatsapp/send', ...caseAccess, whatsappSendLimit, async (req, res) => {
+    const result = await cases.sendWhatsAppMessage(req.user, req.params.id, req.body)
+    res.status(result.deduplicated ? 200 : 201).json(result)
+  })
+  api.post('/cases/:id/whatsapp/messages/:messageId/reconcile', ...caseAccess, async (req, res) => {
+    res.json(await cases.reconcileWhatsAppMessage(req.user, req.params.id, req.params.messageId, req.body))
+  })
+  api.post('/cases/:id/whatsapp/messages/:messageId/acknowledge', ...caseAccess, async (req, res) => {
+    res.json(await cases.acknowledgeWhatsAppMessage(req.user, req.params.id, req.params.messageId, req.body))
+  })
+
+  api.post('/cases/:id/communications/analyze', ...caseAccess, assistantLimit, async (req, res) => {
+    const language = ['en', 'zh', 'ms', 'ta'].includes(req.body?.language) ? req.body.language : 'en'
+    const hasIds = (Array.isArray(req.body?.selectedMessageIds) && req.body.selectedMessageIds.length > 0)
+      || (Array.isArray(req.body?.selectedEventIds) && req.body.selectedEventIds.length > 0)
+    if (!hasIds) return fail(res, 400, 'Select at least one communication or message to analyse.')
+    const ctx = await cases.buildDraftContext(req.user, req.params.id, req.body)
+    if (!ctx.sanitizedForAi.untrustedSelectedMessages.length) {
+      return fail(res, 404, 'Selected communication records were not found in this case.')
+    }
+
+    let fallbackReason = 'AI extraction service is not configured; using conservative rule extraction.'
+    if (assistant?.configured && assistant.extractCommunicationActions) {
+      try {
+        const result = await assistant.extractCommunicationActions(ctx.sanitizedForAi, { language })
+        return res.json({ ...result, fallbackReason: null, preview: ctx.preview })
+      } catch (err) {
+        fallbackReason = err.message || 'AI extraction unavailable; using conservative rule extraction.'
+      }
+    }
+    const fallback = buildDeterministicActions(ctx.sanitizedForAi, { language })
+    res.json({ ...fallback, fallbackReason, preview: ctx.preview })
+  })
+  api.post('/cases/:id/communications/action', ...caseAccess, async (req, res) => {
+    res.status(201).json(await cases.logCommunicationAction(req.user, req.params.id, req.body))
+  })
+
+  // Meta WhatsApp webhooks: never require Entra ID user auth; strictly verify token / HMAC-SHA256 over raw body.
+  mountWhatsAppWebhookRoutes(api, {
+    whatsapp,
+    processWebhook: cases ? (parsed) => cases.processWebhookPayload(parsed) : null,
+    fail,
   })
 
   // Approvals and reassignment have no backend workflow yet: refused plainly, never simulated.

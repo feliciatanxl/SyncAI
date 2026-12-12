@@ -1,22 +1,39 @@
 import { useState } from 'react'
 import {
-  Badge, Button, Dialog, DialogSurface, Input, MessageBar, MessageBarBody, Tab, TabList,
+  Badge, Button, Dialog, DialogSurface, Input, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger,
+  MessageBar, MessageBarBody, Spinner, Tab, TabList,
 } from '@fluentui/react-components'
 import {
   Archive16Regular, ArrowCounterclockwise16Regular, ArrowTrending16Regular, Chat16Regular, Checkmark16Regular, Clock16Regular,
-  Dismiss24Regular, Edit16Regular, Folder16Regular, History16Regular, Location16Regular, People16Regular, PersonAdd16Regular,
-  Shield16Regular, Sparkle16Regular, TargetArrow16Regular, Warning16Regular,
+  Dismiss24Regular, Edit16Regular, Folder16Regular, History16Regular, Info16Regular, Location16Regular, MoreHorizontal16Regular,
+  People16Regular, PersonAdd16Regular, Shield16Regular, Sparkle16Regular, TargetArrow16Regular, Warning16Regular,
 } from '@fluentui/react-icons'
 import { useLocale, useT } from '../../lib/i18n.js'
 import { activeBlockers, activeEvidence, caseStage, checkArchive, closureReadiness, detectFollowUps } from './caseLogic.js'
 import { Countdown, StageBadge, fmtDate } from './CaseViews.jsx'
 import { explainFinding } from './followUpExplain.js'
-import { BlockersTab, BriefTab, CommunicationsTab, ErrorBar, EvidenceTab, HistoryTab, ReadinessTab, TimelineTab, useAction } from './CaseTabs.jsx'
+import {
+  BlockersTab, BriefTab, CommunicationsTab, ErrorBar, EvidenceTab, HistoryTab, OverviewTab, ReadinessTab, TimelineTab, useAction,
+} from './CaseTabs.jsx'
 
-export const DETAIL_TABS = ['timeline', 'followUps', 'blockers', 'closure', 'evidence', 'history', 'comms', 'brief']
+export const DETAIL_TABS = ['overview', 'timeline', 'followUps', 'blockers', 'closure', 'evidence', 'history', 'comms', 'brief']
+const TAB_GROUPS = [
+  { key: 'overview', tabs: ['overview'] },
+  { key: 'ops', tabs: ['timeline', 'followUps', 'blockers', 'closure'] },
+  { key: 'records', tabs: ['evidence', 'history'] },
+  { key: 'comms', tabs: ['comms'] },
+  { key: 'ai', tabs: ['brief'] },
+]
 const TAB_ICONS = {
-  timeline: History16Regular, followUps: TargetArrow16Regular, blockers: Warning16Regular, closure: Checkmark16Regular,
-  evidence: Folder16Regular, history: Clock16Regular, comms: Chat16Regular, brief: Sparkle16Regular,
+  overview: Info16Regular,
+  timeline: History16Regular,
+  followUps: TargetArrow16Regular,
+  blockers: Warning16Regular,
+  closure: Checkmark16Regular,
+  evidence: Folder16Regular,
+  history: Clock16Regular,
+  comms: Chat16Regular,
+  brief: Sparkle16Regular,
 }
 
 // Case details laid out like the prototype's case workspace: header, side tab rail, footer actions.
@@ -30,7 +47,7 @@ export default function CaseDetails({ kase, tab, onTab, onClose, ...rest }) {
   )
 }
 
-export function CaseDetailsBody({ kase, tab, onTab, onClose, now, officerName, onMove, onEdit, onArchive, onRestore, focusTarget, onClearFocus, ...rest }) {
+export function CaseDetailsBody({ kase, tab, onTab, onClose, now, officerName, onMove, onEdit, onArchive, onRestore, focusTarget, onClearFocus, detailLoading, ...rest }) {
   const t = useT()
   const locale = useLocale()
   const stage = caseStage(kase)
@@ -41,16 +58,43 @@ export function CaseDetailsBody({ kase, tab, onTab, onClose, now, officerName, o
   const readiness = closureReadiness(kase)
   const archiveCheck = checkArchive(kase, rest.me)
   const pending = readiness.items.length
+  const blockersCount = activeBlockers(kase).length
+  const waTotal = (kase.whatsappUnreadCount || 0) + (kase.whatsappAlertCount || 0)
   const counts = {
     followUps: detectFollowUps(kase, now).length,
-    blockers: activeBlockers(kase).length,
+    blockers: blockersCount,
     evidence: activeEvidence(kase).length,
     history: kase.history?.length ?? 0,
-    comms: kase.communications?.length ?? 0,
+    comms: (kase.communications?.length ?? kase.communicationsCount ?? 0) + (kase.whatsappTotalCount ?? 0),
   }
   const location = [kase.estate, kase.block, kase.unit].filter(Boolean).join(' · ')
   const readyLabel = readiness.ready ? t('cases.ws.ready') : t('cases.ws.pending', { n: pending })
   const closeDisabled = closed || archived || (!isManager && !approvalsReady)
+
+  // Context-aware primary CTA tailored to workflow stage; secondary controls remain cleanly accessible.
+  let primaryAction = null
+  if (archived) {
+    if (isManager && onRestore) {
+      primaryAction = { label: t('cases.ws.restore'), onClick: () => onRestore(kase), disabled: false }
+    }
+  } else if (closed) {
+    primaryAction = { label: t('cases.stage.closed'), onClick: () => {}, disabled: true }
+  } else if (stage === 'open') {
+    primaryAction = { label: t('cases.ws.startProgress'), onClick: () => onMove(kase.id, 'in_progress'), disabled: false }
+  } else if (stage === 'pending_external') {
+    primaryAction = { label: t('cases.ws.reviewBlockers'), onClick: () => onTab('blockers'), disabled: false }
+  } else if (stage === 'ready_for_closure') {
+    primaryAction = {
+      label: !isManager && approvalsReady ? t('cases.requestClosure') : t('cases.ws.closeCase'),
+      onClick: () => onMove(kase.id, 'closed'),
+      disabled: closeDisabled,
+      title: !isManager && !approvalsReady ? t('cases.approvalsUnavailable') : undefined,
+    }
+  } else if (readiness.ready) {
+    primaryAction = { label: t('cases.ws.markReady'), onClick: () => onMove(kase.id, 'ready_for_closure'), disabled: false }
+  } else {
+    primaryAction = { label: t('cases.ws.checklist', { n: pending }), onClick: () => onTab('closure'), disabled: false }
+  }
 
   return (
     <div className="case-ws">
@@ -77,6 +121,7 @@ export function CaseDetailsBody({ kase, tab, onTab, onClose, now, officerName, o
             <span className={`case-ws-readiness ${readiness.ready ? 'is-ready' : ''}`}>
               {readiness.ready ? <Checkmark16Regular /> : <Clock16Regular />} {readyLabel}
             </span>
+            {detailLoading && <Spinner size="extra-tiny" label={t('cases.loadingDetail')} />}
           </div>
         </div>
       </header>
@@ -93,20 +138,28 @@ export function CaseDetailsBody({ kase, tab, onTab, onClose, now, officerName, o
 
       <div className="case-ws-main">
         <TabList vertical selectedValue={tab} onTabSelect={(_e, d) => { onClearFocus?.(); onTab(d.value) }} className="case-ws-nav" aria-label={t('cases.ws.sections')}>
-          {DETAIL_TABS.map((id) => {
-            const Icon = TAB_ICONS[id]
-            const n = counts[id]
-            return (
-              <Tab key={id} value={id} icon={<Icon />}>
-                <span className="case-ws-tab">
-                  <span className="case-ws-tab-label">{t(`cases.d.${id}`)}</span>
-                  {id === 'closure'
-                    ? <span className={`case-ws-count ${readiness.ready ? 'is-ok' : 'is-alert'}`} aria-label={readyLabel}>{readiness.ready ? '✓' : '!'}</span>
-                    : n != null && <span className={`case-ws-count ${n > 0 && (id === 'followUps' || id === 'blockers') ? 'is-warn' : ''}`}>{n}</span>}
-                </span>
-              </Tab>
-            )
-          })}
+          {TAB_GROUPS.flatMap((grp) => [
+            <div key={`g-${grp.key}`} className="case-ws-nav-group" role="presentation">{t(`cases.nav.${grp.key}`)}</div>,
+            ...grp.tabs.map((id) => {
+              const Icon = TAB_ICONS[id]
+              const n = counts[id]
+              const hasWaAlert = id === 'comms' && waTotal > 0
+              return (
+                <Tab key={id} value={id} icon={<Icon />}>
+                  <span className="case-ws-tab">
+                    <span className="case-ws-tab-label">{t(`cases.d.${id}`)}</span>
+                    {id === 'closure'
+                      ? <span className={`case-ws-count ${readiness.ready ? 'is-ok' : 'is-alert'}`} aria-label={readyLabel}>{readiness.ready ? '✓' : '!'}</span>
+                      : n != null && (
+                        <span className={`case-ws-count ${(n > 0 && (id === 'followUps' || id === 'blockers')) || hasWaAlert ? 'is-warn' : ''}`}>
+                          {n}
+                        </span>
+                      )}
+                  </span>
+                </Tab>
+              )
+            }),
+          ])}
         </TabList>
         <div className="case-ws-content">
           <TabPanel
@@ -117,6 +170,7 @@ export function CaseDetailsBody({ kase, tab, onTab, onClose, now, officerName, o
             officerName={officerName}
             focusTarget={focusTarget}
             onClearFocus={onClearFocus}
+            onMove={onMove}
             {...rest}
           />
         </div>
@@ -127,7 +181,6 @@ export function CaseDetailsBody({ kase, tab, onTab, onClose, now, officerName, o
           {isManager && !closed && !archived && onEdit && (
             <Button size="small" icon={<Edit16Regular />} onClick={() => onEdit(kase)}>{t('cases.ws.edit')}</Button>
           )}
-          {!closed && !archived && <Button size="small" icon={<PersonAdd16Regular />} onClick={() => onTab('history')}>{t('cases.ws.reassign')}</Button>}
           {!closed && !archived && <Button size="small" icon={<ArrowTrending16Regular />} onClick={() => onMove(kase.id)}>{t('cases.move')}</Button>}
           {isManager && !archived && onArchive && (
             <Button
@@ -140,31 +193,43 @@ export function CaseDetailsBody({ kase, tab, onTab, onClose, now, officerName, o
               {t('cases.ws.archive')}
             </Button>
           )}
-          {isManager && archived && onRestore && (
-            <Button size="small" appearance="primary" icon={<ArrowCounterclockwise16Regular />} onClick={() => onRestore(kase)}>
-              {t('cases.ws.restore')}
-            </Button>
+          {!closed && !archived && (
+            <Menu>
+              <MenuTrigger disableButtonEnhancement>
+                <Button size="small" appearance="subtle" icon={<MoreHorizontal16Regular />} aria-label={t('cases.ws.more')} />
+              </MenuTrigger>
+              <MenuPopover>
+                <MenuList>
+                  <MenuItem icon={<PersonAdd16Regular />} onClick={() => onTab('history')}>{t('cases.ws.reassign')}</MenuItem>
+                  <MenuItem icon={<Chat16Regular />} onClick={() => onTab('comms')}>{t('cases.openComms')}</MenuItem>
+                  {stage !== 'ready_for_closure' && (
+                    <MenuItem icon={<Checkmark16Regular />} disabled={closeDisabled} onClick={() => onMove(kase.id, 'closed')}>
+                      {!isManager && approvalsReady ? t('cases.requestClosure') : t('cases.ws.closeCase')}
+                    </MenuItem>
+                  )}
+                </MenuList>
+              </MenuPopover>
+            </Menu>
           )}
         </div>
         <div className="case-ws-footer-group">
-          {!closed && !archived && !readiness.ready && (
-            <Button appearance="transparent" size="small" className="case-ws-pending-link" onClick={() => onTab('closure')}>{t('cases.ws.checklist', { n: pending })}</Button>
+          {primaryAction && (
+            <Button
+              appearance="primary"
+              disabled={primaryAction.disabled}
+              title={primaryAction.title}
+              onClick={primaryAction.onClick}
+            >
+              {primaryAction.label}
+            </Button>
           )}
-          <Button
-            appearance="primary"
-            disabled={closeDisabled}
-            title={!isManager && !approvalsReady ? t('cases.approvalsUnavailable') : undefined}
-            onClick={() => onMove(kase.id, 'closed')}
-          >
-            {closed ? t('cases.stage.closed') : !isManager && approvalsReady ? t('cases.requestClosure') : t('cases.ws.closeCase')}
-          </Button>
         </div>
       </footer>
     </div>
   )
 }
 
-function TabPanel({ kase, tab, onTab, me, now, officers, reassignableOfficers, teams, integrations, officerName, actions, focusTarget, onClearFocus }) {
+function TabPanel({ kase, tab, onTab, me, now, officers, reassignableOfficers, teams, integrations, whatsappStatus, officerName, actions, focusTarget, onClearFocus, onMove }) {
   const [explainId, setExplainId] = useState(null)
   const [outcomeFocus, setOutcomeFocus] = useState(null)
   const activeFocus = focusTarget ?? outcomeFocus
@@ -179,13 +244,24 @@ function TabPanel({ kase, tab, onTab, me, now, officers, reassignableOfficers, t
     <>
       <PendingRequest kase={kase} me={me} officerName={officerName} actions={actions} />
       <div className="case-tab-panel" role="tabpanel">
+        {tab === 'overview' && (
+          <OverviewTab
+            kase={kase}
+            now={now}
+            teams={teams}
+            officerName={officerName}
+            whatsappStatus={whatsappStatus}
+            onTab={(nextTab) => { clearFocus(); onTab(nextTab) }}
+            onMove={onMove}
+          />
+        )}
         {tab === 'timeline' && <TimelineTab key={focusKey} kase={kase} actions={actions} integrations={integrations} focusTarget={activeFocus} />}
         {tab === 'followUps' && <FollowUps kase={kase} findings={detectFollowUps(kase, now)} onTab={(nextTab) => { clearFocus(); onTab(nextTab) }} onOutcome={openOutcome} openId={explainId} setOpenId={setExplainId} />}
         {tab === 'blockers' && <BlockersTab key={focusKey} kase={kase} actions={actions} focusTarget={activeFocus} onClearFocus={clearFocus} />}
         {tab === 'closure' && <ReadinessTab key={focusKey} kase={kase} me={me} onTab={(nextTab) => { clearFocus(); onTab(nextTab) }} actions={actions} focusTarget={activeFocus} onClearFocus={clearFocus} />}
         {tab === 'evidence' && <EvidenceTab key={focusKey} kase={kase} me={me} actions={actions} focusTarget={activeFocus} onClearFocus={clearFocus} />}
         {tab === 'history' && <HistoryTab kase={kase} me={me} officers={officers} reassignableOfficers={reassignableOfficers} teams={teams} actions={actions} integrations={integrations} />}
-        {tab === 'comms' && <CommunicationsTab key={focusKey} kase={kase} me={me} teams={teams} actions={actions} integrations={integrations} focusTarget={activeFocus} />}
+        {tab === 'comms' && <CommunicationsTab key={focusKey} kase={kase} me={me} teams={teams} actions={actions} integrations={integrations} whatsappStatus={whatsappStatus} focusTarget={activeFocus} />}
         {tab === 'brief' && <BriefTab kase={kase} now={now} officerName={officerName} onTab={(nextTab) => { clearFocus(); onTab(nextTab) }} onInspect={inspect} actions={actions} />}
       </div>
     </>

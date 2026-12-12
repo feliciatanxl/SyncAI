@@ -4,6 +4,7 @@ import { createAssistant } from './assistant.js'
 import { createPool, createUserStore, migrate, verifySchema } from './db.js'
 import { createCaseStore } from './cases.js'
 import { databaseHost } from './dbTarget.js'
+import { createWhatsAppService } from './whatsapp.js'
 
 const env = process.env
 const list = (value) => (value || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
@@ -48,12 +49,25 @@ if (list(env.ADMIN_EMAILS).length && !allowedTenants.length) {
   console.warn('ADMIN_EMAILS is ignored: set ALLOWED_TENANT_IDS so the first admin can only come from your own tenant.')
 }
 const users = createUserStore(pool, { adminEmails })
+const whatsapp = createWhatsAppService({
+  enabled: env.WHATSAPP_ENABLED === 'true',
+  apiVersion: env.WHATSAPP_API_VERSION || 'v21.0',
+  accessToken: env.WHATSAPP_ACCESS_TOKEN || '',
+  phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID || '',
+  businessAccountId: env.WHATSAPP_BUSINESS_ACCOUNT_ID || '',
+  verifyToken: env.WHATSAPP_VERIFY_TOKEN || '',
+  appSecret: env.WHATSAPP_APP_SECRET || '',
+  testAllowlist: env.WHATSAPP_TEST_RECIPIENT_ALLOWLIST || '',
+  webhookPublicUrl: env.WHATSAPP_WEBHOOK_PUBLIC_URL || '',
+  retentionDays: Number(env.WHATSAPP_RETENTION_DAYS) || 180,
+})
 const app = createApp({
   verifyToken: createTokenVerifier({ clientId: env.ENTRA_CLIENT_ID, allowedTenants }),
   users,
-  cases: createCaseStore(pool),
+  cases: createCaseStore(pool, { whatsapp }),
   trustProxy: Number(env.TRUST_PROXY) || 0,
   assistant: createAssistant({ apiKey: env.GROQ_API_KEY }),
+  whatsapp,
 })
 
 // Retention is applied deliberately through scripts/purge-activity.js.

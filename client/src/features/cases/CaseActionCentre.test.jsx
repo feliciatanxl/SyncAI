@@ -28,7 +28,7 @@ describe('CaseDetailsBody', () => {
     const briefHtml = wrap(<CaseDetailsBody {...props} tab="brief" />)
     expect(briefHtml).toContain('Explainable AI Recommendations')
     expect(briefHtml).toContain('Why recommended')
-    expect(wrap(<CaseDetailsBody {...props} tab="comms" />)).toContain('simulated')
+    expect(wrap(<CaseDetailsBody {...props} tab="comms" />)).toContain('WhatsApp Business Conversation')
   })
 })
 

@@ -1,22 +1,26 @@
 // Case dialog section tabs backed by real PostgreSQL API actions (with demo mode compatibility).
 import { useEffect, useRef, useState } from 'react'
 import './caseTabs.css'
-import { MessageBar, MessageBarBody, Spinner } from '@fluentui/react-components'
+import { Badge, Button, MessageBar, MessageBarBody, Spinner } from '@fluentui/react-components'
 import {
-  Add12Regular, ArrowCounterclockwise16Regular, ArrowDownload16Regular, ArrowRight16Regular, ArrowUpload16Regular, Chat12Regular, Checkmark12Regular, Checkmark16Regular,
-  Clock12Regular, Clock16Regular, Copy16Regular, Delete16Regular, Edit16Regular, Folder16Regular, Info16Regular,
-  People16Regular, PersonAdd16Regular, Sparkle12Regular, TableSimple16Regular, TargetArrow16Regular,
-  TextBulletListLtr16Regular, Warning12Regular, Warning16Regular,
+  Add12Regular, ArrowCounterclockwise16Regular, ArrowDownload16Regular, ArrowRight16Regular, ArrowUpload16Regular, Chat12Regular, Chat16Regular,
+  Checkmark12Regular, Checkmark16Regular, Clock12Regular, Clock16Regular, Copy16Regular, Delete16Regular, Edit16Regular, Eye16Regular,
+  Folder16Regular, Info16Regular, People16Regular, PersonAdd16Regular, Send16Regular, Sparkle12Regular, Sparkle16Regular, TableSimple16Regular,
+  TargetArrow16Regular, TextBulletListLtr16Regular, Warning12Regular, Warning16Regular,
 } from '@fluentui/react-icons'
 import { useLocale, useT } from '../../lib/i18n.js'
 import { SINGAPORE } from '../../lib/time.js'
 import {
   activeBlockers, activeCheckpoints, activeEvidence, caseBrief, caseDeterministicSummary, casePriorityAssessment,
-  caseRecommendations, caseRiskSignals, caseStage, closureReadiness,
+  caseRecommendations, caseRiskSignals, caseStage, closureReadiness, deadlineCountdown,
   detectFollowUps, extractTaskDraft, wouldCreateCheckpointCycle, wouldCreateTaskCycle,
 } from './caseLogic.js'
 import { Countdown, StageBadge, UrgencyBadge } from './CaseViews.jsx'
 import { explainFinding } from './followUpExplain.js'
+
+const randomRequestId = () => (globalThis.crypto?.randomUUID
+  ? globalThis.crypto.randomUUID()
+  : `00000000-0000-4000-8000-${Date.now().toString(16).padStart(12, '0').slice(-12)}`)
 
 export function useAction() {
   const [busy, setBusy] = useState(false)
@@ -55,6 +59,191 @@ const EVIDENCE_TYPES = ['Photo', 'Document', 'Report', 'Inspection Report', 'Com
 const COMM_CHANNELS = ['Phone', 'Email', 'SMS', 'In person', 'WhatsApp (manual)', 'Teams (manual)', 'Telegram (manual)']
 const COMM_OUTCOMES = ['', 'Connected', 'No answer', 'Left message', 'Confirmed', 'Pending reply', 'Escalated']
 const EVIDENCE_TYPE = { Photo: 'Inspection Photo', Document: 'Document', Report: 'Inspection Report' }
+
+export function OverviewTab({ kase, now, teams, officerName, whatsappStatus, onTab, onMove }) {
+  const t = useT()
+  const locale = useLocale()
+  const stage = caseStage(kase)
+  const blockers = activeBlockers(kase)
+  const checkpoints = activeCheckpoints(kase)
+  const doneCheckpoints = checkpoints.filter((cp) => cp.completed)
+  const evidence = activeEvidence(kase)
+  const readiness = closureReadiness(kase)
+  const findings = detectFollowUps(kase, now)
+  const topFinding = findings[0] ?? null
+  const latestNote = byNewest(kase.timeline)[0] ?? null
+  const latestComm = byNewest(kase.communications)[0] ?? null
+  const teamName = (teams ?? []).find((tm) => tm.id === kase.teamId)?.name || '—'
+  const waTotal = kase.whatsappTotalCount ?? 0
+  const waUnread = kase.whatsappUnreadCount ?? 0
+  const waAlert = kase.whatsappAlertCount ?? 0
+  const manualComms = kase.communications?.length ?? kase.communicationsCount ?? 0
+  const totalComms = manualComms + waTotal
+  const deadlineTone = deadlineCountdown(kase.deadline, now).tone
+  const location = [kase.estate, kase.block, kase.unit].filter(Boolean).join(' · ') || '—'
+
+  let recommendedTitle = t('cases.overview.recDefaultTitle')
+  let recommendedWhy = t('cases.overview.recDefaultWhy')
+  let recommendedTab = 'timeline'
+  let recommendedCta = t('cases.overview.openTimeline')
+  if (blockers.length > 0) {
+    recommendedTitle = t('cases.overview.recBlockerTitle', { n: blockers.length })
+    recommendedWhy = blockers[0].title
+    recommendedTab = 'blockers'
+    recommendedCta = t('cases.overview.openBlockers')
+  } else if (waAlert > 0 || waUnread > 0) {
+    recommendedTitle = waAlert > 0 ? t('cases.overview.recWaAlertTitle', { n: waAlert }) : t('cases.overview.recWaUnreadTitle', { n: waUnread })
+    recommendedWhy = t('cases.overview.recWaWhy')
+    recommendedTab = 'comms'
+    recommendedCta = t('cases.openComms')
+  } else if (topFinding) {
+    recommendedTitle = topFinding.title
+    recommendedWhy = topFinding.nextStep
+    recommendedTab = topFinding.ruleId === 'resident_callback' ? 'comms' : 'followUps'
+    recommendedCta = topFinding.ruleId === 'resident_callback' ? t('cases.openComms') : t('cases.overview.openFollowUps')
+  } else if (!readiness.ready && stage !== 'closed') {
+    recommendedTitle = t('cases.overview.recClosureTitle', { n: readiness.items.length })
+    recommendedWhy = readiness.items[0]?.label || t('cases.closure.notReadySub')
+    recommendedTab = 'closure'
+    recommendedCta = t('cases.overview.openClosure')
+  } else if (stage === 'ready_for_closure') {
+    recommendedTitle = t('cases.overview.recReadyTitle')
+    recommendedWhy = t('cases.closure.ready')
+    recommendedTab = 'closure'
+    recommendedCta = t('cases.overview.openClosure')
+  }
+
+  return (
+    <div className="pt-stack">
+      <section className="pt-section pt-ov-rec">
+        <div className="pt-row pt-start">
+          <div className="pt-ov-rec-copy">
+            <span className="pt-ai-meta-label">{t('cases.overview.nextActionLabel')}</span>
+            <h4 className="pt-h4 pt-mt2">{recommendedTitle}</h4>
+            <p className="pt-fs14 pt-fg2 pt-mt4 pt-m0">{recommendedWhy}</p>
+          </div>
+          <div className="pt-inline8">
+            <Button appearance="primary" size="small" icon={<ArrowRight16Regular />} iconPosition="after" onClick={() => onTab(recommendedTab)}>
+              {recommendedCta}
+            </Button>
+            {stage === 'open' && !kase.archivedAt && onMove && (
+              <Button appearance="secondary" size="small" onClick={() => onMove(kase.id, 'in_progress')}>
+                {t('cases.ws.startProgress')}
+              </Button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <section className="pt-section">
+        <h4 className="pt-h4 pt-mb12"><Info16Regular /> {t('cases.overview.summaryTitle')}</h4>
+        <div className="pt-ov-meta">
+          <div className="pt-ai-meta-cell">
+            <span className="pt-ai-meta-label">{t('cases.col.officer')} &amp; {t('cases.create.f.team')}</span>
+            <span className="pt-ai-meta-val">{officerName(kase.ownerId)} · {teamName}</span>
+          </div>
+          <div className="pt-ai-meta-cell">
+            <span className="pt-ai-meta-label">{t('cases.col.location')}</span>
+            <span className="pt-ai-meta-val">{location}</span>
+          </div>
+          <div className="pt-ai-meta-cell">
+            <span className="pt-ai-meta-label">{t('cases.col.status')}</span>
+            <span className="pt-inline8 pt-mt2"><StageBadge stage={stage} /><UrgencyBadge urgency={kase.urgency} /></span>
+          </div>
+          <div className="pt-ai-meta-cell">
+            <span className="pt-ai-meta-label">{t('cases.create.f.deadline')}</span>
+            <span className={`pt-ai-meta-val ${deadlineTone === 'overdue' ? 'pt-ai-meta-overdue' : ''}`}>
+              <Countdown due={kase.deadline} now={now} />
+              {kase.deadline && <span className="muted small"> · {fmtSgDate(kase.deadline, locale)}</span>}
+            </span>
+          </div>
+          <div className="pt-ai-meta-cell">
+            <span className="pt-ai-meta-label">{t('cases.create.f.followUp')}</span>
+            <span className="pt-ai-meta-val">{kase.followUpDue ? fmtSgDate(kase.followUpDue, locale) : t('cases.noDeadline')}</span>
+          </div>
+          <div className="pt-ai-meta-cell">
+            <span className="pt-ai-meta-label">{t('cases.create.f.category')}</span>
+            <span className="pt-ai-meta-val">{kase.category || '—'}</span>
+          </div>
+        </div>
+        <div className="pt-box pt-mt8">
+          <span className="pt-ai-meta-label">{t('cases.create.f.description')}</span>
+          <p className="pt-fs14 pt-mt4 pt-m0">{kase.description || t('cases.overview.noDescription')}</p>
+        </div>
+      </section>
+
+      <div className="pt-ai-tiles">
+        <button type="button" className={`pt-ai-tile${blockers.length ? ' is-alert' : ''}`} onClick={() => onTab('blockers')}>
+          <span className="pt-ai-tile-label">{t('cases.d.blockers')}</span>
+          <strong className="pt-ai-tile-val">{blockers.length}</strong>
+        </button>
+        <button type="button" className={`pt-ai-tile${!readiness.ready ? ' is-alert' : ''}`} onClick={() => onTab('closure')}>
+          <span className="pt-ai-tile-label">{t('cases.overview.checkpoints')}</span>
+          <strong className="pt-ai-tile-val">{checkpoints.length ? `${doneCheckpoints.length}/${checkpoints.length}` : t('cases.overview.noneSet')}</strong>
+        </button>
+        <button type="button" className={`pt-ai-tile${findings.length ? ' is-alert' : ''}`} onClick={() => onTab('followUps')}>
+          <span className="pt-ai-tile-label">{t('cases.d.followUps')}</span>
+          <strong className="pt-ai-tile-val">{findings.length}</strong>
+        </button>
+        <button type="button" className={`pt-ai-tile${(waUnread > 0 || waAlert > 0) ? ' is-alert' : ''}`} onClick={() => onTab('comms')}>
+          <span className="pt-ai-tile-label">{t('cases.d.comms')}</span>
+          <strong className="pt-ai-tile-val">
+            {totalComms}
+            {waUnread > 0 && <Badge appearance="tint" color="brand" size="small" className="pt-ml6">{t('cases.wa.unreadCount', { n: waUnread })}</Badge>}
+            {waAlert > 0 && <Badge appearance="tint" color="danger" size="small" className="pt-ml6">{t('cases.wa.alertCount', { n: waAlert })}</Badge>}
+          </strong>
+        </button>
+      </div>
+
+      <div className="pt-grid2">
+        <section className="pt-section">
+          <div className="pt-row pt-mb8">
+            <h4 className="pt-h4"><TextBulletListLtr16Regular /> {t('cases.overview.latestUpdate')}</h4>
+            <Button appearance="subtle" size="small" onClick={() => onTab('timeline')}>{t('cases.d.timeline')}</Button>
+          </div>
+          {latestNote ? (
+            <div>
+              <strong className="pt-fs14">{latestNote.title}</strong>
+              <p className="pt-fs14 pt-fg2 pt-mt4 pt-m0">{latestNote.summary}</p>
+              <span className="small muted">{latestNote.actor || latestNote.source} · {fmtSgDate(latestNote.at, locale)}</span>
+            </div>
+          ) : (
+            <p className="small muted pt-m0">{t('cases.overview.noUpdates')}</p>
+          )}
+        </section>
+
+        <section className="pt-section">
+          <div className="pt-row pt-mb8">
+            <h4 className="pt-h4"><Chat16Regular /> {t('cases.overview.recentComms')}</h4>
+            <Button appearance="subtle" size="small" onClick={() => onTab('comms')}>{t('cases.openComms')}</Button>
+          </div>
+          <div className="pt-list6">
+            <div className="pt-inline8 small">
+              <Badge appearance="tint" color={whatsappStatus?.outboundConfigured ? 'success' : 'subtle'}>
+                {whatsappStatus?.outboundConfigured ? t('cases.wa.outboundReady') : t('cases.wa.outboundNotConfigured')}
+              </Badge>
+              <span className="muted">{t('cases.overview.evidenceSummary', { n: evidence.length })}</span>
+            </div>
+            {latestComm ? (
+              <div>
+                <strong className="pt-fs13">{latestComm.channel} · {latestComm.party}</strong>
+                <p className="pt-fs13 pt-fg2 pt-mt2 pt-m0">{latestComm.summary}</p>
+                <span className="small muted">{fmtSgDate(latestComm.at, locale)}</span>
+              </div>
+            ) : waTotal > 0 ? (
+              <p className="small pt-fg2 pt-m0">
+                {t('cases.overview.waActivity', { total: waTotal, unread: waUnread })}
+                {kase.lastWhatsappAt ? ` · ${fmtSgDate(kase.lastWhatsappAt, locale)}` : ''}
+              </p>
+            ) : (
+              <p className="small muted pt-m0">{t('cases.noComms')}</p>
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  )
+}
 
 export function TimelineTab({ kase, actions, integrations }) {
   const t = useT()
@@ -1203,15 +1392,26 @@ function ReassignForm({ kase, me, officers, reassignableOfficers, teams, actions
   )
 }
 
-const channelKey = (ch) => ch.replace(/\s*\((simulated|manual)\)$/i, '')
+const channelKey = (ch) => String(ch || '').replace(/\s*\((simulated|manual)\)$/i, '')
 
-function draftReply(kase) {
-  const name = kase.resident?.name || 'Resident'
-  const open = activeCheckpoints(kase).find((cp) => !cp.completed)
-  return `Dear ${name},\n\nThank you for your patience regarding ${kase.title} (${kase.number}). ${open ? `Our next step is: ${open.title}.` : 'All planned work has been completed.'} We will update you again once there is progress.\n\nRegards,\nTown Council Property Officer`
+const WA_STATUS_BADGE = {
+  sending: { color: 'informative', key: 'cases.wa.status.sending' },
+  accepted: { color: 'informative', key: 'cases.wa.status.accepted' },
+  sent: { color: 'informative', key: 'cases.wa.status.sent' },
+  delivered: { color: 'success', key: 'cases.wa.status.delivered' },
+  read: { color: 'success', key: 'cases.wa.status.read' },
+  received: { color: 'brand', key: 'cases.wa.status.received' },
+  failed: { color: 'danger', key: 'cases.wa.status.failed' },
+  delivery_unknown: { color: 'warning', key: 'cases.wa.status.delivery_unknown' },
 }
 
-export function CommunicationsTab({ kase, teams, actions, integrations, focusTarget }) {
+function safeIsoOrNull(local) {
+  if (!local) return null
+  const d = new Date(local)
+  return Number.isNaN(d.getTime()) ? null : d.toISOString()
+}
+
+export function CommunicationsTab({ kase, me, teams, actions, integrations, whatsappStatus, focusTarget }) {
   const t = useT()
   const locale = useLocale()
   const comms = byNewest(kase.communications)
@@ -1227,13 +1427,176 @@ export function CommunicationsTab({ kase, teams, actions, integrations, focusTar
   const [draftSavedNote, setDraftSavedNote] = useState('')
   const { busy, error, run } = useAction()
 
+  // WhatsApp authorised contacts & thread state
+  const [contacts, setContacts] = useState([])
+  const [selectedContactId, setSelectedContactId] = useState('')
+  const [contactsLoading, setContactsLoading] = useState(false)
+  const [contactsError, setContactsError] = useState(null)
+  const [revealedPhones, setRevealedPhones] = useState({})
+  const [showContactForm, setShowContactForm] = useState(false)
+  const [editingContactId, setEditingContactId] = useState(null)
+  const blankContact = { name: '', contactType: 'resident', phone: '', consentStatus: 'unknown', consentNote: '', optOutReason: '', whatsappEligible: false }
+  const [contactForm, setContactForm] = useState(blankContact)
+
+  const [waMessages, setWaMessages] = useState([])
+  const [waHasMore, setWaHasMore] = useState(false)
+  const [waNextBefore, setWaNextBefore] = useState(null)
+  const [waLoading, setWaLoading] = useState(false)
+  const [waError, setWaError] = useState(null)
+  const [waLiveStatus, setWaLiveStatus] = useState(whatsappStatus ?? null)
+  const [templates, setTemplates] = useState([])
+  const [templatesConfigured, setTemplatesConfigured] = useState(false)
+
+  // Selected message IDs for AI Reply Drafting & Communication Intelligence
+  const [selectedWaIds, setSelectedWaIds] = useState([])
+  const [selectedLogIds, setSelectedLogIds] = useState([])
+
+  // Composer + Groq drafting + 2-step send confirmation gate
+  const [tone, setTone] = useState('professional')
+  const [draftLang, setDraftLang] = useState('en')
+  const [instruction, setInstruction] = useState('')
+  const [draftBusy, setDraftBusy] = useState(false)
+  const [draftError, setDraftError] = useState(null)
+  const [draftMeta, setDraftMeta] = useState(null)
+  const [privacyPreview, setPrivacyPreview] = useState(null)
+  const [showPreview, setShowPreview] = useState(false)
+
+  const [sendMode, setSendMode] = useState('freeform')
+  const [templateName, setTemplateName] = useState('')
+  const [templateVars, setTemplateVars] = useState(['', '', ''])
+  const [reviewOpen, setReviewOpen] = useState(false)
+  const [sendConfirmed, setSendConfirmed] = useState(false)
+  const [sendBusy, setSendBusy] = useState(false)
+  const [sendError, setSendError] = useState(null)
+  const [sendNotice, setSendNotice] = useState(null)
+  const requestIdRef = useRef(randomRequestId())
+
+  // Reconciliation & Inbound Acknowledgement state
+  const [reconcileId, setReconcileId] = useState(null)
+  const [reconcileOutcome, setReconcileOutcome] = useState('confirmed_sent')
+  const [reconcileNote, setReconcileNote] = useState('')
+  const [ackId, setAckId] = useState(null)
+  const [ackNote, setAckNote] = useState('')
+
+  // Communication Intelligence AI proposals
+  const [intelBusy, setIntelBusy] = useState(false)
+  const [intelError, setIntelError] = useState(null)
+  const [intelMeta, setIntelMeta] = useState(null)
+  const [intelActions, setIntelActions] = useState([])
+  const [intelSavedNote, setIntelSavedNote] = useState('')
+
+  const threadSeqRef = useRef(0)
+
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }))
   const shown = filter === 'all' ? comms : comms.filter((m) => channelKey(m.channel) === filter)
   const locked = Boolean(kase.archivedAt)
   const tasksApiReady = integrations?.tasksApi === true
   const selectedTeam = (teams ?? []).find((x) => x.id === taskDraft?.teamId) ?? (teams ?? [])[0]
+  const selectedContact = contacts.find((c) => c.id === selectedContactId) ?? contacts[0] ?? null
+  const activeTemplate = templates.find((tp) => tp.name === templateName) ?? null
 
-  const submit = async (e) => {
+  // Reset per-case state cleanly whenever user switches cases or logs in under a different account.
+  useEffect(() => {
+    threadSeqRef.current += 1
+    setRevealedPhones({})
+    setSelectedWaIds([])
+    setSelectedLogIds([])
+    setDraft('')
+    setDraftMeta(null)
+    setPrivacyPreview(null)
+    setReviewOpen(false)
+    setSendConfirmed(false)
+    setSendNotice(null)
+    setSendError(null)
+    setIntelActions([])
+    setIntelMeta(null)
+    setIntelSavedNote('')
+    requestIdRef.current = randomRequestId()
+  }, [kase.id, me?.id])
+
+  // Clear human confirmation & regenerate idempotency UUID whenever message content or recipient changes.
+  useEffect(() => {
+    setSendConfirmed(false)
+    requestIdRef.current = randomRequestId()
+  }, [draft, selectedContact?.id, sendMode, templateName, templateVars.join('|')])
+
+  const loadContactsAndTemplates = async () => {
+    if (!actions?.listContacts) return
+    setContactsLoading(true)
+    setContactsError(null)
+    try {
+      const res = await actions.listContacts(kase.id)
+      const list = res?.contacts ?? []
+      setContacts(list)
+      setSelectedContactId((prev) => (prev && list.some((c) => c.id === prev) ? prev : (list[0]?.id ?? '')))
+    } catch (err) {
+      setContactsError(err.message)
+    } finally {
+      setContactsLoading(false)
+    }
+    if (actions?.listWhatsAppTemplates) {
+      actions.listWhatsAppTemplates(kase.id).then((res) => {
+        setTemplatesConfigured(Boolean(res?.configured))
+        const list = res?.templates ?? []
+        setTemplates(list)
+        if (list.length && !templateName) setTemplateName(list[0].name)
+      }).catch(() => {})
+    }
+  }
+
+  useEffect(() => { loadContactsAndTemplates() }, [kase.id])
+
+  const loadThread = async (contactId, { before = null, append = false } = {}) => {
+    if (!actions?.listWhatsAppMessages || !contactId) {
+      setWaMessages([])
+      setWaHasMore(false)
+      return
+    }
+    const seq = ++threadSeqRef.current
+    setWaLoading(true)
+    setWaError(null)
+    try {
+      const res = await actions.listWhatsAppMessages(kase.id, {
+        contactId,
+        limit: 20,
+        markRead: !append,
+        ...(before ? { before } : {}),
+      })
+      if (seq !== threadSeqRef.current) return
+      const rows = res?.messages ?? []
+      setWaMessages((prev) => (append ? [...rows, ...prev] : rows))
+      setWaHasMore(Boolean(res?.hasMore))
+      setWaNextBefore(res?.nextBefore ?? null)
+      if (res?.contacts) setContacts(res.contacts)
+      if (res?.whatsappStatus) setWaLiveStatus(res.whatsappStatus)
+    } catch (err) {
+      if (seq === threadSeqRef.current) setWaError(err.message)
+    } finally {
+      if (seq === threadSeqRef.current) setWaLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (selectedContact?.id) {
+      loadThread(selectedContact.id)
+    } else {
+      setWaMessages([])
+      setWaHasMore(false)
+    }
+  }, [kase.id, selectedContact?.id])
+
+  // Auto-select template mode if the 24-hour customer-service window is closed/unknown.
+  useEffect(() => {
+    if (selectedContact && !selectedContact.windowOpen && templates.length > 0) {
+      setSendMode('template')
+    }
+  }, [selectedContact?.id, selectedContact?.windowOpen, templates.length])
+
+  const toggleSelection = (setter, id) => {
+    setter((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : prev.length < 3 ? [...prev, id] : [...prev.slice(1), id]))
+  }
+
+  const submitManualLog = async (e) => {
     e.preventDefault()
     if (!actions?.logCommunication) return
     const payload = {
@@ -1248,6 +1611,209 @@ export function CommunicationsTab({ kase, teams, actions, integrations, focusTar
       ...(form.createFollowUpCheckpoint && { createFollowUpCheckpoint: true }),
     }
     if (await run(() => actions.logCommunication(kase.id, payload))) { setForm(blank); setShowLog(false) }
+  }
+
+  const startContactEdit = (c) => {
+    setEditingContactId(c?.id ?? null)
+    setContactForm(c ? {
+      name: c.name,
+      contactType: c.contactType || 'resident',
+      phone: '',
+      consentStatus: c.consentStatus || 'unknown',
+      consentNote: c.consentNote || '',
+      optOutReason: c.optOutReason || '',
+      whatsappEligible: Boolean(c.whatsappEligible),
+    } : blankContact)
+    setShowContactForm(true)
+  }
+
+  const saveContact = async (e) => {
+    e.preventDefault()
+    if (!actions?.createContact && !actions?.updateContact) return
+    setContactsLoading(true)
+    setContactsError(null)
+    try {
+      const payload = {
+        name: contactForm.name.trim(),
+        contactType: contactForm.contactType,
+        consentStatus: contactForm.consentStatus,
+        consentNote: contactForm.consentNote.trim(),
+        optOutReason: contactForm.optOutReason.trim(),
+        whatsappEligible: contactForm.whatsappEligible,
+        ...(contactForm.phone.trim() ? { phone: contactForm.phone.trim() } : {}),
+      }
+      const saved = editingContactId && actions.updateContact
+        ? await actions.updateContact(kase.id, editingContactId, payload)
+        : await actions.createContact(kase.id, payload)
+      await loadContactsAndTemplates()
+      const savedId = saved?.contact?.id ?? saved?.id
+      if (savedId) setSelectedContactId(savedId)
+      setShowContactForm(false)
+      setEditingContactId(null)
+    } catch (err) {
+      setContactsError(err.message)
+    } finally {
+      setContactsLoading(false)
+    }
+  }
+
+  const revealPhone = async (contactId) => {
+    if (revealedPhones[contactId]) {
+      setRevealedPhones((p) => { const n = { ...p }; delete n[contactId]; return n })
+      return
+    }
+    if (!actions?.revealContactPhone) return
+    try {
+      const res = await actions.revealContactPhone(kase.id, contactId)
+      if (res?.phone) setRevealedPhones((p) => ({ ...p, [contactId]: res.phone }))
+    } catch (err) {
+      setContactsError(err.message)
+    }
+  }
+
+  const loadPrivacyPreview = async () => {
+    if (privacyPreview) {
+      setShowPreview((v) => !v)
+      return
+    }
+    if (!actions?.getWhatsAppDraftContext) return
+    try {
+      const res = await actions.getWhatsAppDraftContext(kase.id, {
+        contactId: selectedContact?.id || null,
+        selectedMessageIds: selectedWaIds,
+        selectedEventIds: selectedLogIds,
+        instruction,
+        existingDraft: draft,
+      })
+      if (res?.preview) setPrivacyPreview(res.preview)
+      setShowPreview(true)
+    } catch (err) {
+      setDraftError(err.message)
+    }
+  }
+
+  const runAiDraft = async (mode) => {
+    if (!actions?.draftWhatsAppReply) return
+    setDraftBusy(true)
+    setDraftError(null)
+    try {
+      const res = await actions.draftWhatsAppReply(kase.id, {
+        contactId: selectedContact?.id || null,
+        selectedMessageIds: selectedWaIds,
+        selectedEventIds: selectedLogIds,
+        language: draftLang,
+        tone,
+        mode,
+        existingDraft: draft,
+        instruction,
+      })
+      if (res?.draft) setDraft(res.draft)
+      setDraftMeta({ aiSource: res?.aiSource, model: res?.model, cautions: res?.cautions ?? [], fallbackReason: res?.fallbackReason })
+      if (res?.preview) setPrivacyPreview(res.preview)
+    } catch (err) {
+      setDraftError(err.message)
+    } finally {
+      setDraftBusy(false)
+    }
+  }
+
+  const effectiveBody = sendMode === 'template' && activeTemplate
+    ? activeTemplate.bodyText.replace(/\{\{(\d+)\}\}/g, (_, idx) => templateVars[Number(idx) - 1]?.trim() || `[#${idx}]`)
+    : draft
+
+  const sendViaWhatsApp = async () => {
+    if (!actions?.sendWhatsAppMessage || !selectedContact || !sendConfirmed) return
+    setSendBusy(true)
+    setSendError(null)
+    setSendNotice(null)
+    try {
+      const vars = activeTemplate
+        ? Array.from({ length: activeTemplate.variableCount || 0 }, (_, i) => templateVars[i]?.trim() || '')
+        : []
+      const res = await actions.sendWhatsAppMessage(kase.id, {
+        contactId: selectedContact.id,
+        requestId: requestIdRef.current,
+        confirmed: true,
+        mode: sendMode,
+        body: effectiveBody,
+        ...(sendMode === 'template' && activeTemplate ? {
+          templateName: activeTemplate.name,
+          templateLanguage: activeTemplate.language,
+          templateVariables: vars,
+        } : {}),
+      })
+      if (res?.outcome === 'failed' || res?.outcome === 'delivery_unknown') {
+        setSendError(res.message?.errorMessage || t(`cases.wa.status.${res.outcome}`))
+      } else {
+        setSendNotice(res?.deduplicated ? t('cases.wa.dedupNotice') : t('cases.wa.acceptedNotice'))
+        if (sendMode === 'freeform') setDraft('')
+      }
+      setReviewOpen(false)
+      setSendConfirmed(false)
+      requestIdRef.current = randomRequestId()
+      await loadThread(selectedContact.id)
+    } catch (err) {
+      setSendError(err.message)
+    } finally {
+      setSendBusy(false)
+    }
+  }
+
+  const submitReconcile = async (msgId) => {
+    if (!actions?.reconcileWhatsAppMessage) return
+    try {
+      await actions.reconcileWhatsAppMessage(kase.id, msgId, { outcome: reconcileOutcome, note: reconcileNote })
+      setReconcileId(null)
+      setReconcileNote('')
+      if (selectedContact?.id) await loadThread(selectedContact.id)
+    } catch (err) {
+      setWaError(err.message)
+    }
+  }
+
+  const submitAck = async (msgId) => {
+    if (!actions?.acknowledgeWhatsAppMessage) return
+    try {
+      await actions.acknowledgeWhatsAppMessage(kase.id, msgId, { note: ackNote })
+      setAckId(null)
+      setAckNote('')
+      if (selectedContact?.id) await loadThread(selectedContact.id)
+    } catch (err) {
+      setWaError(err.message)
+    }
+  }
+
+  const runIntelligence = async () => {
+    if (!actions?.analyzeCommunications) return
+    setIntelBusy(true)
+    setIntelError(null)
+    setIntelSavedNote('')
+    try {
+      const res = await actions.analyzeCommunications(kase.id, {
+        selectedMessageIds: selectedWaIds,
+        selectedEventIds: selectedLogIds,
+        language: draftLang,
+      })
+      setIntelActions((res?.actions ?? []).map((a, idx) => ({
+        ...a,
+        _key: `${idx}-${a.title}`,
+        dueLocal: a.proposedDue ? toLocalInput(a.proposedDue) : '',
+      })))
+      setIntelMeta({ aiSource: res?.aiSource, model: res?.model, fallbackReason: res?.fallbackReason })
+    } catch (err) {
+      setIntelError(err.message)
+    } finally {
+      setIntelBusy(false)
+    }
+  }
+
+  const saveIntelAsCheckpoint = async (item) => {
+    if (!item?.title?.trim()) return
+    const fn = actions?.createCommunicationAction ?? ((id, payload) => actions.addCheckpoint(id, { ...payload, requiredForClosure: false }))
+    if (await run(() => fn(kase.id, { kind: item.kind || 'other', title: item.title.trim(), due: safeIsoOrNull(item.dueLocal) }))) {
+      setIntelActions((list) => list.filter((x) => x._key !== item._key))
+      setIntelSavedNote(t('cases.tab.commsSaveCheckpoint'))
+    }
   }
 
   const startTaskDraft = (sourceText) => {
@@ -1269,135 +1835,457 @@ export function CommunicationsTab({ kase, teams, actions, integrations, focusTar
     }
   }
 
+  const statusReady = Boolean(waLiveStatus?.outboundConfigured)
+  const webhookLive = Boolean(waLiveStatus?.webhookReceiving)
+  const canSendNow = Boolean(
+    !locked &&
+    statusReady &&
+    selectedContact?.whatsappEligible &&
+    selectedContact?.consentStatus === 'granted' &&
+    !selectedContact?.optedOutAt &&
+    (sendMode === 'template' ? Boolean(activeTemplate) : Boolean(selectedContact?.windowOpen)) &&
+    effectiveBody.trim().length > 0,
+  )
+
   return (
     <div className="pt-stack pt-gap16">
-      <div className="pt-row">
-        <div>
-          <h3 className="pt-h3">{t('cases.tab.commsTitle')}</h3>
-          <p className="small muted pt-mt2">{t('cases.tab.commsSub')}</p>
+      {/* 1. Authorised Contacts & WhatsApp Cloud API Conversation */}
+      <section className="pt-section">
+        <div className="pt-row pt-mb12">
+          <div>
+            <h3 className="pt-h3"><Chat16Regular /> {t('cases.wa.title')}</h3>
+            <p className="small muted pt-mt2">{t('cases.wa.sub')}</p>
+          </div>
+          <div className="pt-inline8">
+            <Badge appearance="tint" color={statusReady ? 'success' : 'subtle'}>
+              {statusReady ? t('cases.wa.outboundReady') : t('cases.wa.outboundNotConfigured')}
+            </Badge>
+            <Badge appearance="tint" color={webhookLive ? 'brand' : waLiveStatus?.webhookConfigured ? 'warning' : 'subtle'}>
+              {webhookLive ? t('cases.wa.webhookLive') : waLiveStatus?.webhookConfigured ? t('cases.wa.webhookConfiguredOnly') : t('cases.wa.webhookOffline')}
+            </Badge>
+            {!locked && actions?.createContact && (
+              <Button size="small" appearance="secondary" onClick={() => startContactEdit(null)}>
+                + {t('cases.wa.addContact')}
+              </Button>
+            )}
+          </div>
         </div>
-        {!locked && (
-          <button type="button" className="pt-btn pt-primary" onClick={() => setShowLog((v) => !v)}>
-            <Add12Regular /> {t('cases.comms.log')}
-          </button>
+
+        {!statusReady && (
+          <MessageBar intent="info" className="pt-mb12">
+            <MessageBarBody>{t('cases.wa.setupBanner')}</MessageBarBody>
+          </MessageBar>
         )}
-      </div>
 
-      <div className="pt-filter-tabs" role="group" aria-label="Filter by channel">
-        {[['all', 'All Channels', comms.length], ...channels.map((ch) => [ch, `${ch} (simulated)`, comms.filter((m) => channelKey(m.channel) === ch).length])].map(([key, label, n]) => (
-          <button key={key} type="button" className={`pt-filter-tab ${filter === key ? 'is-active' : ''}`} aria-pressed={filter === key} onClick={() => setFilter(key)}>
-            {label} <span className="pt-count">{n}</span>
-          </button>
-        ))}
-      </div>
+        {contactsError && <ErrorBar error={contactsError} />}
+        {contactsLoading && <Spinner size="tiny" label={t('cases.loading')} />}
 
-      {showLog && !locked && (
-        <div className="pt-box">
-          <h4 className="pt-h4 pt-mb10">{t('cases.comms.log')}</h4>
-          <form className="pt-form" onSubmit={submit}>
-            <div className="pt-grid2">
-              <label className="pt-field"><span className="small muted">{t('cases.comms.channel')}</span>
-                <select className="pt-input" value={form.channel} onChange={set('channel')}>{COMM_CHANNELS.map((c) => <option key={c} value={c}>{c}</option>)}</select>
-              </label>
-              <label className="pt-field"><span className="small muted">{t('cases.comms.direction')}</span>
-                <select className="pt-input" value={form.direction} onChange={set('direction')}>
-                  <option value="outbound">{t('cases.comms.outbound')}</option><option value="inbound">{t('cases.comms.inbound')}</option>
-                </select>
-              </label>
-              <label className="pt-field"><span className="small muted">{t('cases.comms.party')}</span>
-                <input className="pt-input" value={form.party} onChange={set('party')} required />
-              </label>
-              <label className="pt-field"><span className="small muted">{t('cases.tab.commsOutcome')}</span>
-                <select className="pt-input" value={form.outcome} onChange={set('outcome')}>
-                  {COMM_OUTCOMES.map((o) => <option key={o} value={o}>{o || '—'}</option>)}
-                </select>
-              </label>
-            </div>
-            <label className="pt-field"><span className="small muted">{t('cases.comms.summary')}</span>
-              <textarea className="pt-input" rows={2} required value={form.summary} onChange={set('summary')} />
-            </label>
-            <div className="pt-grid2">
-              <label className="pt-field"><span className="small muted">{t('cases.tab.commsCommitment')}</span>
-                <input className="pt-input" value={form.followUpCommitment} onChange={set('followUpCommitment')} maxLength={200} />
-              </label>
-              <label className="pt-field"><span className="small muted">{t('cases.tab.commsCommitDue')}</span>
-                <input type="datetime-local" className="pt-input" value={form.followUpDue} onChange={set('followUpDue')} />
-              </label>
-            </div>
-            {form.followUpCommitment.trim() && (
-              <label className="small"><input type="checkbox" checked={form.createFollowUpCheckpoint} onChange={set('createFollowUpCheckpoint')} /> {t('cases.tab.commsAddCp')}</label>
-            )}
-            {pendingCps.length > 0 && (
-              <label className="pt-field"><span className="small muted">{t('cases.tab.commsResolveCp')}</span>
-                <select className="pt-input" value={form.resolveCheckpointId} onChange={set('resolveCheckpointId')}>
-                  <option value="">—</option>
-                  {pendingCps.map((cp) => <option key={cp.id} value={cp.id}>{cp.title}</option>)}
-                </select>
-              </label>
-            )}
-            <div className="pt-actions-end">
-              <button type="button" className="pt-btn pt-subtle" onClick={() => setShowLog(false)}>{t('cases.common.cancel')}</button>
-              <button type="submit" className="pt-btn pt-primary" disabled={busy || !form.party.trim() || !form.summary.trim()}>{t('cases.comms.save')}</button>
-            </div>
-            <ErrorBar error={error} />
-          </form>
-        </div>
-      )}
+        {contacts.length > 0 && (
+          <div className="pt-wa-contacts" role="tablist" aria-label={t('cases.wa.contacts')}>
+            {contacts.map((c) => {
+              const active = selectedContact?.id === c.id
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`pt-wa-contact-pill${active ? ' is-active' : ''}`}
+                  onClick={() => setSelectedContactId(c.id)}
+                >
+                  <strong>{c.name}</strong>
+                  <span className="pt-tag pt-tag-xs pt-tag-neutral">{t(`cases.wa.contactType.${c.contactType || 'resident'}`)}</span>
+                  {c.unreadCount > 0 && <span className="pt-count">{c.unreadCount}</span>}
+                </button>
+              )
+            })}
+          </div>
+        )}
 
-      <div className="pt-list10">
-        {shown.length === 0 ? <p className="muted small pt-center">{t('cases.noComms')}</p> : shown.map((m) => (
-          <div key={m.id} className="pt-comm">
+        {selectedContact ? (
+          <div className="pt-box pt-mt8 pt-mb12">
             <div className="pt-row">
               <div className="pt-inline8">
-                <span className="pt-tag pt-tag-neutral pt-bold6">{m.channel}</span>
-                <strong className="pt-fs13">{m.party}</strong>
-                {m.outcome && <span className="pt-tag pt-tag-brand">{m.outcome}</span>}
+                <strong className="pt-fs14">{selectedContact.name}</strong>
+                <span className="pt-tag pt-tag-neutral">{revealedPhones[selectedContact.id] || selectedContact.maskedPhone || t('cases.wa.noPhone')}</span>
+                {selectedContact.hasPhone && actions?.revealContactPhone && (
+                  <button type="button" className="pt-btn pt-ghost" onClick={() => revealPhone(selectedContact.id)}>
+                    <Eye16Regular /> {revealedPhones[selectedContact.id] ? t('cases.wa.hidePhone') : t('cases.wa.showPhone')}
+                  </button>
+                )}
               </div>
-              <span className="small muted pt-fs12">{fmtSgDate(m.at, locale)}</span>
+              <div className="pt-inline8">
+                <Badge appearance="tint" color={selectedContact.consentStatus === 'granted' ? 'success' : selectedContact.consentStatus === 'opted_out' ? 'danger' : 'warning'}>
+                  {t(`cases.wa.consent.${selectedContact.consentStatus || 'unknown'}`)}
+                </Badge>
+                <Badge appearance="tint" color={selectedContact.windowOpen ? 'success' : 'warning'}>
+                  {selectedContact.windowOpen ? t('cases.wa.windowOpen') : t('cases.wa.windowClosed')}
+                </Badge>
+                {!locked && actions?.updateContact && (
+                  <button type="button" className="pt-btn pt-ghost" onClick={() => startContactEdit(selectedContact)}>
+                    <Edit16Regular /> {t('cases.ws.edit')}
+                  </button>
+                )}
+              </div>
             </div>
-            <p className="pt-fs13 pt-m0">{m.summary}</p>
-            {m.followUpCommitment && (
-              <p className="small muted pt-m0"><strong>{t('cases.tab.commsCommitment')}:</strong> {m.followUpCommitment}{m.followUpDue ? ` (${fmtSgDate(m.followUpDue, locale)})` : ''}</p>
+            {selectedContact.windowOpenUntil && (
+              <p className="small muted pt-mt4 pt-m0">{t('cases.wa.windowUntil', { time: fmtSgDate(selectedContact.windowOpenUntil, locale) })}</p>
             )}
-            <div className="pt-comm-foot muted">
-              <span>{t('cases.comms.direction')}: <em>{m.direction === 'inbound' ? t('cases.comms.inbound') : t('cases.comms.outbound')}</em></span>
-              {!locked && (
-                <button type="button" className="pt-btn pt-ghost" onClick={() => startTaskDraft(m.summary)}>
-                  <Sparkle12Regular /> {t('cases.tab.commsExtract')}
+          </div>
+        ) : (
+          <p className="small muted pt-mb12">{t('cases.wa.noContacts')}</p>
+        )}
+
+        {showContactForm && !locked && (
+          <form className="pt-box pt-form pt-mb12" onSubmit={saveContact}>
+            <h4 className="pt-h4">{editingContactId ? t('cases.wa.editContact') : t('cases.wa.addContact')}</h4>
+            <div className="pt-grid2">
+              <label className="pt-field"><span className="small muted">{t('cases.wa.contactName')}</span>
+                <input className="pt-input" required value={contactForm.name} onChange={(e) => setContactForm((f) => ({ ...f, name: e.target.value }))} />
+              </label>
+              <label className="pt-field"><span className="small muted">{t('cases.wa.contactTypeLabel')}</span>
+                <select className="pt-input" value={contactForm.contactType} onChange={(e) => setContactForm((f) => ({ ...f, contactType: e.target.value }))}>
+                  <option value="resident">{t('cases.wa.contactType.resident')}</option>
+                  <option value="contractor">{t('cases.wa.contactType.contractor')}</option>
+                  <option value="operational">{t('cases.wa.contactType.operational')}</option>
+                </select>
+              </label>
+              <label className="pt-field"><span className="small muted">{t('cases.wa.phoneE164')}</span>
+                <input className="pt-input" placeholder="+6591234567" value={contactForm.phone} onChange={(e) => setContactForm((f) => ({ ...f, phone: e.target.value }))} />
+              </label>
+              <label className="pt-field"><span className="small muted">{t('cases.wa.consentLabel')}</span>
+                <select className="pt-input" value={contactForm.consentStatus} onChange={(e) => setContactForm((f) => ({ ...f, consentStatus: e.target.value }))}>
+                  <option value="unknown">{t('cases.wa.consent.unknown')}</option>
+                  <option value="granted">{t('cases.wa.consent.granted')}</option>
+                  <option value="declined">{t('cases.wa.consent.declined')}</option>
+                  <option value="opted_out">{t('cases.wa.consent.opted_out')}</option>
+                </select>
+              </label>
+            </div>
+            <label className="small pt-inline8">
+              <input type="checkbox" checked={contactForm.whatsappEligible} onChange={(e) => setContactForm((f) => ({ ...f, whatsappEligible: e.target.checked }))} />
+              {t('cases.wa.eligibleCheck')}
+            </label>
+            <div className="pt-actions-end">
+              <button type="button" className="pt-btn pt-subtle" onClick={() => setShowContactForm(false)}>{t('cases.common.cancel')}</button>
+              <button type="submit" className="pt-btn pt-primary" disabled={contactsLoading || !contactForm.name.trim()}>{t('cases.edit.save')}</button>
+            </div>
+          </form>
+        )}
+
+        {/* Paginated WhatsApp Conversation */}
+        {waError && <ErrorBar error={waError} />}
+        {waHasMore && (
+          <div className="pt-center">
+            <Button size="small" appearance="subtle" disabled={waLoading} onClick={() => loadThread(selectedContact.id, { before: waNextBefore, append: true })}>
+              {t('cases.wa.loadOlder')}
+            </Button>
+          </div>
+        )}
+        <div className="pt-wa-thread" role="log" aria-label={t('cases.wa.thread')}>
+          {waLoading && !waMessages.length && <Spinner size="small" label={t('cases.loading')} />}
+          {!waLoading && waMessages.length === 0 ? (
+            <p className="muted small pt-center pt-m0">{t('cases.wa.noMessages')}</p>
+          ) : waMessages.map((m) => {
+            const st = WA_STATUS_BADGE[m.status] ?? { color: 'subtle', key: 'cases.wa.status.sent' }
+            const selected = selectedWaIds.includes(m.id)
+            return (
+              <article key={m.id} className={`pt-wa-msg ${m.direction === 'inbound' ? 'is-in' : 'is-out'}`}>
+                <div className="pt-row pt-mb4">
+                  <label className="small pt-inline8">
+                    <input type="checkbox" checked={selected} onChange={() => toggleSelection(setSelectedWaIds, m.id)} />
+                    <strong>{m.direction === 'inbound' ? (selectedContact?.name || t('cases.comms.inbound')) : (m.senderLabel || t('cases.comms.outbound'))}</strong>
+                  </label>
+                  <div className="pt-inline8">
+                    <Badge appearance="tint" color={st.color} size="small">{t(st.key)}</Badge>
+                    <span className="small muted">{fmtSgDate(m.createdAt, locale)}</span>
+                  </div>
+                </div>
+                <p className="pt-fs14 pt-m0 pt-wa-body">{m.body}</p>
+                {m.templateName && <span className="small muted">{t('cases.wa.templateTag', { name: m.templateName })}</span>}
+                {m.errorMessage && <p className="small pt-bad pt-mt4 pt-m0">{m.errorMessage}</p>}
+
+                <div className="pt-row pt-mt8">
+                  {m.status === 'delivery_unknown' && !locked && (
+                    reconcileId === m.id ? (
+                      <div className="pt-inline8">
+                        <select className="pt-input pt-select" value={reconcileOutcome} onChange={(e) => setReconcileOutcome(e.target.value)}>
+                          <option value="confirmed_sent">{t('cases.wa.reconcileSent')}</option>
+                          <option value="confirmed_failed">{t('cases.wa.reconcileFailed')}</option>
+                        </select>
+                        <input className="pt-input" placeholder={t('cases.common.reason')} value={reconcileNote} onChange={(e) => setReconcileNote(e.target.value)} />
+                        <button type="button" className="pt-btn pt-primary" disabled={!reconcileNote.trim()} onClick={() => submitReconcile(m.id)}>{t('cases.edit.save')}</button>
+                        <button type="button" className="pt-btn pt-subtle" onClick={() => setReconcileId(null)}>{t('cases.common.cancel')}</button>
+                      </div>
+                    ) : (
+                      <button type="button" className="pt-btn pt-secondary" onClick={() => setReconcileId(m.id)}>
+                        <Warning12Regular /> {t('cases.wa.reconcile')}
+                      </button>
+                    )
+                  )}
+                  {m.direction === 'outbound' && m.status === 'failed' && !locked && (
+                    <button
+                      type="button"
+                      className="pt-btn pt-secondary"
+                      onClick={() => {
+                        if (m.messageMode === 'template' && m.templateName) {
+                          setSendMode('template')
+                          setTemplateName(m.templateName)
+                        } else {
+                          setSendMode('freeform')
+                          setDraft(m.body || '')
+                        }
+                        setSendConfirmed(false)
+                        setReviewOpen(false)
+                        requestIdRef.current = randomRequestId()
+                      }}
+                    >
+                      {t('cases.wa.retryDraft')}
+                    </button>
+                  )}
+                  {m.direction === 'inbound' && !m.acknowledgedAt && !locked && (
+                    ackId === m.id ? (
+                      <div className="pt-inline8">
+                        <input className="pt-input" placeholder={t('cases.wa.ackPlaceholder')} value={ackNote} onChange={(e) => setAckNote(e.target.value)} />
+                        <button type="button" className="pt-btn pt-primary" onClick={() => submitAck(m.id)}>{t('cases.wa.ackConfirm')}</button>
+                        <button type="button" className="pt-btn pt-subtle" onClick={() => setAckId(null)}>{t('cases.common.cancel')}</button>
+                      </div>
+                    ) : (
+                      <button type="button" className="pt-btn pt-secondary" onClick={() => setAckId(m.id)}>
+                        <Checkmark12Regular /> {t('cases.wa.ackBtn')}
+                      </button>
+                    )
+                  )}
+                  {m.acknowledgedAt && (
+                    <span className="small pt-ok"><Checkmark12Regular /> {t('cases.wa.ackedAt', { time: fmtSgDate(m.acknowledgedAt, locale) })}</span>
+                  )}
+                </div>
+              </article>
+            )
+          })}
+        </div>
+
+        {/* AI-Assisted Reply Composer + Human Confirmation */}
+        {!locked && (
+          <div className="pt-box pt-mt12 pt-form">
+            <div className="pt-row">
+              <h4 className="pt-h4"><Sparkle16Regular /> {t('cases.tab.commsDraftTitle')}</h4>
+              <div className="pt-inline8">
+                <select className="pt-input pt-w-auto" aria-label={t('cases.wa.mode')} value={sendMode} onChange={(e) => setSendMode(e.target.value)}>
+                  <option value="freeform" disabled={selectedContact ? !selectedContact.windowOpen : false}>{t('cases.wa.modeFreeform')}</option>
+                  <option value="template">{t('cases.wa.modeTemplate')}</option>
+                </select>
+                <select className="pt-input pt-w-auto" aria-label={t('cases.wa.tone')} value={tone} onChange={(e) => setTone(e.target.value)}>
+                  <option value="professional">{t('cases.wa.tone.professional')}</option>
+                  <option value="friendly">{t('cases.wa.tone.friendly')}</option>
+                  <option value="concise">{t('cases.wa.tone.concise')}</option>
+                  <option value="empathetic">{t('cases.wa.tone.empathetic')}</option>
+                </select>
+                <select className="pt-input pt-w-auto" aria-label={t('cases.wa.lang')} value={draftLang} onChange={(e) => setDraftLang(e.target.value)}>
+                  <option value="en">English</option>
+                  <option value="zh">中文</option>
+                  <option value="ms">Bahasa Melayu</option>
+                  <option value="ta">தமிழ்</option>
+                </select>
+              </div>
+            </div>
+
+            {selectedContact && !selectedContact.windowOpen && sendMode === 'freeform' && (
+              <MessageBar intent="warning">
+                <MessageBarBody>{t('cases.wa.windowClosedHint')}</MessageBarBody>
+              </MessageBar>
+            )}
+
+            {sendMode === 'template' ? (
+              <div className="pt-form">
+                {templatesConfigured && templates.length > 0 ? (
+                  <>
+                    <label className="pt-field"><span className="small muted">{t('cases.wa.templatePick')}</span>
+                      <select className="pt-input" value={templateName} onChange={(e) => setTemplateName(e.target.value)}>
+                        {templates.map((tp) => <option key={`${tp.name}-${tp.language}`} value={tp.name}>{tp.name} ({tp.language})</option>)}
+                      </select>
+                    </label>
+                    {activeTemplate && Array.from({ length: activeTemplate.variableCount || 0 }, (_, idx) => (
+                      <label key={idx} className="pt-field"><span className="small muted">{`{{${idx + 1}}}`}</span>
+                        <input className="pt-input" value={templateVars[idx] ?? ''} onChange={(e) => setTemplateVars((v) => { const n = [...v]; n[idx] = e.target.value; return n })} />
+                      </label>
+                    ))}
+                    {activeTemplate && <div className="pt-section small">{effectiveBody}</div>}
+                  </>
+                ) : (
+                  <p className="small muted pt-m0">{t('cases.wa.noTemplates')}</p>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="pt-inline8">
+                  <input
+                    className="pt-input"
+                    value={instruction}
+                    onChange={(e) => setInstruction(e.target.value)}
+                    placeholder={t('cases.wa.instructionPlaceholder')}
+                    aria-label={t('cases.wa.instructionPlaceholder')}
+                  />
+                  {actions?.draftWhatsAppReply && (
+                    <>
+                      <button type="button" className="pt-btn pt-secondary" disabled={draftBusy} onClick={() => runAiDraft('generate')}>
+                        <Sparkle12Regular /> {draftBusy ? t('cases.wa.drafting') : t('cases.wa.generateReply')}
+                      </button>
+                      <button type="button" className="pt-btn pt-subtle" disabled={draftBusy || !draft.trim()} onClick={() => runAiDraft('rewrite')}>
+                        {t('cases.wa.rewrite')}
+                      </button>
+                      <button type="button" className="pt-btn pt-subtle" disabled={draftBusy || !draft.trim()} onClick={() => runAiDraft('translate')}>
+                        {t('cases.wa.translate')}
+                      </button>
+                    </>
+                  )}
+                </div>
+                <textarea
+                  className="pt-input"
+                  rows={4}
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  aria-label={t('cases.wa.draftLabel')}
+                  placeholder={t('cases.wa.draftPlaceholder')}
+                />
+              </>
+            )}
+
+            {draftError && <ErrorBar error={draftError} />}
+            {draftMeta && (
+              <div className="pt-box small">
+                <div className="pt-row">
+                  <Badge appearance="tint" color={draftMeta.aiSource === 'groq' ? 'brand' : 'subtle'}>
+                    {draftMeta.aiSource === 'groq' ? `${t('cases.tab.briefSourceAi')} (${draftMeta.model || 'Groq'})` : t('cases.tab.briefSourceRule')}
+                  </Badge>
+                  {(privacyPreview || actions?.getWhatsAppDraftContext) && (
+                    <button type="button" className="pt-btn pt-ghost" onClick={loadPrivacyPreview}>
+                      {showPreview ? t('cases.wa.hidePreview') : t('cases.wa.showPreview')}
+                    </button>
+                  )}
+                </div>
+                {draftMeta.fallbackReason && <p className="muted pt-mt4 pt-m0">{draftMeta.fallbackReason}</p>}
+                {(draftMeta.cautions ?? []).map((c, i) => <p key={i} className="pt-warn pt-mt4 pt-m0">• {c}</p>)}
+                {showPreview && privacyPreview && (
+                  <div className="pt-mt8">
+                    <strong>{t('cases.wa.previewIncluded')}:</strong>
+                    <ul className="pt-ul pt-mt2">{privacyPreview.fieldsIncluded.map((x) => <li key={x}>{x}</li>)}</ul>
+                    <strong>{t('cases.wa.previewExcluded')}:</strong>
+                    <ul className="pt-ul pt-mt2">{privacyPreview.exclusionsEnforced.map((x) => <li key={x}>{x}</li>)}</ul>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {sendError && <ErrorBar error={sendError} />}
+            {sendNotice && <MessageBar intent="success"><MessageBarBody>{sendNotice}</MessageBarBody></MessageBar>}
+
+            <div className="pt-row">
+              <div className="pt-inline8">
+                <button type="button" className="pt-btn pt-subtle" disabled={!effectiveBody} onClick={() => copy(effectiveBody)}>
+                  <Copy16Regular /> {t('cases.wa.copy')}
+                </button>
+                {actions?.getWhatsAppDraftContext && !draftMeta && (
+                  <button type="button" className="pt-btn pt-ghost" onClick={loadPrivacyPreview}>
+                    {t('cases.wa.showPreview')}
+                  </button>
+                )}
+              </div>
+              {actions?.sendWhatsAppMessage && (
+                <button type="button" className="pt-btn pt-primary" disabled={!canSendNow || sendBusy} onClick={() => setReviewOpen(true)}>
+                  <Send16Regular /> {t('cases.wa.reviewSend')}
                 </button>
               )}
             </div>
+
+            {reviewOpen && selectedContact && (
+              <div className="pt-section pt-section-warn pt-form">
+                <strong>{t('cases.wa.confirmTitle')}</strong>
+                <p className="small pt-m0">
+                  {t('cases.wa.confirmRecipient')}: <strong>{selectedContact.name}</strong> ({selectedContact.maskedPhone || '—'}) · {sendMode === 'template' ? templateName : t('cases.wa.modeFreeform')}
+                </p>
+                <div className="pt-box small">{effectiveBody}</div>
+                <label className="small pt-inline8">
+                  <input type="checkbox" checked={sendConfirmed} onChange={(e) => setSendConfirmed(e.target.checked)} />
+                  {t('cases.wa.confirmCheck')}
+                </label>
+                <div className="pt-actions-end">
+                  <button type="button" className="pt-btn pt-subtle" onClick={() => setReviewOpen(false)}>{t('cases.common.cancel')}</button>
+                  <button type="button" className="pt-btn pt-primary" disabled={!sendConfirmed || sendBusy} onClick={sendViaWhatsApp}>
+                    <Send16Regular /> {sendBusy ? t('cases.wa.sendingNow') : t('cases.wa.confirmSendNow')}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
-        ))}
-      </div>
+        )}
+      </section>
 
-      <div className="pt-box">
-        <div className="pt-row pt-mb8">
-          <h4 className="pt-h4">{t('cases.tab.commsDraftTitle')}</h4>
-          <button type="button" className="pt-btn pt-secondary" onClick={() => setDraft(draftReply(kase))}><Sparkle12Regular /> Generate Draft</button>
-        </div>
-        <textarea className="pt-input" rows={3} value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Draft reply" />
-        <div className="pt-actions-end pt-mt8">
-          <button type="button" className="pt-btn pt-subtle" disabled={!draft} onClick={() => copy(draft)}><Copy16Regular /> Copy</button>
-        </div>
-      </div>
-
-      <div className="pt-box">
+      {/* 2. Communication Intelligence & Message-to-Action Extraction */}
+      <section className="pt-section">
         <div className="pt-row pt-mb8">
           <div>
-            <h4 className="pt-h4"><Sparkle12Regular /> {t('cases.tab.commsDraftTask')}</h4>
+            <h4 className="pt-h4"><Sparkle16Regular /> {t('cases.tab.commsDraftTask')}</h4>
             <p className="small muted pt-mt2">{t('cases.tab.commsDraftTaskSub')}</p>
           </div>
+          {actions?.analyzeCommunications && (
+            <button
+              type="button"
+              className="pt-btn pt-secondary"
+              disabled={intelBusy || (selectedWaIds.length === 0 && selectedLogIds.length === 0)}
+              onClick={runIntelligence}
+            >
+              <Sparkle12Regular /> {intelBusy ? t('cases.wa.analyzing') : t('cases.wa.analyzeSelected', { n: selectedWaIds.length + selectedLogIds.length })}
+            </button>
+          )}
         </div>
-        <textarea className="pt-input" rows={2} value={taskInput} onChange={(e) => setTaskInput(e.target.value)} aria-label={t('cases.tab.commsDraftTask')} />
+        {intelError && <ErrorBar error={intelError} />}
+        {intelSavedNote && <p className="small pt-ok pt-mb8">{intelSavedNote}</p>}
+        {intelActions.length > 0 && (
+          <div className="pt-list10 pt-mb12">
+            {intelMeta?.fallbackReason && <p className="small muted pt-m0">{intelMeta.fallbackReason}</p>}
+            {intelActions.map((item) => (
+              <div key={item._key} className="pt-box pt-form">
+                <div className="pt-row">
+                  <strong>{item.title}</strong>
+                  <Badge appearance="tint" color="informative" size="small">{item.kind}</Badge>
+                </div>
+                {item.commitment && <p className="small pt-m0">{item.commitment}</p>}
+                <div className="pt-grid2 small muted">
+                  <span><strong>{t('cases.wa.intelParty')}:</strong> {item.responsibleParty || '—'}</span>
+                  <span><strong>{t('cases.wa.intelRefs')}:</strong> {(item.sourceRefs ?? []).join(', ') || '—'}</span>
+                </div>
+                {item.uncertainty && <p className="small pt-warn pt-m0">{t('cases.wa.intelUncertainty')}: {item.uncertainty}</p>}
+                <div className="pt-grid2">
+                  <label className="pt-field"><span className="small muted">{t('cases.create.f.title')}</span>
+                    <input className="pt-input" value={item.title} onChange={(e) => setIntelActions((xs) => xs.map((x) => (x._key === item._key ? { ...x, title: e.target.value } : x)))} />
+                  </label>
+                  <label className="pt-field"><span className="small muted">{t('cases.create.f.deadline')}</span>
+                    <input type="datetime-local" className="pt-input" value={item.dueLocal} onChange={(e) => setIntelActions((xs) => xs.map((x) => (x._key === item._key ? { ...x, dueLocal: e.target.value } : x)))} />
+                  </label>
+                </div>
+                <div className="pt-actions-end">
+                  <button type="button" className="pt-btn pt-subtle" onClick={() => setIntelActions((xs) => xs.filter((x) => x._key !== item._key))}>{t('cases.common.cancel')}</button>
+                  {!locked && (actions?.createCommunicationAction || actions?.addCheckpoint) && (
+                    <button type="button" className="pt-btn pt-primary" disabled={busy || !item.title.trim()} onClick={() => saveIntelAsCheckpoint(item)}>
+                      {t('cases.tab.commsSaveCheckpoint')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <textarea className="pt-input" rows={2} value={taskInput} onChange={(e) => setTaskInput(e.target.value)} aria-label={t('cases.tab.commsDraftTask')} placeholder={t('cases.wa.taskExtractPlaceholder')} />
         <div className="pt-actions-end pt-mt8">
-          <button type="button" className="pt-btn pt-secondary" disabled={!taskInput.trim()} onClick={() => startTaskDraft(taskInput)}>
+          <button type="button" className="pt-btn pt-secondary" disabled={!taskInput.trim() && comms.length === 0 && waMessages.length === 0} onClick={() => startTaskDraft(taskInput || comms[0]?.summary || waMessages.at(-1)?.body || '')}>
             {t('cases.tab.commsExtract')}
           </button>
         </div>
         {draftSavedNote && <p className="small pt-ok pt-mt8">{draftSavedNote}</p>}
         {taskDraft && (
-          <div className="pt-section pt-mt8 pt-form">
+          <div className="pt-box pt-mt8 pt-form">
             <div className="pt-grid2">
               <label className="pt-field"><span className="small muted">{t('cases.create.f.title')}</span>
                 <input className="pt-input" value={taskDraft.title} onChange={(e) => setTaskDraft((d) => ({ ...d, title: e.target.value }))} />
@@ -1438,7 +2326,111 @@ export function CommunicationsTab({ kase, teams, actions, integrations, focusTar
             <ErrorBar error={error} />
           </div>
         )}
-      </div>
+      </section>
+
+      {/* 3. Manual Communication Records & Outstanding Commitments */}
+      <section className="pt-section">
+        <div className="pt-row pt-mb12">
+          <div>
+            <h3 className="pt-h3">{t('cases.tab.commsTitle')}</h3>
+            <p className="small muted pt-mt2">{t('cases.tab.commsSub')}</p>
+          </div>
+          {!locked && (
+            <button type="button" className="pt-btn pt-primary" onClick={() => setShowLog((v) => !v)}>
+              <Add12Regular /> {t('cases.comms.log')}
+            </button>
+          )}
+        </div>
+
+        <div className="pt-filter-tabs pt-mb12" role="group" aria-label={t('cases.comms.filterByChannel')}>
+          {[['all', t('cases.comms.allChannels'), comms.length], ...channels.map((ch) => [ch, ch, comms.filter((m) => channelKey(m.channel) === ch).length])].map(([key, label, n]) => (
+            <button key={key} type="button" className={`pt-filter-tab ${filter === key ? 'is-active' : ''}`} aria-pressed={filter === key} onClick={() => setFilter(key)}>
+              {label} <span className="pt-count">{n}</span>
+            </button>
+          ))}
+        </div>
+
+        {showLog && !locked && (
+          <div className="pt-box pt-mb12">
+            <h4 className="pt-h4 pt-mb10">{t('cases.comms.log')}</h4>
+            <form className="pt-form" onSubmit={submitManualLog}>
+              <div className="pt-grid2">
+                <label className="pt-field"><span className="small muted">{t('cases.comms.channel')}</span>
+                  <select className="pt-input" value={form.channel} onChange={set('channel')}>{COMM_CHANNELS.map((c) => <option key={c} value={c}>{c}</option>)}</select>
+                </label>
+                <label className="pt-field"><span className="small muted">{t('cases.comms.direction')}</span>
+                  <select className="pt-input" value={form.direction} onChange={set('direction')}>
+                    <option value="outbound">{t('cases.comms.outbound')}</option><option value="inbound">{t('cases.comms.inbound')}</option>
+                  </select>
+                </label>
+                <label className="pt-field"><span className="small muted">{t('cases.comms.party')}</span>
+                  <input className="pt-input" value={form.party} onChange={set('party')} required />
+                </label>
+                <label className="pt-field"><span className="small muted">{t('cases.tab.commsOutcome')}</span>
+                  <select className="pt-input" value={form.outcome} onChange={set('outcome')}>
+                    {COMM_OUTCOMES.map((o) => <option key={o} value={o}>{o || '—'}</option>)}
+                  </select>
+                </label>
+              </div>
+              <label className="pt-field"><span className="small muted">{t('cases.comms.summary')}</span>
+                <textarea className="pt-input" rows={2} required value={form.summary} onChange={set('summary')} />
+              </label>
+              <div className="pt-grid2">
+                <label className="pt-field"><span className="small muted">{t('cases.tab.commsCommitment')}</span>
+                  <input className="pt-input" value={form.followUpCommitment} onChange={set('followUpCommitment')} maxLength={200} />
+                </label>
+                <label className="pt-field"><span className="small muted">{t('cases.tab.commsCommitDue')}</span>
+                  <input type="datetime-local" className="pt-input" value={form.followUpDue} onChange={set('followUpDue')} />
+                </label>
+              </div>
+              {form.followUpCommitment.trim() && (
+                <label className="small"><input type="checkbox" checked={form.createFollowUpCheckpoint} onChange={set('createFollowUpCheckpoint')} /> {t('cases.tab.commsAddCp')}</label>
+              )}
+              {pendingCps.length > 0 && (
+                <label className="pt-field"><span className="small muted">{t('cases.tab.commsResolveCp')}</span>
+                  <select className="pt-input" value={form.resolveCheckpointId} onChange={set('resolveCheckpointId')}>
+                    <option value="">—</option>
+                    {pendingCps.map((cp) => <option key={cp.id} value={cp.id}>{cp.title}</option>)}
+                  </select>
+                </label>
+              )}
+              <div className="pt-actions-end">
+                <button type="button" className="pt-btn pt-subtle" onClick={() => setShowLog(false)}>{t('cases.common.cancel')}</button>
+                <button type="submit" className="pt-btn pt-primary" disabled={busy || !form.party.trim() || !form.summary.trim()}>{t('cases.comms.save')}</button>
+              </div>
+              <ErrorBar error={error} />
+            </form>
+          </div>
+        )}
+
+        <div className="pt-list10">
+          {shown.length === 0 ? <p className="muted small pt-center">{t('cases.noComms')}</p> : shown.map((m) => (
+            <div key={m.id} className="pt-comm">
+              <div className="pt-row">
+                <div className="pt-inline8">
+                  <input type="checkbox" checked={selectedLogIds.includes(String(m.id))} onChange={() => toggleSelection(setSelectedLogIds, String(m.id))} aria-label={t('cases.wa.selectLog')} />
+                  <span className="pt-tag pt-tag-neutral pt-bold6">{m.channel}</span>
+                  <strong className="pt-fs13">{m.party}</strong>
+                  {m.outcome && <span className="pt-tag pt-tag-brand">{m.outcome}</span>}
+                </div>
+                <span className="small muted pt-fs12">{fmtSgDate(m.at, locale)}</span>
+              </div>
+              <p className="pt-fs13 pt-m0">{m.summary}</p>
+              {m.followUpCommitment && (
+                <p className="small muted pt-m0"><strong>{t('cases.tab.commsCommitment')}:</strong> {m.followUpCommitment}{m.followUpDue ? ` (${fmtSgDate(m.followUpDue, locale)})` : ''}</p>
+              )}
+              <div className="pt-comm-foot muted">
+                <span>{t('cases.comms.direction')}: <em>{m.direction === 'inbound' ? t('cases.comms.inbound') : t('cases.comms.outbound')}</em></span>
+                {!locked && (
+                  <button type="button" className="pt-btn pt-ghost" onClick={() => startTaskDraft(m.summary)}>
+                    <Sparkle12Regular /> {t('cases.tab.commsExtract')}
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   )
 }

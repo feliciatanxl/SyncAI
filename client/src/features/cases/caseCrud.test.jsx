@@ -303,7 +303,8 @@ describe('Category C full-stack CRUD UI workflows', () => {
     const svc = makeStatefulService(seedCases())
     await render(<CaseActionCentre me={manager} service={svc} />)
 
-    // Radar "Take action" opens Blockers tab with Resolve Blocker form active!
+    // Expand Follow-Up Radar and use "Take action" -> opens Blockers tab with Resolve Blocker form active!
+    await act(async () => document.querySelector('#radar > summary').click())
     await act(async () => byText('.radar-item button', new RegExp(en['cases.act'])).click())
     const resolveBox = [...document.querySelectorAll('[role="dialog"] textarea')].at(-1)
     await setInput(resolveBox, 'Lamp stock arrived and installed')
@@ -471,5 +472,210 @@ describe('Category C full-stack CRUD UI workflows', () => {
     expect(select.disabled).toBe(true)
     expect([...select.options].map((o) => o.textContent)).toEqual([en['cases.reassignEmpty']])
     expect(document.querySelector('[role="dialog"] button[type="submit"]').disabled).toBe(true)
+  })
+
+  it('supports quick filters, open Requires Attention queues, Case Overview landing, WhatsApp AI Composer confirmation gate & stale-response guard', async () => {
+    const svc = makeStatefulService(seedCases())
+    const contacts = [{
+      id: 'ct-1',
+      caseId: 'c1',
+      name: 'Mdm Lim Resident',
+      contactType: 'resident',
+      hasPhone: true,
+      maskedPhone: '+65••••••67',
+      whatsappEligible: true,
+      consentStatus: 'granted',
+      windowOpen: true,
+      unreadCount: 1,
+    }]
+    const messages = [
+      {
+        id: 'wa-1',
+        caseId: 'c1',
+        contactId: 'ct-1',
+        direction: 'inbound',
+        messageMode: 'inbound',
+        body: 'Please arrange technician check tomorrow morning.',
+        status: 'received',
+        matchStatus: 'matched',
+        createdAt: new Date(Date.now() - 3600_000).toISOString(),
+      },
+      {
+        id: 'wa-fail',
+        caseId: 'c1',
+        contactId: 'ct-1',
+        direction: 'outbound',
+        messageMode: 'freeform',
+        body: 'Failed outbound draft text for retry check.',
+        status: 'failed',
+        errorMessage: 'Meta delivery blocked.',
+        matchStatus: 'matched',
+        createdAt: new Date(Date.now() - 1800_000).toISOString(),
+      },
+    ]
+    svc.listContacts = vi.fn(async () => ({ contacts }))
+    svc.listWhatsAppTemplates = vi.fn(async () => ({ configured: false, templates: [] }))
+    svc.listWhatsAppMessages = vi.fn(async () => ({
+      messages,
+      hasMore: false,
+      contacts,
+      whatsappStatus: { outboundConfigured: true, webhookConfigured: true, webhookReceiving: false },
+    }))
+    svc.draftWhatsAppReply = vi.fn(async () => ({
+      draft: 'Hello, we are confirming the technician schedule for CAS-2026-101.',
+      cautions: ['Confirm slot time manually before committing.'],
+      aiSource: 'groq',
+      model: 'openai/gpt-oss-120b',
+      preview: {
+        fieldsIncluded: ['Case CAS-2026-101 · stage: in_progress'],
+        exclusionsEnforced: ['Resident / contact names excluded'],
+      },
+    }))
+    svc.sendWhatsAppMessage = vi.fn(async (_id, payload) => ({
+      deduplicated: false,
+      outcome: 'accepted',
+      message: { id: 'wa-2', direction: 'outbound', body: payload.body, status: 'accepted', createdAt: new Date().toISOString() },
+    }))
+    svc.analyzeCommunications = vi.fn(async () => ({
+      actions: [{ kind: 'appointment', title: 'Confirm morning technician check', commitment: 'Morning check requested', proposedDue: null, responsibleParty: 'Officer', uncertainty: 'Slot unconfirmed', sourceRefs: ['wa:wa-1'] }],
+      aiSource: 'groq',
+      model: 'openai/gpt-oss-120b',
+    }))
+    svc.createCommunicationAction = vi.fn(async (id, body) => svc.addCheckpoint(id, { ...body, requiredForClosure: false }))
+
+    await render(<CaseActionCentre me={manager} service={svc} />)
+
+    // Both Next Up & Follow-Up Radar start closed and open when toggled by the user
+    expect(document.querySelector('#next-up')?.hasAttribute('open')).toBe(false)
+    expect(document.querySelector('#radar')?.hasAttribute('open')).toBe(false)
+    await act(async () => document.querySelector('#next-up > summary').click())
+    await act(async () => document.querySelector('#radar > summary').click())
+    expect(document.querySelector('#next-up')?.hasAttribute('open')).toBe(true)
+    expect(document.querySelector('#radar')?.hasAttribute('open')).toBe(true)
+
+    // Quick views dropdown: "My assigned" narrows to manager's own (0 -> empty match), back to "all" shows CAS-2026-101
+    const quickSelect = document.querySelector(`select[aria-label="${en['cases.quick.label']}"]`)
+    await setInput(quickSelect, 'mine')
+    expect(el.textContent).toContain(en['cases.noMatch'])
+    await setInput(quickSelect, 'all')
+    expect(el.querySelector('tbody').textContent).toContain('CAS-2026-101')
+
+    // Opening a case lands on Case Overview by default
+    await act(async () => byText('tr', /CAS-2026-101/).click())
+    expect(document.body.textContent).toContain(en['cases.overview.summaryTitle'])
+    expect(document.body.textContent).toContain(en['cases.overview.nextActionLabel'])
+
+    // Open Communications -> verifies status distinction + failed retry loader -> Groq Reply Composer -> 2-step confirmation -> WhatsApp send -> Communication Intelligence
+    await act(async () => byText('[role="tab"]', en['cases.d.comms']).click())
+    expect(document.body.textContent).toContain('Mdm Lim Resident')
+    expect(document.body.textContent).toContain('+65••••••67')
+    expect(document.body.textContent).toContain(en['cases.wa.webhookConfiguredOnly'])
+
+    // Clicking "Load to retry" on a failed outbound bubble populates the editable composer safely without auto-sending
+    await act(async () => byText('[role="dialog"] button', new RegExp(`^${en['cases.wa.retryDraft']}$`)).click())
+    const composerBox = document.querySelector(`[aria-label="${en['cases.wa.draftLabel']}"]`)
+    expect(composerBox.value).toBe('Failed outbound draft text for retry check.')
+    expect(svc.sendWhatsAppMessage).not.toHaveBeenCalled()
+
+    await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.wa.generateReply'])).click())
+    expect(svc.draftWhatsAppReply).toHaveBeenCalled()
+    expect(document.body.textContent).toContain('Confirm slot time manually before committing.')
+    await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.wa.showPreview'])).click())
+    expect(document.body.textContent).toContain('Case CAS-2026-101')
+
+    // Open Review & Send gate
+    await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.wa.reviewSend'])).click())
+    const confirmCheckbox = [...document.querySelectorAll('[role="dialog"] input[type="checkbox"]')].find((cb) =>
+      cb.closest('label')?.textContent?.includes(en['cases.wa.confirmCheck']))
+    expect(confirmCheckbox.checked).toBe(false)
+    await act(async () => confirmCheckbox.click())
+    await act(async () => byText('[role="dialog"] button', new RegExp(`^${en['cases.wa.confirmSendNow']}$`)).click())
+    expect(svc.sendWhatsAppMessage).toHaveBeenCalledWith('c1', expect.objectContaining({
+      contactId: 'ct-1',
+      confirmed: true,
+      mode: 'freeform',
+    }))
+
+    // Select inbound message checkbox for Communication Intelligence & save extracted checkpoint
+    const msgCheckbox = [...document.querySelectorAll('.pt-wa-msg input[type="checkbox"]')][0]
+    await act(async () => msgCheckbox.click())
+    await act(async () => byText('[role="dialog"] button', /Analyse selected/).click())
+    expect(svc.analyzeCommunications).toHaveBeenCalledWith('c1', expect.objectContaining({ selectedMessageIds: ['wa-1'] }))
+    await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.tab.commsSaveCheckpoint'])).click())
+    expect(svc.createCommunicationAction).toHaveBeenCalledWith('c1', expect.objectContaining({ kind: 'appointment', title: 'Confirm morning technician check' }))
+  }, 15_000)
+
+  it('protects against stale list responses when switching accounts/services', async () => {
+    let resolveSlow
+    const slowService = {
+      mode: 'api',
+      list: () => new Promise((r) => { resolveSlow = r }),
+    }
+    const fastService = {
+      mode: 'api',
+      list: async () => ({
+        cases: [{ id: 'fast-1', number: 'FAST-001', teamId: 't2', ownerId: 'u2', title: 'Fresh Officer Case', category: 'Admin', urgency: 'low', stage: 'open', deadline: '2030-01-01T00:00:00Z', blockers: [], checkpoints: [], evidence: [], timeline: [], communications: [], history: [] }],
+        officers: [{ id: 'u2', name: 'Officer Two' }],
+        managedOfficerIds: [],
+        teams: [],
+        categories: ['Admin'],
+        integrations: {},
+      }),
+    }
+    await render(<CaseActionCentre me={member} service={slowService} />)
+    await render(<CaseActionCentre me={{ ...member, id: 'u2' }} service={fastService} />)
+    expect(el.textContent).toContain('FAST-001')
+
+    // Late resolution from previous account's service MUST be ignored!
+    await act(async () => resolveSlow?.({
+      cases: [{ id: 'stale-1', number: 'STALE-999', teamId: 't1', ownerId: 'u1', title: 'Leaked Prior User Case', category: 'Admin', urgency: 'critical', stage: 'open', deadline: '2030-01-01T00:00:00Z', blockers: [], checkpoints: [], evidence: [], timeline: [], communications: [], history: [] }],
+      officers: [{ id: 'u1', name: 'Prior Officer' }],
+      managedOfficerIds: [],
+      teams: [],
+      categories: ['Admin'],
+      integrations: {},
+    }))
+    expect(el.textContent).toContain('FAST-001')
+    expect(el.textContent).not.toContain('STALE-999')
+  })
+
+  it('live-syncs table and Kanban automatically without a manual Refresh button and keeps current rows on transient poll error', async () => {
+    const initial = seedCases()
+    const svc = makeStatefulService(initial)
+    const onCasesChanged = vi.fn()
+    vi.useFakeTimers()
+    try {
+      await render(<CaseActionCentre me={manager} service={svc} onCasesChanged={onCasesChanged} />)
+
+      expect(byText('button', en['cases.refresh'])).toBeUndefined()
+      expect(el.textContent).toContain('CAS-2026-101')
+      expect(onCasesChanged).not.toHaveBeenCalled()
+
+      await act(async () => byText('[role="tab"]', en['cases.viewBoard']).click())
+      expect(el.textContent).toContain('Corridor lighting fault')
+
+      svc.list.mockResolvedValueOnce({
+        cases: [
+          { ...initial[0], title: 'Live updated lighting fault', updatedAt: '2030-01-01T00:05:00Z' },
+          initial[1],
+        ],
+        archivedCount: 0,
+        officers,
+        managedOfficerIds: ['u1', 'u2', 'm1'],
+        teams,
+        categories: ['Maintenance'],
+        integrations: { tasksApi: false, approvalsApi: false, rippleApi: false },
+      })
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+      expect(el.textContent).toContain('Live updated lighting fault')
+      expect(onCasesChanged).toHaveBeenCalledTimes(1)
+
+      svc.list.mockRejectedValueOnce(new ApiError(503, { message: 'Temporary database wake-up' }))
+      await act(async () => { window.dispatchEvent(new Event('focus')) })
+      expect(el.textContent).toContain('Live updated lighting fault')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

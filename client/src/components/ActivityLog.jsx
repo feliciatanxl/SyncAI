@@ -19,6 +19,8 @@ const CATEGORIES = {
     'case_blocker_added', 'case_blocker_updated', 'case_blocker_resolved', 'case_blocker_withdrawn',
     'case_checkpoint_added', 'case_checkpoint_updated', 'case_checkpoint_completed', 'case_checkpoint_reopened', 'case_checkpoint_withdrawn',
     'case_evidence_added', 'case_evidence_updated', 'case_evidence_verified', 'case_evidence_rejected', 'case_evidence_withdrawn',
+    'case_contact_saved', 'case_whatsapp_submitted', 'case_whatsapp_failed', 'case_whatsapp_uncertain',
+    'case_whatsapp_reconciled', 'case_whatsapp_acknowledged', 'case_whatsapp_unmatched_assigned', 'case_communication_action_created',
   ],
   ai: ['assistant_helpful', 'assistant_not_helpful', 'assistant_blocked', 'assistant_masked'],
 }
@@ -50,6 +52,14 @@ const ICON = {
   case_evidence_verified: <Checkmark20Regular />,
   case_evidence_rejected: <DismissCircle20Regular />,
   case_evidence_withdrawn: <DismissCircle20Regular />,
+  case_contact_saved: <Chat20Regular />,
+  case_whatsapp_submitted: <Chat20Regular />,
+  case_whatsapp_failed: <DismissCircle20Regular />,
+  case_whatsapp_uncertain: <DismissCircle20Regular />,
+  case_whatsapp_reconciled: <Checkmark20Regular />,
+  case_whatsapp_acknowledged: <Checkmark20Regular />,
+  case_whatsapp_unmatched_assigned: <Chat20Regular />,
+  case_communication_action_created: <Add20Regular />,
   approved: <Checkmark20Regular />,
   declined: <DismissCircle20Regular />,
   role_changed: <PersonEdit20Regular />,
@@ -74,6 +84,10 @@ const TONE = {
   case_archived: 'tone-bad', case_restored: 'tone-good', case_stage_changed: 'tone-info',
   case_blocker_resolved: 'tone-good', case_checkpoint_completed: 'tone-good',
   case_evidence_verified: 'tone-good', case_evidence_rejected: 'tone-bad',
+  case_contact_saved: 'tone-info', case_whatsapp_submitted: 'tone-good',
+  case_whatsapp_failed: 'tone-bad', case_whatsapp_uncertain: 'tone-bad',
+  case_whatsapp_reconciled: 'tone-info', case_whatsapp_acknowledged: 'tone-good',
+  case_whatsapp_unmatched_assigned: 'tone-info', case_communication_action_created: 'tone-info',
 }
 const PAGE = 50
 

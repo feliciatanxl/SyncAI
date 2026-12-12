@@ -9,13 +9,13 @@ export default function FollowUpRadar({ findings, now, onOpen, onAct }) {
   const t = useT()
   const [open, setOpen] = useState(null)
   const [all, setAll] = useState(false)
-  const shown = all ? findings : findings.slice(0, 3)
+  const shown = all ? findings : findings.slice(0, 2)
   return (
     <details id="radar" className="panel case-radar case-collapsible">
       <summary className="panel-head">
         <h2 id="radar-h"><Radar20Regular /> {t('cases.radar.title')} <CountBadge n={findings.length} urgent /></h2>
       </summary>
-      <p className="muted small">{t('cases.radar.lead')}</p>
+      <p className="muted small case-queue-note">{t('cases.radar.lead')}</p>
       {findings.length === 0 ? <p className="empty">{t('cases.radar.empty')}</p> : (
         <ul className="radar-list">
           {shown.map((f) => (
@@ -52,10 +52,10 @@ export default function FollowUpRadar({ findings, now, onOpen, onAct }) {
           ))}
         </ul>
       )}
-      {findings.length > 3 && (
+      {findings.length > 2 && (
         <div className="radar-more-wrap">
-          <Button appearance="subtle" className="radar-more" icon={all ? <ChevronUp16Regular /> : <ChevronDown16Regular />} iconPosition="after" onClick={() => setAll(!all)} aria-expanded={all}>
-            {all ? t('cases.radar.less') : t('cases.radar.all')}
+          <Button appearance="subtle" size="small" className="radar-more" icon={all ? <ChevronUp16Regular /> : <ChevronDown16Regular />} iconPosition="after" onClick={() => setAll(!all)} aria-expanded={all}>
+            {all ? t('cases.radar.less') : t('cases.radar.allCount', { n: findings.length })}
           </Button>
         </div>
       )}

@@ -120,9 +120,9 @@ describe('demo adapter', () => {
     await expect(s.moveStage('demo-case-001', 'ready_for_closure')).rejects.toThrow(/blocker/)
   })
 
-  it('labels logged communications as simulated', async () => {
+  it('records logged communications with honest channel label', async () => {
     const s = createDemoCaseService(member)
     const c = await s.logCommunication('demo-case-001', { channel: 'Phone', direction: 'outbound', party: 'Resident', summary: 'Gave update' })
-    expect(c.communications.at(-1).channel).toBe('Phone (simulated)')
+    expect(c.communications.at(-1).channel).toBe('Phone')
   })
 })

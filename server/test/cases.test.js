@@ -86,7 +86,7 @@ describe('Case API (PostgreSQL)', { skip }, () => {
 
   beforeEach(async () => {
     sentToGroq = null
-    await pool.query('TRUNCATE user_notification_reads, case_evidence_files, case_history, case_events, case_evidence, case_checkpoints, case_blockers, case_contacts, cases, team_memberships, teams, activity, users CASCADE')
+    await pool.query('TRUNCATE user_notification_reads, whatsapp_webhook_events, case_whatsapp_messages, case_evidence_files, case_history, case_events, case_evidence, case_checkpoints, case_blockers, case_contacts, cases, team_memberships, teams, activity, users CASCADE')
     const user = async (name, role, status = 'active') => {
       ids[name] = (await q(`INSERT INTO users (tenant_id, object_id, email, display_name, role, status) VALUES ('t', $1, $2, $1, $3, $4) RETURNING id`, [name, `${name}@example.test`, role, status]))[0].id
     }
@@ -125,6 +125,7 @@ describe('Case API (PostgreSQL)', { skip }, () => {
       { version: 1, name: 'case_action_centre_v1' },
       { version: 2, name: 'activity_event_idempotency' },
       { version: 3, name: 'case_action_centre_v2_crud' },
+      { version: 4, name: 'whatsapp_communication_intelligence' },
     ])
     assert.equal((await q('SELECT count(*)::int AS n FROM users'))[0].n, 9)
   })

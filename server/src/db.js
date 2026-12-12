@@ -1,7 +1,8 @@
 import pg from 'pg'
 import { eventsForChange } from './activity.js'
 import { RuleError, checkPlacement, staleKinds } from './teams.js'
-import { CASE_SCHEMA, CASE_SCHEMA_V2 } from './cases.js'
+import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4 } from './cases.js'
+export { DEFAULT_DB_RETRY, isTransientConnectionError, retryTransientDbOperation, runTransactionBeforeBeginRetry } from './dbRetry.js'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -83,6 +84,7 @@ export const MIGRATIONS = [
     CREATE UNIQUE INDEX IF NOT EXISTS activity_event_once ON activity (actor_id, action, event_id);
   ` },
   { version: 3, name: 'case_action_centre_v2_crud', sql: CASE_SCHEMA_V2 },
+  { version: 4, name: 'whatsapp_communication_intelligence', sql: CASE_SCHEMA_V4 },
 ]
 
 async function applyMigrations(pool) {
@@ -132,7 +134,7 @@ export async function migrate(pool, { maxRetries = 4, retryDelayMs = 1200 } = {}
 // Tables (and later-added columns) the API needs. Checked read-only when the server won't migrate the database itself.
 const REQUIRED_TABLES = ['users', 'activity', 'teams', 'team_memberships', 'schema_migrations',
   'cases', 'case_contacts', 'case_blockers', 'case_checkpoints', 'case_evidence', 'case_evidence_files',
-  'case_events', 'case_history', 'user_notification_reads']
+  'case_events', 'case_history', 'user_notification_reads', 'case_whatsapp_messages', 'whatsapp_webhook_events']
 const REQUIRED_COLUMNS = [
   ['users', 'last_active_at'],
   ['cases', 'follow_up_due'],
@@ -145,6 +147,11 @@ const REQUIRED_COLUMNS = [
   ['case_checkpoints', 'withdrawn_at'],
   ['case_evidence', 'withdrawn_at'],
   ['case_events', 'outcome'],
+  ['case_contacts', 'id'],
+  ['case_contacts', 'phone_e164'],
+  ['case_contacts', 'whatsapp_eligible'],
+  ['case_contacts', 'consent_status'],
+  ['case_events', 'acknowledged_at'],
 ]
 
 // Read-only start-up check for a database this server doesn't migrate: only SELECTs, no locks, no writes.

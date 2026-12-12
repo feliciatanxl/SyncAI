@@ -7,6 +7,8 @@ export const ACTIONS = [
   'case_blocker_added', 'case_blocker_updated', 'case_blocker_resolved', 'case_blocker_withdrawn',
   'case_checkpoint_added', 'case_checkpoint_updated', 'case_checkpoint_completed', 'case_checkpoint_reopened', 'case_checkpoint_withdrawn',
   'case_evidence_added', 'case_evidence_updated', 'case_evidence_verified', 'case_evidence_rejected', 'case_evidence_withdrawn',
+  'case_contact_saved', 'case_whatsapp_submitted', 'case_whatsapp_failed', 'case_whatsapp_uncertain',
+  'case_whatsapp_reconciled', 'case_whatsapp_acknowledged', 'case_whatsapp_unmatched_assigned', 'case_communication_action_created',
   'assistant_helpful', 'assistant_not_helpful', 'assistant_blocked', 'assistant_masked',
 ]
 

@@ -57,6 +57,22 @@ export function createApiCaseService(getToken) {
     generateBrief: (id, language) => call(`/cases/${encodeURIComponent(id)}/brief`, 'POST', { language }),
     listNotifications: () => call('/notifications', 'GET'),
     markNotificationsRead: (ids) => call('/notifications/read', 'POST', { ids }),
+    getWhatsAppStatus: () => call('/whatsapp/status', 'GET'),
+    listUnmatchedMessages: () => call('/whatsapp/unmatched', 'GET'),
+    assignUnmatchedMessage: (messageId, body) => call(`/whatsapp/unmatched/${encodeURIComponent(messageId)}/assign`, 'POST', body),
+    listContacts: (caseId) => call(`/cases/${encodeURIComponent(caseId)}/contacts`, 'GET'),
+    createContact: (caseId, body) => call(`/cases/${encodeURIComponent(caseId)}/contacts`, 'POST', body),
+    updateContact: (caseId, contactId, body) => call(`/cases/${encodeURIComponent(caseId)}/contacts/${encodeURIComponent(contactId)}`, 'PATCH', body),
+    revealContactPhone: (caseId, contactId) => call(`/cases/${encodeURIComponent(caseId)}/contacts/${encodeURIComponent(contactId)}/phone`, 'POST', {}),
+    listWhatsAppMessages: (caseId, params = {}) => call(`/cases/${encodeURIComponent(caseId)}/whatsapp/messages${queryString(params)}`, 'GET'),
+    listWhatsAppTemplates: (caseId, force = false) => call(`/cases/${encodeURIComponent(caseId)}/whatsapp/templates${force ? '?refresh=1' : ''}`, 'GET'),
+    getWhatsAppDraftContext: (caseId, body) => call(`/cases/${encodeURIComponent(caseId)}/whatsapp/draft-context`, 'POST', body),
+    draftWhatsAppReply: (caseId, body) => call(`/cases/${encodeURIComponent(caseId)}/whatsapp/draft`, 'POST', body),
+    sendWhatsAppMessage: (caseId, body) => call(`/cases/${encodeURIComponent(caseId)}/whatsapp/send`, 'POST', body),
+    reconcileWhatsAppMessage: (caseId, messageId, body) => call(`/cases/${encodeURIComponent(caseId)}/whatsapp/messages/${encodeURIComponent(messageId)}/reconcile`, 'POST', body),
+    acknowledgeWhatsAppMessage: (caseId, messageId, body) => call(`/cases/${encodeURIComponent(caseId)}/whatsapp/messages/${encodeURIComponent(messageId)}/acknowledge`, 'POST', body),
+    analyzeCommunications: (caseId, body) => call(`/cases/${encodeURIComponent(caseId)}/communications/analyze`, 'POST', body),
+    createCommunicationAction: (caseId, body) => call(`/cases/${encodeURIComponent(caseId)}/communications/action`, 'POST', body),
     decideRequest: (id, approve, note) => call(`/cases/${encodeURIComponent(id)}/request/decision`, 'POST', { approve, note }),
     requestReassignment: (id, toOfficerId, reason) => call(`/cases/${encodeURIComponent(id)}/reassignment`, 'POST', { toOfficerId, reason }),
   }
@@ -99,15 +115,21 @@ export function createDemoCaseService(me, now = () => new Date()) {
       return Promise.resolve(structuredClone({
         cases: list,
         archivedCount: cases.filter((c) => Boolean(c.archivedAt)).length,
+        unmatchedWhatsappCount: 0,
+        whatsappStatus: { enabled: false, outboundConfigured: false, templatesConfigured: false, webhookConfigured: false, webhookReceiving: false, allowlistActive: false, allowlistCount: 0, apiVersion: 'v22.0', retentionDays: 180 },
         officers,
         managedOfficerIds,
         integrations: { tasksApi: false, approvalsApi: true, rippleApi: false },
       }))
     },
+    get: (id) => {
+      const found = cases.find((x) => x.id === id)
+      return found ? Promise.resolve(structuredClone(found)) : Promise.reject(new Error('Case not found.'))
+    },
     addNote: (id, text) => update(id, (c) => (log(c, 'Progress note', requireText(text, 'A note'), 'Manual note'), c)),
     logCommunication: (id, entry) => update(id, (c) => {
       c.communications.push({
-        id: nextId('cm'), at: now().toISOString(), channel: `${entry.channel} (simulated)`, direction: entry.direction,
+        id: nextId('cm'), at: now().toISOString(), channel: `${entry.channel}`, direction: entry.direction,
         party: entry.party, summary: requireText(entry.summary, 'A summary'), outcome: entry.outcome || null,
         followUpCommitment: entry.followUpCommitment || null, followUpDue: entry.followUpDue || null,
       })
@@ -193,6 +215,18 @@ export function createDemoCaseService(me, now = () => new Date()) {
     completeCheckpoint: (id, checkpointId, { completed = true, notes = '' }) => update(id, (c) => {
       const cp = c.checkpoints.find((x) => x.id === checkpointId)
       if (cp) { cp.completed = completed; cp.completionNotes = notes; cp.completedAt = completed ? now().toISOString() : null }
+      return c
+    }),
+    getWhatsAppStatus: () => Promise.resolve({ enabled: false, outboundConfigured: false, templatesConfigured: false, webhookConfigured: false, webhookReceiving: false, allowlistActive: false, allowlistCount: 0, apiVersion: 'v22.0', retentionDays: 180 }),
+    listUnmatchedMessages: () => Promise.resolve({ messages: [] }),
+    listContacts: (id) => {
+      const c = cases.find((x) => x.id === id)
+      return Promise.resolve({ contacts: c?.resident ? [{ id: `ct-${id}`, caseId: id, name: c.resident.name, contactType: 'resident', hasPhone: false, maskedPhone: '', whatsappEligible: false, consentStatus: 'unknown', windowOpen: false, unreadCount: 0 }] : [] })
+    },
+    listWhatsAppMessages: () => Promise.resolve({ messages: [], hasMore: false, nextBefore: null, contacts: [], whatsappStatus: { enabled: false, outboundConfigured: false, webhookReceiving: false } }),
+    listWhatsAppTemplates: () => Promise.resolve({ configured: false, templates: [] }),
+    createCommunicationAction: (id, fields) => update(id, (c) => {
+      c.checkpoints.push({ id: nextId('cp'), kind: fields.kind || 'other', title: fields.title, due: fields.due || null, requiredForClosure: false, requiresManager: false, completed: false })
       return c
     }),
   }

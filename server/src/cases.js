@@ -4,12 +4,14 @@
 // (see app.js) and also have no scope below. Out-of-scope cases answer 404, so their existence isn't revealed.
 // Each change and its audit row are written in one transaction. Nothing here calls Groq directly.
 import { RuleError } from './teams.js'
+import { DEFAULT_DB_RETRY, runTransactionBeforeBeginRetry } from './dbRetry.js'
 import {
   STAGES, URGENCIES, activeBlockers, activeCheckpoints, activeEvidence,
   caseStage, checkArchive, checkTransition, closureGaps, wouldCreateCheckpointCycle,
 } from './caseRules.js'
 import { validateEvidenceFile } from './evidenceFiles.js'
 import { redact } from './guardrails.js'
+import { createCaseCommsStore } from './caseComms.js'
 
 export const CASE_SCHEMA = `
 -- Operational cases. Resident contact details live in case_contacts, not here.
@@ -184,6 +186,106 @@ CREATE TABLE IF NOT EXISTS user_notification_reads (
 );
 `
 
+export const CASE_SCHEMA_V4 = `
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS id UUID NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS contact_type TEXT NOT NULL DEFAULT 'resident';
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS phone_e164 TEXT;
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS whatsapp_eligible BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS consent_status TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS consent_recorded_at TIMESTAMPTZ;
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS consent_recorded_by UUID REFERENCES users (id) ON DELETE SET NULL;
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS consent_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS opted_out_at TIMESTAMPTZ;
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS opt_out_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES users (id) ON DELETE SET NULL;
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
+DO $$
+DECLARE pk_name TEXT;
+BEGIN
+  SELECT c.conname INTO pk_name
+  FROM pg_constraint c
+  JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+  WHERE c.conrelid = 'case_contacts'::regclass AND c.contype = 'p' AND a.attname = 'case_id';
+  IF pk_name IS NOT NULL THEN
+    EXECUTE format('ALTER TABLE case_contacts DROP CONSTRAINT %I', pk_name);
+    ALTER TABLE case_contacts ADD PRIMARY KEY (id);
+  END IF;
+END $$;
+
+ALTER TABLE case_contacts DROP CONSTRAINT IF EXISTS case_contacts_type_check;
+ALTER TABLE case_contacts ADD CONSTRAINT case_contacts_type_check CHECK (contact_type IN ('resident', 'contractor', 'operational'));
+ALTER TABLE case_contacts DROP CONSTRAINT IF EXISTS case_contacts_consent_check;
+ALTER TABLE case_contacts ADD CONSTRAINT case_contacts_consent_check CHECK (consent_status IN ('unknown', 'granted', 'declined', 'opted_out'));
+ALTER TABLE case_contacts DROP CONSTRAINT IF EXISTS case_contacts_phone_check;
+ALTER TABLE case_contacts ADD CONSTRAINT case_contacts_phone_check CHECK (phone_e164 IS NULL OR phone_e164 ~ '^\\+[1-9][0-9]{7,14}$');
+CREATE INDEX IF NOT EXISTS case_contacts_case ON case_contacts (case_id);
+CREATE UNIQUE INDEX IF NOT EXISTS case_contacts_case_phone ON case_contacts (case_id, phone_e164) WHERE phone_e164 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS case_contacts_phone ON case_contacts (phone_e164) WHERE phone_e164 IS NOT NULL;
+
+ALTER TABLE case_events ADD COLUMN IF NOT EXISTS contact_id UUID REFERENCES case_contacts (id) ON DELETE SET NULL;
+ALTER TABLE case_events ADD COLUMN IF NOT EXISTS acknowledged_at TIMESTAMPTZ;
+ALTER TABLE case_events ADD COLUMN IF NOT EXISTS acknowledged_by UUID REFERENCES users (id) ON DELETE SET NULL;
+ALTER TABLE case_events ADD COLUMN IF NOT EXISTS acknowledgement_note TEXT;
+
+CREATE TABLE IF NOT EXISTS case_whatsapp_messages (
+  id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  case_id              UUID REFERENCES cases (id) ON DELETE CASCADE,
+  contact_id           UUID REFERENCES case_contacts (id) ON DELETE SET NULL,
+  direction            TEXT NOT NULL CHECK (direction IN ('outbound', 'inbound')),
+  message_mode         TEXT NOT NULL DEFAULT 'freeform' CHECK (message_mode IN ('freeform', 'template', 'inbound')),
+  template_name        TEXT,
+  template_language    TEXT,
+  body                 TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 4096),
+  status               TEXT NOT NULL CHECK (status IN ('sending', 'accepted', 'sent', 'delivered', 'read', 'failed', 'delivery_unknown', 'received')),
+  match_status         TEXT NOT NULL DEFAULT 'matched' CHECK (match_status IN ('matched', 'unmatched', 'dismissed')),
+  candidate_case_ids   UUID[] NOT NULL DEFAULT '{}',
+  client_request_id    UUID,
+  provider_message_id  TEXT,
+  sender_user_id       UUID REFERENCES users (id) ON DELETE SET NULL,
+  sender_label         TEXT NOT NULL DEFAULT '',
+  from_phone_e164      TEXT,
+  to_phone_e164        TEXT,
+  error_code           TEXT,
+  error_message        TEXT,
+  sent_at              TIMESTAMPTZ,
+  delivered_at         TIMESTAMPTZ,
+  read_at              TIMESTAMPTZ,
+  failed_at            TIMESTAMPTZ,
+  status_updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  staff_read_at        TIMESTAMPTZ,
+  staff_read_by        UUID REFERENCES users (id) ON DELETE SET NULL,
+  acknowledged_at      TIMESTAMPTZ,
+  acknowledged_by      UUID REFERENCES users (id) ON DELETE SET NULL,
+  acknowledgement_note TEXT,
+  reconciled_at        TIMESTAMPTZ,
+  reconciled_by        UUID REFERENCES users (id) ON DELETE SET NULL,
+  reconcile_note       TEXT,
+  retain_until         TIMESTAMPTZ NOT NULL DEFAULT (now() + interval '180 days'),
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS case_wa_request_once ON case_whatsapp_messages (case_id, client_request_id) WHERE case_id IS NOT NULL AND client_request_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS case_wa_provider_msg_once ON case_whatsapp_messages (provider_message_id) WHERE provider_message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS case_wa_case_created ON case_whatsapp_messages (case_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS case_wa_contact_created ON case_whatsapp_messages (contact_id, direction, created_at DESC);
+CREATE INDEX IF NOT EXISTS case_wa_unmatched ON case_whatsapp_messages (match_status, created_at DESC) WHERE match_status = 'unmatched';
+
+CREATE TABLE IF NOT EXISTS whatsapp_webhook_events (
+  id                  BIGSERIAL PRIMARY KEY,
+  dedup_key           TEXT NOT NULL UNIQUE CHECK (length(dedup_key) BETWEEN 1 AND 240),
+  event_type          TEXT NOT NULL CHECK (event_type IN ('message', 'status', 'other')),
+  provider_message_id TEXT,
+  phone_number_id     TEXT,
+  business_account_id TEXT,
+  event_timestamp     TIMESTAMPTZ,
+  processing_status   TEXT NOT NULL CHECK (processing_status IN ('processed', 'unmatched', 'ignored', 'out_of_order')),
+  detail_code         TEXT,
+  received_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS wa_webhook_received ON whatsapp_webhook_events (received_at DESC);
+`
+
 export const CHANNELS = ['Phone', 'Email', 'SMS', 'In person', 'WhatsApp (manual)', 'Teams (manual)', 'Telegram (manual)']
 export const CATEGORIES = ['Inspection', 'Maintenance', 'Resident Feedback', 'Contractor', 'Admin', 'Cleaning', 'Horticulture']
 export const PARTY_TYPES = ['resident', 'contractor', 'agency', 'internal']
@@ -287,7 +389,7 @@ const formatDuration = (minutes) => {
   return `${m} min`
 }
 
-export function createCaseStore(pool) {
+export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefined } = {}) {
   async function transaction(fn) {
     const client = await pool.connect()
     try {
@@ -303,11 +405,15 @@ export function createCaseStore(pool) {
     }
   }
 
-  async function hydrate(db, rows) {
+  async function hydrate(db, rows, { summaryOnly = false } = {}) {
     if (!rows.length) return []
     const ids = rows.map((r) => r.id)
     const q = async (sql) => (await db.query(sql, [ids])).rows
-    const contacts = await q('SELECT case_id AS "caseId", name FROM case_contacts WHERE case_id = ANY($1)')
+    const contacts = await q(
+      `SELECT id, case_id AS "caseId", name, contact_type AS "contactType"
+       FROM case_contacts WHERE case_id = ANY($1)
+       ORDER BY CASE contact_type WHEN 'resident' THEN 0 WHEN 'contractor' THEN 1 ELSE 2 END, created_at, id`,
+    )
     const blockers = await q(`SELECT id, case_id AS "caseId", title, responsible_party AS "responsibleParty", party_type AS "partyType",
       due, resolved, recorded_at AS "recordedAt", resolved_at AS "resolvedAt", suggested_action AS "suggestedAction",
       resolution_note AS "resolutionNote", withdrawn_at AS "withdrawnAt", withdraw_reason AS "withdrawReason"
@@ -324,26 +430,73 @@ export function createCaseStore(pool) {
       e.withdrawn_at AS "withdrawnAt", e.withdraw_reason AS "withdrawReason",
       EXISTS (SELECT 1 FROM case_evidence_files f WHERE f.evidence_id = e.id) AS "hasFile"
       FROM case_evidence e WHERE e.case_id = ANY($1) ORDER BY e.title, e.id`)
-    const events = await q(`SELECT id::text AS id, case_id AS "caseId", at, kind, type, title, summary, source, channel, direction, party,
-      outcome, follow_up_commitment AS "followUpCommitment", follow_up_due AS "followUpDue", actor_label AS actor
-      FROM case_events WHERE case_id = ANY($1) ORDER BY at, id`)
-    const history = await q(`SELECT id::text AS id, case_id AS "caseId", at, actor_label AS actor, action, field, before_value AS before,
-      after_value AS after, reason FROM case_history WHERE case_id = ANY($1) AND field IS NOT NULL ORDER BY id`)
+
+    // WhatsApp messages and phone numbers are NEVER hydrated into general case list responses; only aggregate counts load here.
+    const waStats = await q(`SELECT case_id AS "caseId",
+      count(*) FILTER (WHERE direction = 'inbound' AND match_status = 'matched' AND staff_read_at IS NULL)::int AS "whatsappUnreadCount",
+      count(*) FILTER (WHERE match_status = 'matched' AND status IN ('failed', 'delivery_unknown'))::int AS "whatsappAlertCount",
+      count(*) FILTER (WHERE direction = 'inbound' AND match_status = 'matched' AND acknowledged_at IS NULL)::int AS "whatsappUnackedCount",
+      count(*) FILTER (WHERE match_status = 'matched')::int AS "whatsappTotalCount",
+      max(created_at) FILTER (WHERE match_status = 'matched') AS "lastWhatsappAt"
+      FROM case_whatsapp_messages WHERE case_id = ANY($1) GROUP BY case_id`)
+
+    let events = []
+    let history = []
+    let summaryCounts = []
+    if (summaryOnly) {
+      events = await q(`SELECT DISTINCT ON (case_id) id::text AS id, case_id AS "caseId", at, kind, type, title, summary, source, actor_label AS actor
+        FROM case_events WHERE case_id = ANY($1) AND kind = 'timeline' ORDER BY case_id, at DESC, id DESC`)
+      summaryCounts = await q(`SELECT case_id AS "caseId",
+        count(*) FILTER (WHERE kind = 'timeline')::int AS "timelineCount",
+        count(*) FILTER (WHERE kind = 'communication')::int AS "communicationsCount"
+        FROM case_events WHERE case_id = ANY($1) GROUP BY case_id`)
+    } else {
+      events = await q(`SELECT id::text AS id, case_id AS "caseId", at, kind, type, title, summary, source, channel, direction, party,
+        outcome, follow_up_commitment AS "followUpCommitment", follow_up_due AS "followUpDue", actor_label AS actor
+        FROM case_events WHERE case_id = ANY($1) ORDER BY at, id`)
+      history = await q(`SELECT id::text AS id, case_id AS "caseId", at, actor_label AS actor, action, field, before_value AS before,
+        after_value AS after, reason FROM case_history WHERE case_id = ANY($1) AND field IS NOT NULL ORDER BY id`)
+    }
+
     const of = (list, id) => list.filter((x) => x.caseId === id).map(({ caseId, ...rest }) => rest)
+    const waByCase = new Map(waStats.map((w) => [w.caseId, w]))
+    const cntByCase = new Map(summaryCounts.map((s) => [s.caseId, s]))
+
     return rows.map((r) => {
       const ev = of(events, r.id)
+      const caseContacts = of(contacts, r.id)
+      const firstContact = caseContacts[0] ?? null
+      const wa = waByCase.get(r.id)
+      const cnt = cntByCase.get(r.id)
       return {
         ...r,
-        resident: of(contacts, r.id)[0] ?? null,
+        resident: firstContact ? { name: firstContact.name } : null,
+        contactCount: caseContacts.length,
+        whatsappUnreadCount: wa?.whatsappUnreadCount ?? 0,
+        whatsappAlertCount: wa?.whatsappAlertCount ?? 0,
+        whatsappUnackedCount: wa?.whatsappUnackedCount ?? 0,
+        whatsappTotalCount: wa?.whatsappTotalCount ?? 0,
+        lastWhatsappAt: wa?.lastWhatsappAt ?? null,
+        detailHydrated: !summaryOnly,
+        ...(summaryOnly && {
+          timelineCount: cnt?.timelineCount ?? 0,
+          communicationsCount: cnt?.communicationsCount ?? 0,
+        }),
         taskRefs: [],
         blockers: of(blockers, r.id),
         checkpoints: of(checkpoints, r.id),
         evidence: of(evidence, r.id),
-        timeline: ev.filter((e) => e.kind === 'timeline').map(({ id, at, type, title, summary, source, actor }) => ({ id, at, type, title, summary, source, actor })),
-        communications: ev.filter((e) => e.kind === 'communication').map(({ id, at, channel, direction, party, summary, outcome, followUpCommitment, followUpDue, actor }) => ({
-          id, at, channel, direction, party, summary, outcome, followUpCommitment, followUpDue, actor,
-        })),
-        history: of(history, r.id).map((h) => (h.field === 'stage' ? { ...h, field: 'Stage', before: STAGE_LABEL[h.before] ?? h.before, after: STAGE_LABEL[h.after] ?? h.after } : h)),
+        timeline: summaryOnly
+          ? ev.map(({ id, at, type, title, summary, source, actor }) => ({ id, at, type, title, summary, source, actor }))
+          : ev.filter((e) => e.kind === 'timeline').map(({ id, at, type, title, summary, source, actor }) => ({ id, at, type, title, summary, source, actor })),
+        communications: summaryOnly
+          ? []
+          : ev.filter((e) => e.kind === 'communication').map(({ id, at, channel, direction, party, summary, outcome, followUpCommitment, followUpDue, actor }) => ({
+            id, at, channel, direction, party, summary, outcome, followUpCommitment, followUpDue, actor,
+          })),
+        history: summaryOnly
+          ? []
+          : of(history, r.id).map((h) => (h.field === 'stage' ? { ...h, field: 'Stage', before: STAGE_LABEL[h.before] ?? h.before, after: STAGE_LABEL[h.after] ?? h.after } : h)),
         // Approval requests require the Approvals & Audit backend workflow, which is not yet integrated.
         pendingRequest: null,
       }
@@ -401,7 +554,7 @@ export function createCaseStore(pool) {
     }
   }
 
-  async function fetchScopedCases(db, user, { archived = 'active' } = {}) {
+  async function fetchScopedCases(db, user, { archived = 'active', summaryOnly = false } = {}) {
     const scope = scopeOf(user)
     const archiveWhere = archived === 'archived'
       ? 'c.archived_at IS NOT NULL'
@@ -416,12 +569,23 @@ export function createCaseStore(pool) {
        ORDER BY c.deadline NULLS LAST, c.number`,
       [user.id],
     )).rows
-    return hydrate(db, rows)
+    return hydrate(db, rows, { summaryOnly })
   }
+
+  const webhookMaxTotalMs = Math.max(10, Number(webhookRetry?.maxTotalMs ?? DEFAULT_DB_RETRY.maxTotalMs))
+  const webhookTransaction = (fn, perCallOpts = {}) =>
+    runTransactionBeforeBeginRetry(pool, fn, {
+      onRetry: (err, attempt, max) => console.warn(`Webhook DB connect retry ${attempt}/${max} (${err.code || err.message})`),
+      ...webhookRetry,
+      ...perCallOpts,
+    })
+
+  const comms = createCaseCommsStore({ pool, scopeOf, transaction, webhookTransaction, webhookMaxTotalMs, hydrate, audit, recordCaseHistory, actorLabel, text, bool, when, whatsapp })
 
   return {
     async list(user, query = {}) {
       const scope = scopeOf(user)
+      const summaryOnly = query.summary === '1' || query.summary === 'true'
       const archived = query.archived ?? 'active'
       if (!ARCHIVED_MODES.includes(archived)) throw new RuleError(400, 'invalid_input', `archived must be one of ${ARCHIVED_MODES.join(', ')}.`)
       const qText = query.q !== undefined ? text(query.q, 'q', 120, { optional: true }).toLowerCase() : ''
@@ -429,10 +593,18 @@ export function createCaseStore(pool) {
       const block = query.block !== undefined ? text(query.block, 'block', 80, { optional: true }) : ''
       const urgency = query.urgency !== undefined && query.urgency !== '' ? query.urgency : null
       const stage = query.stage !== undefined && query.stage !== '' ? query.stage : null
+      const ownerId = query.ownerId !== undefined && query.ownerId !== '' ? uuidOrNull(query.ownerId, 'ownerId') : null
+      const unreadComms = query.unreadComms === '1' || query.unreadComms === 'true'
+      const requestedTeamId = typeof query.teamId === 'string' && UUID.test(query.teamId) ? query.teamId : null
       if (urgency && !URGENCIES.includes(urgency)) throw new RuleError(400, 'invalid_input', `urgency must be one of ${URGENCIES.join(', ')}.`)
       if (stage && !STAGES.includes(stage)) throw new RuleError(400, 'invalid_input', `stage must be one of ${STAGES.join(', ')}.`)
 
-      let cases = await fetchScopedCases(pool, user, { archived })
+      const teams = (await pool.query(CREATE_TEAMS, [user.id])).rows
+      let cases = await fetchScopedCases(pool, user, { archived, summaryOnly })
+      if (requestedTeamId && teams.some((t) => t.id === requestedTeamId)) {
+        cases = cases.filter((c) => c.teamId === requestedTeamId)
+      }
+      if (ownerId) cases = cases.filter((c) => c.ownerId === ownerId)
       if (qText) {
         cases = cases.filter((c) =>
           c.number.toLowerCase().includes(qText) ||
@@ -445,9 +617,20 @@ export function createCaseStore(pool) {
       if (block) cases = cases.filter((c) => c.block === block)
       if (urgency) cases = cases.filter((c) => c.urgency === urgency)
       if (stage) cases = cases.filter((c) => caseStage(c) === stage)
+      if (unreadComms) {
+        cases = cases.filter((c) =>
+          (c.whatsappUnreadCount || 0) > 0 || (c.whatsappAlertCount || 0) > 0 || (c.whatsappUnackedCount || 0) > 0)
+      }
 
       const archivedCount = (await pool.query(
         `SELECT count(*)::int AS n FROM cases c WHERE ${scope} AND c.archived_at IS NOT NULL`,
+        [user.id],
+      )).rows[0].n
+
+      const unmatchedWhatsappCount = (await pool.query(
+        `SELECT count(*)::int AS n FROM case_whatsapp_messages m
+         WHERE m.match_status = 'unmatched'
+           AND EXISTS (SELECT 1 FROM unnest(m.candidate_case_ids) cid JOIN cases c ON c.id = cid WHERE ${scope} AND c.archived_at IS NULL)`,
         [user.id],
       )).rows[0].n
 
@@ -460,7 +643,6 @@ export function createCaseStore(pool) {
         [user.id],
       )).rows
       const managedOfficerIds = user.role === 'manager' ? officers.map((o) => o.id).filter((id) => id !== user.id) : []
-      const teams = (await pool.query(CREATE_TEAMS, [user.id])).rows
       const reassignableOfficers = user.role === 'manager'
         ? (await pool.query(
           `SELECT m.team_id AS "teamId", u.id, coalesce(u.display_name, u.email, 'Officer') AS name, m.kind AS role
@@ -476,6 +658,20 @@ export function createCaseStore(pool) {
       return {
         cases,
         archivedCount,
+        unmatchedWhatsappCount,
+        whatsappStatus: whatsapp
+          ? whatsapp.getPublicStatus()
+          : {
+            enabled: false,
+            outboundConfigured: false,
+            templatesConfigured: false,
+            webhookConfigured: false,
+            webhookReceiving: false,
+            allowlistActive: false,
+            allowlistCount: 0,
+            apiVersion: 'v22.0',
+            retentionDays: 180,
+          },
         officers,
         managedOfficerIds,
         reassignableOfficers,
@@ -1264,6 +1460,58 @@ export function createCaseStore(pool) {
           }
         }
       }
+
+      // Privacy-safe WhatsApp operational notifications (never include message bodies or phone numbers).
+      const scopeSql = scopeOf(user)
+      const waAlerts = (await pool.query(
+        `SELECT m.id, m.case_id AS "caseId", c.number AS "caseNumber", c.title AS "caseTitle",
+                m.direction, m.status, m.created_at AS at, coalesce(cc.contact_type, 'resident') AS "contactType"
+         FROM case_whatsapp_messages m
+         JOIN cases c ON c.id = m.case_id
+         LEFT JOIN case_contacts cc ON cc.id = m.contact_id
+         WHERE ${scopeSql} AND c.archived_at IS NULL
+           AND (
+             (m.direction = 'inbound' AND m.match_status = 'matched' AND m.acknowledged_at IS NULL)
+             OR (m.direction = 'outbound' AND m.match_status = 'matched' AND m.status IN ('failed', 'delivery_unknown'))
+           )
+         ORDER BY m.created_at DESC
+         LIMIT 20`,
+        [user.id],
+      )).rows
+      for (const w of waAlerts) {
+        if (w.direction === 'outbound') {
+          push({
+            id: `wa-fail:${w.id}:${w.status}`, type: 'wa_failed', caseId: w.caseId, caseNumber: w.caseNumber, caseTitle: w.caseTitle,
+            tab: 'comms', key: 'notif.case.waFailed', vars: { case: w.caseNumber, who: w.contactType },
+            tagKey: 'notif.tag.waFailed', tone: 'bad', rank: 1, at: w.at,
+          })
+        } else {
+          push({
+            id: `wa-in:${w.id}`, type: 'wa_inbound', caseId: w.caseId, caseNumber: w.caseNumber, caseTitle: w.caseTitle,
+            tab: 'comms', key: 'notif.case.waInbound', vars: { case: w.caseNumber, who: w.contactType },
+            tagKey: 'notif.tag.waInbound', tone: 'warn', rank: 2, at: w.at,
+          })
+        }
+      }
+
+      const unmatchedRows = (await pool.query(
+        `SELECT DISTINCT ON (m.id) m.id, c.id AS "caseId", c.number AS "caseNumber", c.title AS "caseTitle", m.created_at AS at
+         FROM case_whatsapp_messages m
+         JOIN LATERAL unnest(m.candidate_case_ids) cid ON true
+         JOIN cases c ON c.id = cid
+         WHERE m.match_status = 'unmatched' AND ${scopeSql} AND c.archived_at IS NULL
+         ORDER BY m.id, c.deadline NULLS LAST
+         LIMIT 5`,
+        [user.id],
+      )).rows
+      for (const u of unmatchedRows) {
+        push({
+          id: `wa-unmatched:${u.id}`, type: 'wa_unmatched', caseId: u.caseId, caseNumber: u.caseNumber, caseTitle: u.caseTitle,
+          tab: 'comms', key: 'notif.case.waUnmatched', vars: { case: u.caseNumber },
+          tagKey: 'notif.tag.waUnmatched', tone: 'warn', rank: 1, at: u.at,
+        })
+      }
+
       const items = out.sort((a, b) => a.rank - b.rank || new Date(a.at ?? 0) - new Date(b.at ?? 0)).slice(0, 25)
       return { items, unreadCount: items.filter((n) => !n.read).length }
     },
@@ -1548,6 +1796,8 @@ export function createCaseStore(pool) {
         sanitizedForAi,
       }
     },
+
+    ...comms,
   }
 }
 

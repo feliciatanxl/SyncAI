@@ -1,0 +1,31 @@
+# Railway Config-as-Code reference for the standalone WhatsApp webhook service.
+# Named railway.webhook.toml (not railway.toml) so it never affects teammates' services.
+# - For manual CLI upload (`railway up ./server --path-as-root`), keep Root Directory blank (/)
+#   and set Start Command = `npm run start:webhook` + Healthcheck Path = `/health` in Service Settings (or CLI).
+# - For GitHub `main` production deployment later, set Root Directory = `/server` and
+#   (optionally) Config File Path = `/server/railway.webhook.toml`.
+
+[build]
+builder = "RAILPACK"
+watchPatterns = [
+  "server/package.json",
+  "server/package-lock.json",
+  "server/src/webhookServer.js",
+  "server/src/whatsapp.js",
+  "server/src/whatsappWebhook.js",
+  "server/src/caseComms.js",
+  "server/src/cases.js",
+  "server/src/caseRules.js",
+  "server/src/guardrails.js",
+  "server/src/teams.js",
+  "server/src/db.js",
+  "server/src/dbRetry.js",
+  "server/src/dbTarget.js",
+]
+
+[deploy]
+startCommand = "npm run start:webhook"
+healthcheckPath = "/health"
+healthcheckTimeout = 100
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5
