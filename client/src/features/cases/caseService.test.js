@@ -76,6 +76,12 @@ describe('API adapter', () => {
 
     await service.markNotificationsRead(['overdue:c1:1'])
     expect(fetchMock).toHaveBeenLastCalledWith('/api/notifications/read', expect.objectContaining({ method: 'POST' }))
+
+    await service.summarizeConversation('c1', { contactId: 'ct-1', language: 'en' })
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/cases/c1/whatsapp/summarize', expect.objectContaining({ method: 'POST' }))
+
+    await service.translateMessage('c1', { messageId: 'wa-1', contactId: 'ct-1', language: 'zh' })
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/cases/c1/whatsapp/translate', expect.objectContaining({ method: 'POST' }))
   })
 })
 

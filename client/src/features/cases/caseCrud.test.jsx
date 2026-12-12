@@ -349,8 +349,9 @@ describe('Category C full-stack CRUD UI workflows', () => {
     expect(document.body.textContent).toContain('Officer One')
     expect(document.body.textContent).toContain('Officer Two')
 
-    // Communications Hub + Message-to-Task Draft -> save as Checkpoint
+    // Communications Hub (Activity log) -> Extract -> save as Checkpoint
     await act(async () => byText('[role="tab"]', new RegExp(en['cases.d.comms'])).click())
+    await act(async () => byText('.comm-subnav [role="tab"]', en['cases.comm.navActivity']).click())
     await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.tab.commsExtract'])).click())
     await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.tab.commsSaveCheckpoint'])).click())
     expect(svc.addCheckpoint).toHaveBeenLastCalledWith('c1', expect.objectContaining({ kind: 'other' }))
@@ -565,11 +566,18 @@ describe('Category C full-stack CRUD UI workflows', () => {
     expect(document.body.textContent).toContain(en['cases.overview.summaryTitle'])
     expect(document.body.textContent).toContain(en['cases.overview.nextActionLabel'])
 
-    // Open Communications -> verifies status distinction + failed retry loader -> Groq Reply Composer -> 2-step confirmation -> WhatsApp send -> Communication Intelligence
+    // Open Communications -> verifies plain-language status, Settings diagnostics, retry failed draft, Suggest reply, privacy context, Review & Send, and follow-up extraction
     await act(async () => byText('[role="tab"]', en['cases.d.comms']).click())
     expect(document.body.textContent).toContain('Mdm Lim Resident')
     expect(document.body.textContent).toContain('+65••••••67')
+    expect(document.body.textContent).toContain(en['cases.comm.availCanReply'])
+
+    // Technical webhook status lives inside Connection Settings modal, not the main conversation thread
+    expect(document.body.textContent).not.toContain(en['cases.wa.webhookConfiguredOnly'])
+    await act(async () => document.querySelector(`[aria-label="${en['cases.comm.settingsTitle']}"]`).click())
+    await act(async () => byText('[role="menuitem"]', en['cases.comm.settingsTitle']).click())
     expect(document.body.textContent).toContain(en['cases.wa.webhookConfiguredOnly'])
+    await act(async () => byText('[role="dialog"] button', new RegExp(`^${en['cases.create.close']}$`)).click())
 
     // Clicking "Load to retry" on a failed outbound bubble populates the editable composer safely without auto-sending
     await act(async () => byText('[role="dialog"] button', new RegExp(`^${en['cases.wa.retryDraft']}$`)).click())
@@ -577,11 +585,13 @@ describe('Category C full-stack CRUD UI workflows', () => {
     expect(composerBox.value).toBe('Failed outbound draft text for retry check.')
     expect(svc.sendWhatsAppMessage).not.toHaveBeenCalled()
 
-    await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.wa.generateReply'])).click())
-    expect(svc.draftWhatsAppReply).toHaveBeenCalled()
+    await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.comm.suggestReply'])).click())
+    expect(svc.draftWhatsAppReply).toHaveBeenCalledWith('c1', expect.objectContaining({ contactId: 'ct-1' }))
     expect(document.body.textContent).toContain('Confirm slot time manually before committing.')
     await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.wa.showPreview'])).click())
     expect(document.body.textContent).toContain('Case CAS-2026-101')
+    const previewClose = [...document.querySelectorAll('[role="dialog"] button')].filter((b) => b.textContent.trim() === en['cases.create.close']).at(-1)
+    await act(async () => previewClose.click())
 
     // Open Review & Send gate
     await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.wa.reviewSend'])).click())
@@ -596,11 +606,9 @@ describe('Category C full-stack CRUD UI workflows', () => {
       mode: 'freeform',
     }))
 
-    // Select inbound message checkbox for Communication Intelligence & save extracted checkpoint
-    const msgCheckbox = [...document.querySelectorAll('.pt-wa-msg input[type="checkbox"]')][0]
-    await act(async () => msgCheckbox.click())
-    await act(async () => byText('[role="dialog"] button', /Analyse selected/).click())
-    expect(svc.analyzeCommunications).toHaveBeenCalledWith('c1', expect.objectContaining({ selectedMessageIds: ['wa-1'] }))
+    // Extract follow-up actions from conversation and save as reviewed checkpoint
+    await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.comm.actionFindFollowUps'])).click())
+    expect(svc.analyzeCommunications).toHaveBeenCalledWith('c1', expect.objectContaining({ contactId: 'ct-1' }))
     await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.tab.commsSaveCheckpoint'])).click())
     expect(svc.createCommunicationAction).toHaveBeenCalledWith('c1', expect.objectContaining({ kind: 'appointment', title: 'Confirm morning technician check' }))
   }, 15_000)
@@ -674,6 +682,171 @@ describe('Category C full-stack CRUD UI workflows', () => {
       svc.list.mockRejectedValueOnce(new ApiError(503, { message: 'Temporary database wake-up' }))
       await act(async () => { window.dispatchEvent(new Event('focus')) })
       expect(el.textContent).toContain('Live updated lighting fault')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('isolates drafts per contact, simplifies +65 contact creation with consent, handles empty state & closed 24h window', async () => {
+    const svc = makeStatefulService(seedCases())
+    let contactList = []
+    svc.listContacts = vi.fn(async () => ({
+      contacts: contactList,
+      whatsappStatus: { outboundConfigured: true, webhookConfigured: true, webhookReceiving: true },
+    }))
+    svc.createContact = vi.fn(async (_cid, body) => {
+      const added = {
+        id: 'ct-new',
+        caseId: 'c1',
+        name: body.name,
+        contactType: body.contactType,
+        hasPhone: true,
+        maskedPhone: '+65 •••• 4567',
+        whatsappEligible: body.whatsappEligible,
+        consentStatus: body.consentStatus,
+        windowOpen: true,
+        unreadCount: 0,
+      }
+      contactList = [added, {
+        id: 'ct-lim',
+        caseId: 'c1',
+        name: 'Mr Lim',
+        contactType: 'contractor',
+        hasPhone: true,
+        maskedPhone: '+65 •••• 8888',
+        whatsappEligible: true,
+        consentStatus: 'granted',
+        windowOpen: false,
+        unreadCount: 0,
+      }]
+      return { contact: added, contacts: contactList, sharedCaseCount: 0 }
+    })
+    svc.listWhatsAppTemplates = vi.fn(async () => ({ configured: false, templates: [] }))
+    svc.listWhatsAppMessages = vi.fn(async () => ({ messages: [], hasMore: false, contacts: contactList }))
+    svc.sendWhatsAppMessage = vi.fn()
+
+    await render(<CaseActionCentre me={manager} service={svc} />)
+    await act(async () => byText('tr', /CAS-2026-101/).click())
+    await act(async () => byText('[role="tab"]', en['cases.d.comms']).click())
+
+    // Empty conversation state renders guidance & primary Add contact CTA
+    expect(document.body.textContent).toContain(en['cases.comm.emptySidebar'])
+
+    // Add contact using +65 local number & plain-language permission checkbox
+    await act(async () => byText('.comm-sidebar button', en['cases.wa.addContact']).click())
+    await setInput(document.querySelector('[role="dialog"] input[placeholder="Mrs Tan"]'), 'Mrs Tan')
+    await setInput(document.querySelector('[role="dialog"] input[placeholder="9123 4567"]'), '9123 4567')
+    const permCb = [...document.querySelectorAll('[role="dialog"] input[type="checkbox"]')].find((cb) =>
+      cb.closest('label')?.textContent?.includes(en['cases.comm.permissionConfirm']))
+    await act(async () => permCb.click())
+    await act(async () => byText('[role="dialog"] button', en['cases.comm.saveContact']).click())
+
+    expect(svc.createContact).toHaveBeenCalledWith('c1', expect.objectContaining({
+      name: 'Mrs Tan',
+      countryCode: '+65',
+      phone: '9123 4567',
+      consentStatus: 'granted',
+      whatsappEligible: true,
+    }))
+
+    // Type draft for Mrs Tan, switch to Mr Lim -> composer MUST NOT leak Mrs Tan's draft & shows closed-window message
+    const composer = () => document.querySelector(`[aria-label="${en['cases.wa.draftLabel']}"]`)
+    await setInput(composer(), 'Draft exclusively for Mrs Tan')
+    expect(composer().value).toBe('Draft exclusively for Mrs Tan')
+
+    await act(async () => byText('.comm-conv-item', 'Mr Lim').click())
+    expect(composer().value).toBe('')
+    expect(document.body.textContent).toContain(en['cases.comm.availTemplateOnly'])
+    expect(byText('button', en['cases.wa.reviewSend']).disabled).toBe(true)
+
+    // Switch back to Mrs Tan -> her unsaved draft is preserved cleanly
+    await act(async () => byText('.comm-conv-item', 'Mrs Tan').click())
+    expect(composer().value).toBe('Draft exclusively for Mrs Tan')
+  })
+
+  it('refreshes new incoming messages & delivery status without wiping unsaved draft, and supports AI summarise, translate & Activity log', async () => {
+    const svc = makeStatefulService(seedCases())
+    const contacts = [{
+      id: 'ct-1',
+      caseId: 'c1',
+      name: 'Mrs Tan',
+      contactType: 'resident',
+      hasPhone: true,
+      maskedPhone: '+65 •••• 4821',
+      whatsappEligible: true,
+      consentStatus: 'granted',
+      windowOpen: true,
+      unreadCount: 1,
+      conversationStatus: 'needs_reply',
+    }]
+    let waMsgs = [{
+      id: 'wa-in-1',
+      caseId: 'c1',
+      contactId: 'ct-1',
+      direction: 'inbound',
+      messageMode: 'inbound',
+      body: '请问什么时候来看水喉？',
+      status: 'received',
+      matchStatus: 'matched',
+      createdAt: new Date(Date.now() - 120_000).toISOString(),
+    }, {
+      id: 'wa-out-1',
+      caseId: 'c1',
+      contactId: 'ct-1',
+      direction: 'outbound',
+      messageMode: 'freeform',
+      body: 'Acknowledged, checking schedule.',
+      status: 'sent',
+      matchStatus: 'matched',
+      createdAt: new Date(Date.now() - 60_000).toISOString(),
+    }]
+    svc.listContacts = vi.fn(async () => ({ contacts, whatsappStatus: { outboundConfigured: true, webhookConfigured: true, webhookReceiving: true } }))
+    svc.listWhatsAppTemplates = vi.fn(async () => ({ configured: false, templates: [] }))
+    svc.listWhatsAppMessages = vi.fn(async () => ({ messages: waMsgs, hasMore: false, contacts }))
+    svc.summarizeConversation = vi.fn(async () => ({
+      summary: { asking: 'Asks when plumbing check is scheduled.', commitments: 'Checking schedule.', awaiting: 'Contractor time slot.', suggestedNextActions: ['Suggest reply'] },
+      aiSource: 'groq',
+    }))
+    svc.translateMessage = vi.fn(async () => ({ translation: 'When will someone come check the pipe?', targetLanguage: 'en', aiSource: 'groq' }))
+    svc.draftWhatsAppReply = vi.fn(async () => { throw new ApiError(502, { message: 'AI drafting temporarily unavailable.' }) })
+
+    vi.useFakeTimers()
+    try {
+      await render(<CaseActionCentre me={manager} service={svc} />)
+      await act(async () => byText('tr', /CAS-2026-101/).click())
+      await act(async () => byText('[role="tab"]', en['cases.d.comms']).click())
+
+      const composer = document.querySelector(`[aria-label="${en['cases.wa.draftLabel']}"]`)
+      await setInput(composer, 'Officer unsaved draft text')
+
+      // Background poll delivers new inbound message & updates outbound status to 'delivered' WITHOUT resetting draft
+      waMsgs = [
+        ...waMsgs.map((m) => (m.id === 'wa-out-1' ? { ...m, status: 'delivered' } : m)),
+        { id: 'wa-in-2', caseId: 'c1', contactId: 'ct-1', direction: 'inbound', messageMode: 'inbound', body: 'Incoming kitchen leak update', status: 'received', matchStatus: 'matched', createdAt: new Date().toISOString() },
+      ]
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+      expect(document.body.textContent).toContain('Incoming kitchen leak update')
+      expect(document.body.textContent).toContain(en['cases.wa.status.delivered'])
+      expect(document.querySelector(`[aria-label="${en['cases.wa.draftLabel']}"]`).value).toBe('Officer unsaved draft text')
+
+      // Translate single message renders translation inline without wiping draft
+      await act(async () => byText('.comm-bubble-actions button', en['cases.comm.actionTranslate']).click())
+      expect(svc.translateMessage).toHaveBeenCalledWith('c1', expect.objectContaining({ messageId: 'wa-in-1' }))
+      expect(document.body.textContent).toContain('When will someone come check the pipe?')
+
+      // Summarise conversation displays structured insights
+      await act(async () => byText('.comm-insights button', en['cases.comm.summariseChat']).click())
+      expect(document.body.textContent).toContain('Asks when plumbing check is scheduled.')
+
+      // AI failure surfaces clear error message cleanly
+      await act(async () => byText('.comm-ai-bar button', en['cases.comm.suggestReply']).click())
+      expect(document.body.textContent).toContain('AI drafting temporarily unavailable.')
+
+      // Activity log & Contacts sub-tabs work cleanly
+      await act(async () => byText('.comm-subnav [role="tab"]', en['cases.comm.navActivity']).click())
+      expect(document.body.textContent).toContain('Callback promised for contractor quote follow-up')
+      await act(async () => byText('.comm-subnav [role="tab"]', en['cases.comm.navContacts']).click())
+      expect(document.body.textContent).toContain('Mrs Tan')
     } finally {
       vi.useRealTimers()
     }

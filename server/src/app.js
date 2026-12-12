@@ -1,7 +1,10 @@
 import express from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { ACTIONS } from './activity.js'
-import { buildDeterministicActions, buildDeterministicReply, GROQ_MODEL } from './assistant.js'
+import {
+  buildDeterministicActions, buildDeterministicReply, buildDeterministicSummary, buildDeterministicTranslation, GROQ_MODEL,
+} from './assistant.js'
+import { sanitizeExternalText } from './caseComms.js'
 import { readMultipartFormData } from './evidenceFiles.js'
 import { adminContext, cleanCaseContext } from './guardrails.js'
 import { KINDS, cleanTeamName } from './teams.js'
@@ -62,6 +65,8 @@ const ALLOWED_METHODS = {
   '/cases/:id/whatsapp/templates': ['GET'],
   '/cases/:id/whatsapp/draft-context': ['POST'],
   '/cases/:id/whatsapp/draft': ['POST'],
+  '/cases/:id/whatsapp/summarize': ['POST'],
+  '/cases/:id/whatsapp/translate': ['POST'],
   '/cases/:id/whatsapp/send': ['POST'],
   '/cases/:id/whatsapp/messages/:messageId/reconcile': ['POST'],
   '/cases/:id/whatsapp/messages/:messageId/acknowledge': ['POST'],
@@ -488,10 +493,13 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
     res.json({ preview: ctx.preview })
   })
   api.post('/cases/:id/whatsapp/draft', ...caseAccess, assistantLimit, async (req, res) => {
-    const language = ['en', 'zh', 'ms', 'ta'].includes(req.body?.language) ? req.body.language : 'en'
+    const requestedLang = req.body?.language
+    const mode = ['generate', 'rewrite', 'improve', 'translate', 'progress_update'].includes(req.body?.mode) ? req.body.mode : 'generate'
     const tone = ['professional', 'friendly', 'concise', 'empathetic'].includes(req.body?.tone) ? req.body.tone : 'professional'
-    const mode = ['generate', 'rewrite', 'translate'].includes(req.body?.mode) ? req.body.mode : 'generate'
     const ctx = await cases.buildDraftContext(req.user, req.params.id, req.body)
+    const language = ['en', 'zh', 'ms', 'ta'].includes(requestedLang)
+      ? requestedLang
+      : (ctx.detectedLanguage || 'en')
 
     let fallbackReason = 'AI drafting service is not configured; using verified operational fallback.'
     if (assistant?.configured && assistant.draftCaseReply) {
@@ -505,6 +513,8 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
         })
         return res.json({
           ...result,
+          detectedLanguage: ctx.detectedLanguage,
+          effectiveLanguage: language,
           fallbackReason: null,
           preview: ctx.preview,
         })
@@ -519,7 +529,74 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
       mode,
       existingDraft: ctx.existingDraft,
     })
-    res.json({ ...fallback, fallbackReason, preview: ctx.preview })
+    res.json({
+      ...fallback,
+      detectedLanguage: ctx.detectedLanguage,
+      effectiveLanguage: language,
+      fallbackReason,
+      preview: ctx.preview,
+    })
+  })
+  api.post('/cases/:id/whatsapp/summarize', ...caseAccess, assistantLimit, async (req, res) => {
+    const ctx = await cases.buildDraftContext(req.user, req.params.id, req.body)
+    const requestedLang = req.body?.language
+    const language = ['en', 'zh', 'ms', 'ta'].includes(requestedLang) ? requestedLang : 'en'
+
+    let fallbackReason = 'AI summarisation service is not configured; using verified operational summary.'
+    if (assistant?.configured && assistant.summarizeConversation) {
+      try {
+        const result = await assistant.summarizeConversation(ctx.sanitizedForAi, { language })
+        return res.json({
+          ...result,
+          detectedLanguage: ctx.detectedLanguage,
+          fallbackReason: null,
+          preview: ctx.preview,
+        })
+      } catch (err) {
+        if (err.code === 'unsafe_input') throw err
+        fallbackReason = err.message || 'AI summary unavailable; using verified operational summary.'
+      }
+    }
+    const fallback = buildDeterministicSummary(ctx.sanitizedForAi, { language })
+    res.json({ ...fallback, detectedLanguage: ctx.detectedLanguage, fallbackReason, preview: ctx.preview })
+  })
+  api.post('/cases/:id/whatsapp/translate', ...caseAccess, assistantLimit, async (req, res) => {
+    const targetLanguage = ['en', 'zh', 'ms', 'ta'].includes(req.body?.language) ? req.body.language : 'en'
+    let sourceText = ''
+    if (req.body?.messageId) {
+      const msg = await cases.getMessageForTranslation(req.user, req.params.id, req.body.messageId, req.body?.contactId ?? null)
+      if (msg.injectionBlocked) {
+        return res.json({
+          translation: msg.cleanText,
+          targetLanguage,
+          aiSource: 'guardrail_blocked',
+          model: null,
+          fallbackReason: 'Message text contained prompt-like instructions and was omitted for safety.',
+        })
+      }
+      sourceText = msg.cleanText
+    } else {
+      const kase = await cases.get(req.user, req.params.id)
+      if (!kase) return fail(res, 404, 'Case not found.')
+      const raw = typeof req.body?.text === 'string' ? req.body.text.trim() : ''
+      if (!raw) return fail(res, 400, 'Provide a messageId or text to translate.')
+      const clean = sanitizeExternalText(raw)
+      if (clean.injectionBlocked) return fail(res, 400, 'Message text cannot be translated safely.')
+      sourceText = clean.text
+    }
+
+    let fallbackReason = 'AI translation service is not configured.'
+    if (assistant?.configured && assistant.translateExternalText) {
+      try {
+        const result = await assistant.translateExternalText(sourceText, { targetLanguage })
+        return res.json({ ...result, fallbackReason: null })
+      } catch (err) {
+        if (err.code === 'unsafe_input') throw err
+        fallbackReason = err.message || 'AI translation unavailable; showing sanitized source text.'
+      }
+    }
+    const fallback = buildDeterministicTranslation(sourceText, { targetLanguage })
+    res.json({ ...fallback, fallbackReason })
   })
   api.post('/cases/:id/whatsapp/send', ...caseAccess, whatsappSendLimit, async (req, res) => {
     const result = await cases.sendWhatsAppMessage(req.user, req.params.id, req.body)
@@ -536,7 +613,9 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
     const language = ['en', 'zh', 'ms', 'ta'].includes(req.body?.language) ? req.body.language : 'en'
     const hasIds = (Array.isArray(req.body?.selectedMessageIds) && req.body.selectedMessageIds.length > 0)
       || (Array.isArray(req.body?.selectedEventIds) && req.body.selectedEventIds.length > 0)
-    if (!hasIds) return fail(res, 400, 'Select at least one communication or message to analyse.')
+    if (!hasIds && !req.body?.contactId) {
+      return fail(res, 400, 'Select at least one communication or conversation to analyse.')
+    }
     const ctx = await cases.buildDraftContext(req.user, req.params.id, req.body)
     if (!ctx.sanitizedForAi.untrustedSelectedMessages.length) {
       return fail(res, 404, 'Selected communication records were not found in this case.')

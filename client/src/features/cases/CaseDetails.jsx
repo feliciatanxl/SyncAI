@@ -4,7 +4,7 @@ import {
   MessageBar, MessageBarBody, Spinner, Tab, TabList,
 } from '@fluentui/react-components'
 import {
-  Archive16Regular, ArrowCounterclockwise16Regular, ArrowTrending16Regular, Chat16Regular, Checkmark16Regular, Clock16Regular,
+  Archive16Regular, ArrowTrending16Regular, Chat16Regular, Checkmark16Regular, Clock16Regular,
   Dismiss24Regular, Edit16Regular, Folder16Regular, History16Regular, Info16Regular, Location16Regular, MoreHorizontal16Regular,
   People16Regular, PersonAdd16Regular, Shield16Regular, Sparkle16Regular, TargetArrow16Regular, Warning16Regular,
 } from '@fluentui/react-icons'
@@ -40,7 +40,7 @@ const TAB_ICONS = {
 export default function CaseDetails({ kase, tab, onTab, onClose, ...rest }) {
   return (
     <Dialog open={Boolean(kase)} onOpenChange={(_e, d) => !d.open && onClose()}>
-      <DialogSurface className="case-details-dialog" aria-labelledby="case-ws-title">
+      <DialogSurface className={`case-details-dialog${tab === 'comms' ? ' is-comms' : ''}`} aria-labelledby="case-ws-title">
         {kase && <CaseDetailsBody kase={kase} tab={tab} onTab={onTab} onClose={onClose} {...rest} />}
       </DialogSurface>
     </Dialog>
@@ -136,7 +136,7 @@ export function CaseDetailsBody({ kase, tab, onTab, onClose, now, officerName, o
         </MessageBar>
       )}
 
-      <div className="case-ws-main">
+      <div className={`case-ws-main${tab === 'comms' ? ' is-comms' : ''}`}>
         <TabList vertical selectedValue={tab} onTabSelect={(_e, d) => { onClearFocus?.(); onTab(d.value) }} className="case-ws-nav" aria-label={t('cases.ws.sections')}>
           {TAB_GROUPS.flatMap((grp) => [
             <div key={`g-${grp.key}`} className="case-ws-nav-group" role="presentation">{t(`cases.nav.${grp.key}`)}</div>,
@@ -161,7 +161,7 @@ export function CaseDetailsBody({ kase, tab, onTab, onClose, now, officerName, o
             }),
           ])}
         </TabList>
-        <div className="case-ws-content">
+        <div className={`case-ws-content${tab === 'comms' ? ' is-comms' : ''}`}>
           <TabPanel
             kase={kase}
             tab={tab}

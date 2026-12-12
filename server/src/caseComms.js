@@ -10,6 +10,19 @@ const CONTACT_TYPES = ['resident', 'contractor', 'operational']
 const CONSENT_STATUSES = ['unknown', 'granted', 'declined', 'opted_out']
 const SEND_MODES = ['freeform', 'template']
 const STATUS_RANK = { sending: 0, accepted: 1, sent: 2, delivered: 3, read: 4, failed: 3, received: 5, delivery_unknown: 1 }
+const MAX_AI_MESSAGES = 5
+const MS_HINT_WORDS = /\b(salam|terima kasih|boleh|tolong|paip|bocor|esok|pagi|petang|malam|selamat|tukang|kemas kini|pemeriksaan|rumah|pintu|lampu|air|sila|hubungi|sudah|belum)\b/i
+
+export function detectMessageLanguage(snippets = []) {
+  const list = Array.isArray(snippets) ? snippets : []
+  const inbound = list.filter((s) => s?.direction === 'inbound')
+  const sample = [...inbound, ...list].reverse().map((s) => String(s?.excerpt || s?.body || '')).find((t) => t.trim()) || ''
+  if (!sample) return 'en'
+  if (/[\u4e00-\u9fff]/.test(sample)) return 'zh'
+  if (/[\u0b80-\u0bff]/.test(sample)) return 'ta'
+  if (MS_HINT_WORDS.test(sample)) return 'ms'
+  return 'en'
+}
 
 // Strips Singapore residential/PII patterns from untrusted external message text before any AI drafting/extraction.
 export function sanitizeExternalText(raw) {
@@ -34,6 +47,14 @@ export function sanitizeExternalText(raw) {
   return { text: s.slice(0, 600), masked: s !== before, injectionBlocked: false }
 }
 
+function deriveConversationStatus({ failedCount = 0, unreadCount = 0, unackedCount = 0, lastMessageDirection = null }) {
+  if (failedCount > 0) return 'sending_failed'
+  if (unreadCount > 0 || lastMessageDirection === 'inbound') return 'needs_reply'
+  if (unackedCount > 0) return 'followup_required'
+  if (lastMessageDirection === 'outbound') return 'awaiting_response'
+  return 'up_to_date'
+}
+
 const mapContact = (r, windowInfo = null) => ({
   id: r.id,
   caseId: r.caseId,
@@ -53,6 +74,13 @@ const mapContact = (r, windowInfo = null) => ({
   windowOpenUntil: windowInfo?.windowOpenUntil ?? null,
   lastInboundAt: windowInfo?.lastInboundAt ?? null,
   unreadCount: windowInfo?.unreadCount ?? 0,
+  failedCount: windowInfo?.failedCount ?? 0,
+  unackedCount: windowInfo?.unackedCount ?? 0,
+  lastMessagePreview: windowInfo?.lastMessagePreview ?? '',
+  lastMessageAt: windowInfo?.lastMessageAt ?? null,
+  lastMessageDirection: windowInfo?.lastMessageDirection ?? null,
+  lastMessageStatus: windowInfo?.lastMessageStatus ?? null,
+  conversationStatus: deriveConversationStatus(windowInfo ?? {}),
 })
 
 const mapMessage = (r) => {
@@ -124,23 +152,43 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
     const msgStats = (await db.query(
       `SELECT contact_id AS "contactId",
               max(created_at) FILTER (WHERE direction = 'inbound' AND match_status = 'matched') AS "lastInboundAt",
-              count(*) FILTER (WHERE direction = 'inbound' AND match_status = 'matched' AND staff_read_at IS NULL)::int AS "unreadCount"
+              count(*) FILTER (WHERE direction = 'inbound' AND match_status = 'matched' AND staff_read_at IS NULL)::int AS "unreadCount",
+              count(*) FILTER (WHERE match_status = 'matched' AND status IN ('failed', 'delivery_unknown'))::int AS "failedCount",
+              count(*) FILTER (WHERE direction = 'inbound' AND match_status = 'matched' AND acknowledged_at IS NULL)::int AS "unackedCount"
        FROM case_whatsapp_messages
        WHERE case_id = $1 AND contact_id IS NOT NULL
        GROUP BY contact_id`,
       [caseId],
     )).rows
 
+    const lastMsgs = (await db.query(
+      `SELECT DISTINCT ON (contact_id)
+              contact_id AS "contactId", direction, status, body, created_at AS "createdAt"
+       FROM case_whatsapp_messages
+       WHERE case_id = $1 AND contact_id IS NOT NULL AND match_status = 'matched'
+       ORDER BY contact_id, created_at DESC`,
+      [caseId],
+    )).rows
+
     const statByContact = new Map(msgStats.map((s) => [s.contactId, s]))
+    const lastByContact = new Map(lastMsgs.map((m) => [m.contactId, m]))
     return rows.map((r) => {
       const st = statByContact.get(r.id)
+      const lm = lastByContact.get(r.id)
       const lastIn = st?.lastInboundAt ? new Date(st.lastInboundAt) : null
       const windowUntil = lastIn ? new Date(lastIn.getTime() + 24 * 3_600_000) : null
+      const preview = lm?.body ? String(lm.body).replace(/\s+/g, ' ').trim().slice(0, 90) : ''
       return mapContact(r, {
         lastInboundAt: lastIn?.toISOString() ?? null,
         windowOpenUntil: windowUntil?.toISOString() ?? null,
         windowOpen: Boolean(windowUntil && windowUntil > now),
         unreadCount: st?.unreadCount ?? 0,
+        failedCount: st?.failedCount ?? 0,
+        unackedCount: st?.unackedCount ?? 0,
+        lastMessagePreview: preview,
+        lastMessageAt: lm?.createdAt ? new Date(lm.createdAt).toISOString() : null,
+        lastMessageDirection: lm?.direction ?? null,
+        lastMessageStatus: lm?.status ?? null,
       })
     })
   }
@@ -185,7 +233,17 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
       const optOutReason = text(body?.optOutReason, 'optOutReason', 500, { optional: true })
       const phoneInput = body?.phoneE164 ?? body?.phone
       const rawPhone = typeof phoneInput === 'string' ? phoneInput.trim() : ''
-      const phoneE164 = rawPhone ? normalizeE164(rawPhone) : null
+      const countryCode = typeof body?.countryCode === 'string' && /^\+[1-9]\d{0,3}$/.test(body.countryCode.trim())
+        ? body.countryCode.trim()
+        : ''
+      const normalizedRawPhone = !rawPhone
+        ? ''
+        : rawPhone.startsWith('+')
+          ? rawPhone
+          : countryCode
+            ? `${countryCode}${rawPhone.replace(/[\s\-().]/g, '')}`
+            : rawPhone
+      const phoneE164 = normalizedRawPhone ? normalizeE164(normalizedRawPhone) : null
       const requestedEligible = bool(body?.whatsappEligible, 'whatsappEligible', false)
 
       if (requestedEligible && !phoneE164) {
@@ -250,9 +308,41 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
           after: `${contactType} (${consentStatus}${whatsappEligible ? ', WhatsApp eligible' : ''})`,
           reason: optOutReason || consentNote || `Contact ${actionLabel}`,
         })
+        const sharedCaseCount = phoneE164
+          ? (await db.query(
+            `SELECT count(DISTINCT cc.case_id)::int AS n
+             FROM case_contacts cc
+             JOIN cases c ON c.id = cc.case_id
+             WHERE cc.phone_e164 = $1 AND cc.case_id <> $2 AND c.archived_at IS NULL`,
+            [phoneE164, kase.id],
+          )).rows[0]?.n ?? 0
+          : 0
         const contacts = await queryContactsWithWindows(db, kase.id)
-        return { contact: contacts.find((c) => c.id === savedId), contacts }
+        return { contact: contacts.find((c) => c.id === savedId), contacts, sharedCaseCount, sharedAcrossCases: sharedCaseCount > 0 }
       })
+    },
+
+    async getMessageForTranslation(user, caseId, messageId, contactId = null) {
+      if (!UUID.test(messageId ?? '')) throw new RuleError(404, 'message_not_found', 'WhatsApp message not found.')
+      const kase = await loadScopedCase(pool, user, caseId)
+      const scopedContactId = contactId && UUID.test(contactId) ? contactId : null
+      const row = (await pool.query(
+        `SELECT id, contact_id AS "contactId", direction, body
+         FROM case_whatsapp_messages
+         WHERE id = $1 AND case_id = $2 AND match_status = 'matched'`,
+        [messageId, kase.id],
+      )).rows[0]
+      if (!row) throw new RuleError(404, 'message_not_found', 'WhatsApp message not found.')
+      if (scopedContactId && row.contactId !== scopedContactId) {
+        throw new RuleError(403, 'cross_contact_context', 'Selected message belongs to a different contact on this case.')
+      }
+      const clean = sanitizeExternalText(row.body)
+      return {
+        messageId: row.id,
+        contactId: row.contactId,
+        cleanText: clean.text,
+        injectionBlocked: clean.injectionBlocked,
+      }
     },
 
     async listWhatsAppMessages(user, caseId, query = {}) {
@@ -387,21 +477,46 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
             : 'Case work and verification remain in progress.',
       ]
 
-      const selectedMsgIds = Array.isArray(body.selectedMessageIds) ? body.selectedMessageIds.filter((x) => UUID.test(String(x))).slice(0, 3) : []
-      const selectedEventIds = Array.isArray(body.selectedEventIds) ? body.selectedEventIds.map(String).filter((x) => /^\d{1,18}$/.test(x)).slice(0, 3) : []
+      const rawMsgIds = Array.isArray(body.selectedMessageIds) ? body.selectedMessageIds.map(String).filter((x) => UUID.test(x)) : []
+      const rawEventIds = Array.isArray(body.selectedEventIds) ? body.selectedEventIds.map(String).filter((x) => /^\d{1,18}$/.test(x)) : []
+      const selectedMsgIds = rawMsgIds.slice(0, MAX_AI_MESSAGES)
+      const selectedEventIds = rawEventIds.slice(0, MAX_AI_MESSAGES)
+      const contextSelectionTruncated = rawMsgIds.length > MAX_AI_MESSAGES || rawEventIds.length > MAX_AI_MESSAGES
 
       let piiMaskCount = 0
       let injectionBlocked = false
+      let autoIncludedRecent = false
       const untrustedSnippets = []
 
       if (selectedMsgIds.length) {
         const waRows = (await pool.query(
-          `SELECT id, direction, body, created_at AS "createdAt"
+          `SELECT id, contact_id AS "contactId", direction, body, created_at AS "createdAt"
            FROM case_whatsapp_messages
-           WHERE case_id = $1 AND id = ANY($2::uuid[]) AND match_status = 'matched'`,
+           WHERE case_id = $1 AND id = ANY($2::uuid[]) AND match_status = 'matched'
+           ORDER BY created_at`,
           [kase.id, selectedMsgIds],
         )).rows
+        if (contactId && waRows.some((r) => !r.contactId || r.contactId !== contactId)) {
+          throw new RuleError(403, 'cross_contact_context', 'Selected messages belong to a different contact on this case.')
+        }
         for (const r of waRows) {
+          if (contact?.id && r.contactId && r.contactId !== contact.id) continue
+          const clean = sanitizeExternalText(r.body)
+          if (clean.masked) piiMaskCount++
+          if (clean.injectionBlocked) injectionBlocked = true
+          untrustedSnippets.push({ ref: `wa:${r.id.slice(0, 8)}`, source: 'whatsapp', direction: r.direction, excerpt: clean.text })
+        }
+      } else if (selectedEventIds.length === 0 && body.autoSelectRecent !== false && contact?.id) {
+        const recentRows = (await pool.query(
+          `SELECT id, contact_id AS "contactId", direction, body, created_at AS "createdAt"
+           FROM case_whatsapp_messages
+           WHERE case_id = $1 AND contact_id = $2 AND match_status = 'matched'
+           ORDER BY created_at DESC
+           LIMIT $3`,
+          [kase.id, contact.id, MAX_AI_MESSAGES],
+        )).rows.reverse()
+        autoIncludedRecent = recentRows.length > 0
+        for (const r of recentRows) {
           const clean = sanitizeExternalText(r.body)
           if (clean.masked) piiMaskCount++
           if (clean.injectionBlocked) injectionBlocked = true
@@ -432,6 +547,7 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
 
       if (cleanTitle.masked || cleanDesc.masked) piiMaskCount++
       if (cleanTitle.injectionBlocked || cleanDesc.injectionBlocked) injectionBlocked = true
+      const detectedLanguage = detectMessageLanguage(untrustedSnippets)
 
       const sanitizedForAi = {
         caseNumber: kase.number,
@@ -466,6 +582,7 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         kase,
         contact,
         sanitizedForAi,
+        detectedLanguage,
         instruction: instrClean.text,
         existingDraft: typeof body.existingDraft === 'string' ? sanitizeExternalText(body.existingDraft).text : '',
         preview: {
@@ -473,15 +590,21 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
             `Case ${kase.number} (${sanitizedForAi.category}) · stage: ${stage}`,
             `Recipient role placeholder: ${sanitizedForAi.recipientRole} ([Recipient])`,
             `Verified facts: ${verifiedFacts.length} operational bullets`,
-            `Selected messages shared: ${untrustedSnippets.length}`,
+            autoIncludedRecent
+              ? `Recent conversation messages included automatically: ${untrustedSnippets.length}`
+              : `Selected messages shared: ${untrustedSnippets.length}`,
           ],
           exclusionsEnforced: [
             'Resident / contact names excluded (replaced with [Recipient])',
             'Phone numbers, NRIC/FIN, emails, blocks & unit numbers excluded',
-            'Private notes, full chat history & evidence attachments excluded',
+            'Private notes, other contacts’ threads & evidence attachments excluded',
           ],
           piiMaskCount,
           injectionBlocked,
+          autoIncludedRecent,
+          detectedLanguage,
+          contextSelectionLimit: MAX_AI_MESSAGES,
+          contextSelectionTruncated,
           sanitizedPayload: sanitizedForAi,
         },
       }
@@ -781,8 +904,9 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
            WHERE id = $1 RETURNING *`,
           [msg.id, targetCaseId, resolvedContactId],
         )).rows[0]
+        const reason = text(body?.reason, 'reason', 300, { optional: true }) || 'Staff confirmed recipient match'
         await audit(db, targetCaseId, user, 'whatsapp_unmatched_assigned', {
-          field: 'Inbound WhatsApp routing', before: 'Unmatched queue', after: 'Attached to case', reason: 'Staff confirmed recipient match',
+          field: 'Inbound WhatsApp routing', before: 'Unmatched queue', after: 'Attached to case', reason,
         })
         return { message: mapMessage(updated) }
       })

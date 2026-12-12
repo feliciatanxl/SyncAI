@@ -68,6 +68,8 @@ export function createApiCaseService(getToken) {
     listWhatsAppTemplates: (caseId, force = false) => call(`/cases/${encodeURIComponent(caseId)}/whatsapp/templates${force ? '?refresh=1' : ''}`, 'GET'),
     getWhatsAppDraftContext: (caseId, body) => call(`/cases/${encodeURIComponent(caseId)}/whatsapp/draft-context`, 'POST', body),
     draftWhatsAppReply: (caseId, body) => call(`/cases/${encodeURIComponent(caseId)}/whatsapp/draft`, 'POST', body),
+    summarizeConversation: (caseId, body) => call(`/cases/${encodeURIComponent(caseId)}/whatsapp/summarize`, 'POST', body),
+    translateMessage: (caseId, body) => call(`/cases/${encodeURIComponent(caseId)}/whatsapp/translate`, 'POST', body),
     sendWhatsAppMessage: (caseId, body) => call(`/cases/${encodeURIComponent(caseId)}/whatsapp/send`, 'POST', body),
     reconcileWhatsAppMessage: (caseId, messageId, body) => call(`/cases/${encodeURIComponent(caseId)}/whatsapp/messages/${encodeURIComponent(messageId)}/reconcile`, 'POST', body),
     acknowledgeWhatsAppMessage: (caseId, messageId, body) => call(`/cases/${encodeURIComponent(caseId)}/whatsapp/messages/${encodeURIComponent(messageId)}/acknowledge`, 'POST', body),

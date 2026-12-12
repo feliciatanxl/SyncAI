@@ -263,6 +263,8 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
     listWhatsAppTemplates: service.listWhatsAppTemplates,
     getWhatsAppDraftContext: service.getWhatsAppDraftContext,
     draftWhatsAppReply: service.draftWhatsAppReply,
+    summarizeConversation: service.summarizeConversation,
+    translateMessage: service.translateMessage,
     sendWhatsAppMessage: service.sendWhatsAppMessage
       ? async (...args) => {
         const res = await service.sendWhatsAppMessage(...args)

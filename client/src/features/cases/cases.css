@@ -198,6 +198,31 @@
   color: var(--colorNeutralForeground3);
 }
 .case-ws-nav-group:first-child { padding-top: 4px; }
+.case-ws-content.is-comms {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.case-ws-content.is-comms > .case-tab-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+@media (min-width: 961px) {
+  .case-details-dialog.is-comms.case-details-dialog.is-comms {
+    max-width: min(1400px, calc(100vw - 24px));
+  }
+  .case-ws-main.is-comms {
+    grid-template-columns: 275px minmax(0, 1fr);
+  }
+}
+@media (max-width: 1023px) {
+  .case-ws-content.is-comms {
+    overflow-y: auto;
+  }
+}
 @media (max-height: 760px) {
   .case-details-dialog.case-details-dialog { max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); }
   .case-ws { height: calc(100vh - 16px); height: calc(100dvh - 16px); }

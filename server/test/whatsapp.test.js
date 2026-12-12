@@ -3,8 +3,10 @@ import assert from 'node:assert/strict'
 import { createHmac, randomUUID } from 'node:crypto'
 import { after, before, beforeEach, describe, test } from 'node:test'
 import { createApp } from '../src/app.js'
-import { buildDeterministicActions, buildDeterministicReply, createAssistant } from '../src/assistant.js'
-import { sanitizeExternalText } from '../src/caseComms.js'
+import {
+  buildDeterministicActions, buildDeterministicReply, buildDeterministicSummary, buildDeterministicTranslation, createAssistant,
+} from '../src/assistant.js'
+import { createCaseCommsStore, detectMessageLanguage, sanitizeExternalText } from '../src/caseComms.js'
 import { createCaseStore } from '../src/cases.js'
 import { createPool, createUserStore, migrate } from '../src/db.js'
 import { databaseHost } from '../src/dbTarget.js'
@@ -75,6 +77,227 @@ describe('WhatsApp & AI Privacy Unit Tests', () => {
     assert.equal(svc.verifyWebhookSignature(buf, goodSig), true)
     assert.equal(svc.verifyWebhookSignature(buf, 'sha256=' + '0'.repeat(64)), false)
     assert.equal(svc.verifyWebhookSignature(buf, undefined), false)
+  })
+
+  test('detectMessageLanguage & contextual AI fallbacks handle 4 languages without false completion claims', () => {
+    assert.equal(detectMessageLanguage([{ direction: 'inbound', excerpt: '厨房水管还在漏水' }]), 'zh')
+    assert.equal(detectMessageLanguage([{ direction: 'inbound', excerpt: 'சமையலறை குழாய் கசிகிறது' }]), 'ta')
+    assert.equal(detectMessageLanguage([{ direction: 'inbound', excerpt: 'Selamat pagi, boleh tukang datang esok?' }]), 'ms')
+    assert.equal(detectMessageLanguage([{ direction: 'inbound', excerpt: 'Any update on the kitchen leak?' }]), 'en')
+
+    const sum = buildDeterministicSummary({
+      counts: { activeBlockers: 0, checkpointsDone: 0, checkpointsTotal: 0 },
+      untrustedSelectedMessages: [{ direction: 'inbound', excerpt: 'Can technician inspect tomorrow at 10am?' }],
+    }, { language: 'en' })
+    assert.equal(sum.aiSource, 'deterministic_fallback')
+    assert.match(sum.summary.asking, /10am/)
+    assert.ok(sum.summary.suggestedNextActions.length >= 1)
+
+    const tr = buildDeterministicTranslation('Call me at [phone removed]', { targetLanguage: 'ms' })
+    assert.equal(tr.targetLanguage, 'ms')
+    assert.equal(tr.aiSource, 'deterministic_fallback')
+
+    const imp = buildDeterministicReply({
+      caseNumber: 'CAS-0042',
+      recipientRole: 'resident',
+      allWorkVerifiedComplete: false,
+      counts: { activeBlockers: 0, checkpointsDone: 0, checkpointsTotal: 0 },
+    }, { language: 'en', tone: 'empathetic', mode: 'improve', existingDraft: 'Checking with plumber now.' })
+    assert.match(imp.draft, /Checking with plumber now\./)
+    assert.doesNotMatch(imp.draft, /all planned work has been completed/i)
+  })
+
+  test('caseComms store enforces recipient isolation, +65 phone normalization, auto recent messages & shared phone warning', async () => {
+    const cidCase = '11111111-1111-4111-8111-111111111111'
+    const cTanId = '22222222-2222-4222-8222-222222222221'
+    const cLimId = '22222222-2222-4222-8222-222222222222'
+    const msgTanId = '33333333-3333-4333-8333-333333333331'
+    const msgLimId = '33333333-3333-4333-8333-333333333332'
+
+    const baseCaseRow = {
+      id: cidCase, number: 'CAS-0042', title: 'Water leakage', category: 'Plumbing', stage: 'in_progress',
+      teamId: 'tm1', ownerId: 'u1', estate: 'East', block: 'Blk 123', unit: '#04-12', urgency: 'high',
+      description: 'Kitchen ceiling leak', deadline: null, followUpDue: null, version: 1, archivedAt: null, archiveReason: null,
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    }
+    const contactRows = [
+      { id: cTanId, caseId: cidCase, name: 'Mrs Tan', contactType: 'resident', phoneE164: '+6591234567', whatsappEligible: true, consentStatus: 'granted', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+      { id: cLimId, caseId: cidCase, name: 'Mr Lim', contactType: 'contractor', phoneE164: '+6581234567', whatsappEligible: true, consentStatus: 'granted', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+    ]
+    const waRows = [
+      { id: msgTanId, contactId: cTanId, direction: 'inbound', body: '请问明天什么时候检查漏水？', createdAt: new Date().toISOString(), status: 'received' },
+      { id: msgLimId, contactId: cLimId, direction: 'inbound', body: 'Secret contractor quote $450 for riser', createdAt: new Date().toISOString(), status: 'received' },
+    ]
+
+    let lastSavedPhone = null
+    const fakePool = {
+      query: async (sql, params = []) => {
+        if (sql.includes('FROM cases c WHERE c.id = $2')) return { rows: [baseCaseRow] }
+        if (sql.includes('FROM case_contacts WHERE case_id = $1')) return { rows: contactRows }
+        if (sql.includes('GROUP BY contact_id')) {
+          return {
+            rows: [
+              { contactId: cTanId, lastInboundAt: waRows[0].createdAt, unreadCount: 1, failedCount: 0, unackedCount: 1 },
+              { contactId: cLimId, lastInboundAt: waRows[1].createdAt, unreadCount: 0, failedCount: 0, unackedCount: 0 },
+            ],
+          }
+        }
+        if (sql.includes('DISTINCT ON (contact_id)')) {
+          return { rows: [waRows[0], waRows[1]] }
+        }
+        if (sql.includes('count(*)::int AS total') && sql.includes('FROM case_whatsapp_messages')) {
+          return { rows: [{ total: 1, inbound: 1, outbound: 0 }] }
+        }
+        if (sql.includes('WHERE case_id = $1 AND id = ANY($2::uuid[])')) {
+          const wanted = new Set(params[1] || [])
+          return { rows: waRows.filter((m) => wanted.has(m.id)) }
+        }
+        if (sql.includes('WHERE case_id = $1 AND contact_id = $2 AND match_status = \'matched\'')) {
+          return { rows: waRows.filter((m) => m.contactId === params[1]) }
+        }
+        if (sql.includes('WHERE id = $1 AND case_id = $2 AND match_status = \'matched\'')) {
+          return { rows: waRows.filter((m) => m.id === params[0]) }
+        }
+        if (sql.includes('INSERT INTO case_contacts')) {
+          lastSavedPhone = params[3]
+          return { rows: [{ id: cTanId }] }
+        }
+        if (sql.includes('WHERE cc.phone_e164 = $1 AND cc.case_id <> $2')) {
+          return { rows: [{ n: 2 }] }
+        }
+        return { rows: [] }
+      },
+    }
+
+    const store = createCaseCommsStore({
+      pool: fakePool,
+      scopeOf: () => 'true',
+      transaction: (fn) => fn(fakePool),
+      hydrate: async (_db, rows) => rows.map((r) => ({ ...r, blockers: [], checkpoints: [], evidence: [], timeline: [], communications: [] })),
+      audit: async () => {},
+      recordCaseHistory: async () => {},
+      actorLabel: () => 'Officer',
+      text: (v, label, max, opts) => {
+        if (!v && opts?.optional) return ''
+        return String(v || '').trim().slice(0, max)
+      },
+      bool: (v) => Boolean(v),
+      when: () => null,
+      whatsapp: createWhatsAppService({ enabled: false }),
+    })
+
+    // Cross-contact message injection into Mrs Tan's draft MUST throw 403 cross_contact_context
+    await assert.rejects(
+      () => store.buildDraftContext({ id: 'u1', role: 'member' }, cidCase, { contactId: cTanId, selectedMessageIds: [msgLimId] }),
+      (e) => e.status === 403 && e.code === 'cross_contact_context',
+    )
+
+    // Translating Mr Lim's message while scoped to Mrs Tan MUST throw 403 cross_contact_context
+    await assert.rejects(
+      () => store.getMessageForTranslation({ id: 'u1', role: 'member' }, cidCase, msgLimId, cTanId),
+      (e) => e.status === 403 && e.code === 'cross_contact_context',
+    )
+
+    // Auto recent context strictly picks Mrs Tan's Chinese message and detects 'zh'
+    const ctx = await store.buildDraftContext({ id: 'u1', role: 'member' }, cidCase, { contactId: cTanId })
+    assert.equal(ctx.detectedLanguage, 'zh')
+    assert.equal(ctx.preview.autoIncludedRecent, true)
+    assert.equal(ctx.sanitizedForAi.untrustedSelectedMessages.length, 1)
+    assert.ok(!JSON.stringify(ctx).includes('Secret contractor quote'))
+
+    // +65 local SG phone normalizes cleanly and reports sharedAcrossCases without exposing other cases
+    const saved = await store.upsertContact({ id: 'u1', role: 'member' }, cidCase, {
+      name: 'Mrs Tan', contactType: 'resident', countryCode: '+65', phone: '9123 4567', consentStatus: 'granted', whatsappEligible: true,
+    })
+    assert.equal(lastSavedPhone, '+6591234567')
+    assert.equal(saved.sharedCaseCount, 2)
+    assert.equal(saved.sharedAcrossCases, true)
+
+    // Contact list derives conversationStatus & latest message preview
+    const listRes = await store.listContacts({ id: 'u1', role: 'member' }, cidCase)
+    assert.equal(listRes.contacts[0].conversationStatus, 'needs_reply')
+    assert.match(listRes.contacts[0].lastMessagePreview, /漏水/)
+  })
+
+  test('summarize & translate routes authenticate, scope to recipient, and fall back safely when Groq fails', async () => {
+    const cidCase = '11111111-1111-4111-8111-111111111111'
+    const cTanId = '22222222-2222-4222-8222-222222222221'
+    const msgId = '33333333-3333-4333-8333-333333333331'
+    let failGroq = false
+    const assistant = createAssistant({
+      apiKey: 'test-key',
+      fetchImpl: async () => {
+        if (failGroq) return new Response('down', { status: 500 })
+        return new Response(JSON.stringify({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                asking: 'Resident asks when kitchen leak inspection will take place.',
+                commitments: 'Case under review.',
+                awaiting: 'Contractor slot confirmation.',
+                suggestedNextActions: ['Suggest reply confirming inspection scheduling'],
+                translation: 'Hello, when can the inspection take place?',
+              }),
+            },
+          }],
+        }), { status: 200 })
+      },
+    })
+    const fakeCases = {
+      get: async (_u, id) => (id === cidCase ? { id: cidCase, number: 'CAS-0042' } : null),
+      buildDraftContext: async () => ({
+        detectedLanguage: 'zh',
+        instruction: '',
+        existingDraft: '',
+        sanitizedForAi: {
+          caseNumber: 'CAS-0042', recipientRole: 'resident', allWorkVerifiedComplete: false,
+          counts: { activeBlockers: 0, checkpointsDone: 0, checkpointsTotal: 0 },
+          untrustedSelectedMessages: [{ direction: 'inbound', excerpt: '请问明天何时检查？' }],
+        },
+        preview: { fieldsIncluded: ['Case CAS-0042'], exclusionsEnforced: ['PII excluded'] },
+      }),
+      getMessageForTranslation: async (_u, _cid, mid) => ({
+        messageId: mid, contactId: cTanId, cleanText: '请问明天何时检查？', injectionBlocked: false,
+      }),
+    }
+    const app = createApp({
+      verifyToken: async () => ({ tenantId: 't', objectId: 'u1', email: 'u1@example.test', displayName: 'Officer' }),
+      users: { upsertFromToken: async () => ({ id: 'u1', role: 'member', status: 'active' }) },
+      cases: fakeCases,
+      assistant,
+      whatsapp: createWhatsAppService({ enabled: false }),
+    })
+    const srv = app.listen(0)
+    const base = `http://localhost:${srv.address().port}`
+    try {
+      const post = async (path, body) => {
+        const res = await fetch(`${base}/api${path}`, {
+          method: 'POST',
+          headers: { authorization: 'Bearer tok', 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+        return { status: res.status, body: await res.json() }
+      }
+      const sOk = await post(`/cases/${cidCase}/whatsapp/summarize`, { contactId: cTanId, language: 'en' })
+      assert.equal(sOk.status, 200)
+      assert.equal(sOk.body.aiSource, 'groq')
+      assert.match(sOk.body.summary.asking, /inspection/)
+
+      const tOk = await post(`/cases/${cidCase}/whatsapp/translate`, { messageId: msgId, contactId: cTanId, language: 'en' })
+      assert.equal(tOk.status, 200)
+      assert.equal(tOk.body.aiSource, 'groq')
+
+      failGroq = true
+      const sFb = await post(`/cases/${cidCase}/whatsapp/summarize`, { contactId: cTanId, language: 'en' })
+      assert.equal(sFb.status, 200)
+      assert.equal(sFb.body.aiSource, 'deterministic_fallback')
+
+      const tFb = await post(`/cases/${cidCase}/whatsapp/translate`, { messageId: msgId, contactId: cTanId, language: 'ms' })
+      assert.equal(tFb.status, 200)
+      assert.equal(tFb.body.aiSource, 'deterministic_fallback')
+    } finally {
+      srv.close()
+    }
   })
 })
 
