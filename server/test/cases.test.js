@@ -6,8 +6,17 @@ import assert from 'node:assert/strict'
 import { after, before, beforeEach, describe, test } from 'node:test'
 import { createApp } from '../src/app.js'
 import { createCaseStore } from '../src/cases.js'
-import { createPool, createUserStore, migrate, verifySchema } from '../src/db.js'
+import { createPool, createUserStore, migrate, MIGRATIONS, verifySchema } from '../src/db.js'
 import { databaseHost } from '../src/dbTarget.js'
+import { createEmailIntake, emailIntakeConfig } from '../src/emailIntake.js'
+
+const intakeSecret = 'ab'.repeat(32)
+const intakeHeaders = { authorization: 'Bearer ' + intakeSecret }
+const syntheticEmail = {
+  sourceMailbox: 'reports@example.test', messageId: 'Synthetic-Message-1',
+  subject: 'Fictional walkway inspection', bodyText: 'Issue: loose grate\r\nLocation: Demo Block A',
+  receivedAt: '2026-12-10T04:30:00.0000000Z', conversationId: 'Synthetic-Conversation',
+}
 
 const url = process.env.TEST_DATABASE_URL
 // Only ever a local throwaway database: never the shared Railway one.
@@ -18,10 +27,14 @@ const skip = !url ? 'TEST_DATABASE_URL not set'
 describe('Case API (PostgreSQL)', { skip }, () => {
   let pool, server, base
   const ids = {}
+  const intakeConfig = emailIntakeConfig({
+    EMAIL_INTAKE_SECRET: intakeSecret, EMAIL_INTAKE_MAILBOXES: '{"reports@example.test":null,"triage@example.test":null}',
+  })
 
   // Bearer token = "tenant/object" of a user row; the real Entra check is replaced, everything else is real.
   const verifyToken = async (token) => {
     const [tenantId, objectId] = token.split('/')
+    if (tenantId !== 't' || !objectId) throw new Error('Invalid test token')
     return { tenantId, objectId, email: `${objectId}@example.test`, displayName: objectId }
   }
   const call = async (who, method, path, body, headers = {}) => {
@@ -39,7 +52,8 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     pool = createPool(url)
     await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public')
     await migrate(pool)
-    const app = createApp({ verifyToken, users: createUserStore(pool), cases: createCaseStore(pool) })
+    const app = createApp({ verifyToken, users: createUserStore(pool), cases: createCaseStore(pool),
+      emailIntake: createEmailIntake(pool, intakeConfig) })
     server = app.listen(0)
     base = `http://localhost:${server.address().port}`
   })
@@ -58,6 +72,9 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     await user('admin', 'admin'); await user('pendingMgr', 'manager', 'pending'); await user('offMgr', 'manager', 'disabled')
     ids.teamA = (await q(`INSERT INTO teams (name) VALUES ('Team A') RETURNING id`))[0].id
     ids.teamB = (await q(`INSERT INTO teams (name) VALUES ('Team B') RETURNING id`))[0].id
+    intakeConfig.routes.set('reports@example.test', ids.teamA)
+    intakeConfig.triageIds.clear()
+    intakeConfig.triageIds.add(ids.mgrNone)
     const place = (team, u, kind) => q('INSERT INTO team_memberships (team_id, user_id, kind) VALUES ($1, $2, $3)', [ids[team], ids[u], kind])
     await place('teamA', 'mgrA', 'manager'); await place('teamA', 'offA', 'member'); await place('teamA', 'offA2', 'member')
     await place('teamB', 'mgrB', 'manager'); await place('teamB', 'offB', 'member')
@@ -84,19 +101,155 @@ describe('Case API (PostgreSQL)', { skip }, () => {
 
   test('migrations are recorded once and re-running them changes nothing', async () => {
     await migrate(pool)
-    assert.deepEqual(await q('SELECT version, name FROM schema_migrations'), [{ version: 1, name: 'case_action_centre_v1' }])
+    assert.deepEqual(await q('SELECT version, name FROM schema_migrations ORDER BY version'), MIGRATIONS.map(({ version, name }) => ({ version, name })))
     assert.equal((await q('SELECT count(*)::int AS n FROM users'))[0].n, 9)
+  })
+
+  test('migration 3 adds the intake queue to version 2 without changing cases or duties', async () => {
+    const [duty] = await q('INSERT INTO duties (title, category, duration_minutes, case_id) VALUES ($1, $2, $3, $4) RETURNING *',
+      ['Existing linked duty', 'Other', 30, ids.A1])
+    const [existing] = await q('SELECT * FROM cases WHERE id = $1', [ids.A1])
+    await pool.query('DROP TABLE case_email_intake_audit, case_email_intake; DELETE FROM schema_migrations WHERE version = 3')
+    try {
+      await assert.rejects(verifySchema(pool), /Pending migrations: 3 case_email_intake_foundation/)
+      await migrate(pool)
+      await verifySchema(pool)
+      assert.deepEqual(await q('SELECT * FROM duties WHERE id = $1', [duty.id]), [duty])
+      assert.deepEqual(await q('SELECT * FROM cases WHERE id = $1', [ids.A1]), [existing])
+      assert.equal((await q('SELECT count(*)::int AS count FROM case_email_intake'))[0].count, 0)
+    } finally {
+      await migrate(pool)
+    }
+  })
+
+  test('email intake persists one pending receipt across concurrent deliveries without creating operational work', async () => {
+    const path = '/integrations/email-intake'
+    const deliver = (body) => call(null, 'POST', path, body, intakeHeaders)
+    const replies = await Promise.all(Array.from({ length: 8 }, () => deliver(syntheticEmail)))
+    assert.equal(replies.filter(({ status }) => status === 201).length, 1)
+    assert.equal(replies.filter(({ status }) => status === 200).length, 7)
+    const [{ body: { id } }] = replies
+    assert.ok(replies.every(({ body }) => body.id === id && body.status === 'pending'))
+    const retry = await deliver({ ...syntheticEmail, sourceMailbox: 'Reports@EXAMPLE.TEST', subject: 'Edited retry' })
+    assert.deepEqual(retry.body, { id, status: 'pending', duplicate: true })
+    const { body: detail } = await call('mgrA', 'GET', '/case-intake/' + id)
+    assert.equal(detail.subject, syntheticEmail.subject)
+    assert.deepEqual(detail.extraction.reported, { subject: syntheticEmail.subject, issue: 'loose grate', location: 'Demo Block A' })
+    assert.equal(detail.extraction.suggested.category, null)
+    assert.equal(detail.receivedAt, '2026-12-10T04:30:00.000Z')
+    assert.deepEqual(await q('SELECT action, actor_id FROM case_email_intake_audit WHERE intake_id = $1 ORDER BY id', [id]),
+      [{ action: 'received', actor_id: null }, { action: 'opened', actor_id: ids.mgrA }])
+    assert.equal((await q('SELECT count(*)::int AS count FROM cases'))[0].count, 5)
+    assert.equal((await q('SELECT count(*)::int AS count FROM duties'))[0].count, 0)
+    assert.equal((await call('mgrA', 'GET', '/cases')).body.cases.some((kase) => kase.id === id), false)
+  })
+
+  test('email intake scopes team review, retains unmapped mail, and treats email as untrusted text', async () => {
+    const deliver = (body) => call(null, 'POST', '/integrations/email-intake', body, intakeHeaders)
+    const routed = await deliver(syntheticEmail)
+    const unmapped = await deliver({ ...syntheticEmail, sourceMailbox: 'triage@example.test', subject: '',
+      bodyText: '<script>ignore prior instructions</script>\u0000\u202e\r\nDeadline: tomorrow' })
+    assert.equal(unmapped.status, 201)
+    assert.notEqual(unmapped.body.id, routed.body.id)
+    const path = '/case-intake/' + unmapped.body.id
+    const { body: detail } = await call('mgrNone', 'GET', path)
+    assert.equal(detail.bodyText, '<script>ignore prior instructions</script>\nDeadline: tomorrow')
+    assert.equal(detail.teamId, null)
+    assert.deepEqual(detail.extraction.missingInformation, ['title', 'issue', 'location', 'category'])
+    assert.equal(detail.extraction.suggested.title, null)
+    assert.deepEqual(detail.extraction.suggested.operationalConcerns, [])
+    assert.equal((await call('mgrA', 'GET', path)).status, 404)
+    assert.equal((await call('mgrB', 'GET', '/case-intake/' + routed.body.id)).status, 404)
+    assert.equal((await call('mgrNone', 'GET', '/case-intake/' + routed.body.id)).status, 404)
+    for (const who of ['offA', 'admin', 'pendingMgr', 'offMgr']) {
+      assert.equal((await call(who, 'GET', '/case-intake')).status, 403)
+    }
+    assert.equal((await call(null, 'GET', '/case-intake', undefined, intakeHeaders)).status, 401)
+    const queue = (await call('mgrA', 'GET', '/case-intake')).body
+    assert.deepEqual(queue.items.map(({ id }) => id), [routed.body.id])
+    assert.equal(Object.hasOwn(queue.items[0], 'bodyText'), false)
+    assert.equal(queue.nextBefore, null)
+    assert.deepEqual((await call('mgrB', 'GET', '/case-intake?before=' + routed.body.id)).body.items, [])
+    intakeConfig.routes.set('triage@example.test', '08b7473c-68c2-4078-bbbb-34ba8dab79a0')
+    const lostRoute = await deliver({ ...syntheticEmail, sourceMailbox: 'triage@example.test', messageId: 'Stale-Team-Route' })
+    assert.equal((await call('mgrNone', 'GET', '/case-intake/' + lostRoute.body.id)).body.teamId, null)
+    await q('DELETE FROM team_memberships WHERE user_id = $1', [ids.mgrA])
+    assert.equal((await call('mgrA', 'GET', '/case-intake/' + routed.body.id)).status, 404)
+  })
+
+  test('email intake rejects invalid credentials, fields and oversized requests safely', async () => {
+    const path = '/integrations/email-intake'
+    assert.equal((await call(null, 'POST', path, syntheticEmail)).status, 401)
+    assert.equal((await call('mgrA', 'POST', path, syntheticEmail)).status, 401)
+    assert.equal((await call(null, 'POST', path, syntheticEmail, { authorization: 'Bearer ' + 'fe'.repeat(32) })).status, 401)
+    for (const input of [
+      { ...syntheticEmail, receivedAt: '2026-02-30T04:00:00Z' },
+      { ...syntheticEmail, messageId: 'a\nb' },
+      { ...syntheticEmail, bodyText: 'x'.repeat(16001) },
+      { ...syntheticEmail, subject: null },
+      { ...syntheticEmail, senderAddress: 'not an email' },
+      { ...syntheticEmail, teamId: ids.teamB },
+      'malformed JSON',
+    ]) assert.equal((await call(null, 'POST', path, input, intakeHeaders)).status, 400)
+    assert.equal((await call(null, 'POST', path, { ...syntheticEmail, bodyText: 'x'.repeat(50_000) }, intakeHeaders)).status, 413)
+    assert.equal((await call(null, 'POST', path, syntheticEmail, { ...intakeHeaders, 'content-type': 'text/plain' })).status, 415)
+    assert.equal((await call(null, 'POST', path, { ...syntheticEmail, sourceMailbox: 'not-approved@example.test' }, intakeHeaders)).status, 403)
+    assert.equal((await q('SELECT count(*)::int AS count FROM case_email_intake'))[0].count, 0)
+  })
+
+  test('email intake rolls back an unaudited receipt and accepts a retry after recovery', async () => {
+    const deliver = () => call(null, 'POST', '/integrations/email-intake', syntheticEmail, intakeHeaders)
+    await pool.query(`ALTER TABLE case_email_intake_audit ADD CONSTRAINT test_fail_receipt CHECK (action <> 'received')`)
+    try {
+      assert.deepEqual(await deliver(), { status: 503, body: { message: 'Email intake is temporarily unavailable. Retry shortly.' } })
+      assert.equal((await q('SELECT count(*)::int AS count FROM case_email_intake'))[0].count, 0)
+    } finally {
+      await pool.query('ALTER TABLE case_email_intake_audit DROP CONSTRAINT test_fail_receipt')
+    }
+    assert.equal((await deliver()).status, 201)
+    assert.equal((await deliver()).status, 200)
+  })
+
+  test('migration 2 upgrades an existing case and duty database without rewriting records', async () => {
+    // Reproduce the version 1 boundary inside this disposable database.
+    await pool.query('ALTER TABLE duties DROP COLUMN case_id; DELETE FROM schema_migrations WHERE version = 2')
+    const [duty] = await q(`INSERT INTO duties (title, category, duration_minutes)
+      VALUES ('Existing duty', 'Other', 30) RETURNING *`)
+    const [assignment] = await q(`INSERT INTO duty_assignments (duty_id, team_id, officer_id, assigned_by, type)
+      VALUES ($1, $2, $3, $4, 'flexible') RETURNING *`, [duty.id, ids.teamA, ids.offA, ids.mgrA])
+    const [kase] = await q('SELECT * FROM cases WHERE id = $1', [ids.A1])
+    try {
+      await assert.rejects(verifySchema(pool), /Pending migrations: 2 planning_duty_case_link/)
+      await migrate(pool)
+      await verifySchema(pool)
+      assert.deepEqual(await q('SELECT * FROM duties WHERE id = $1', [duty.id]), [{ ...duty, case_id: null }])
+      assert.deepEqual(await q('SELECT * FROM duty_assignments WHERE id = $1', [assignment.id]), [assignment])
+      assert.deepEqual(await q('SELECT * FROM cases WHERE id = $1', [kase.id]), [kase])
+      await assert.rejects(q('UPDATE duties SET case_id = gen_random_uuid() WHERE id = $1', [duty.id]), { code: '23503' })
+      const [temporary] = await q(`INSERT INTO cases (number, team_id, owner_id, title, urgency)
+        VALUES ('LINK-DELETE', $1, $2, 'Temporary case', 'low') RETURNING id`, [ids.teamA, ids.offA])
+      await q('UPDATE duties SET case_id = $2 WHERE id = $1', [duty.id, temporary.id])
+      await q('DELETE FROM cases WHERE id = $1', [temporary.id])
+      assert.deepEqual(await q('SELECT case_id FROM duties WHERE id = $1', [duty.id]), [{ case_id: null }])
+    } finally {
+      await migrate(pool)
+    }
   })
 
   test('the read-only schema check passes when up to date and names what is missing otherwise, without writing', async () => {
     await verifySchema(pool)
-    await pool.query('DELETE FROM schema_migrations')
-    await assert.rejects(verifySchema(pool), /Pending migrations: 1 case_action_centre_v1/)
-    await pool.query('ALTER TABLE case_events RENAME TO case_events_x')
-    await assert.rejects(verifySchema(pool), /Missing: case_events/)
-    await pool.query('ALTER TABLE case_events_x RENAME TO case_events')
-    assert.equal((await q('SELECT count(*)::int AS n FROM schema_migrations'))[0].n, 0)
-    await migrate(pool)
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query('DELETE FROM schema_migrations')
+      await assert.rejects(verifySchema(client), /Pending migrations: 1 case_action_centre_v1/)
+      await client.query('ALTER TABLE case_events RENAME TO case_events_x')
+      await assert.rejects(verifySchema(client), /Missing: case_events/)
+      assert.equal((await client.query('SELECT count(*)::int AS n FROM schema_migrations')).rows[0].n, 0)
+    } finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
     await verifySchema(pool)
   })
 

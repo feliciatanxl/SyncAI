@@ -48,9 +48,11 @@ export function dutyInput(body) {
     startAt, endAt, windowStart, windowEnd, requiresOutlook = false, deadline, title, description, location, remarks,
     slaDue, priority = null, requiresFocus = false, fieldVisit = false, travelMinutes = fieldVisit ? null : 0,
     splittable = false, minSegmentMinutes = null,
-    approveRebooking = false, aiFixture = null,
+    approveRebooking = false, aiFixture = null, caseId, previousCaseId,
   } = body ?? {}
   if (typeof officerId !== 'string' || !UUID.test(officerId)) invalid('Choose an officer.')
+  if (caseId != null && (typeof caseId !== 'string' || !UUID.test(caseId))) invalid('Choose a valid case.')
+  if (previousCaseId != null && (typeof previousCaseId !== 'string' || !UUID.test(previousCaseId))) invalid('Choose a valid previous case.')
   if (!CATEGORIES.includes(category)) invalid('Choose a duty category.')
   if (!['flexible', 'fixed'].includes(type)) invalid('Choose Flexible or Fixed time.')
   if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 1440) {
@@ -97,7 +99,8 @@ export function dutyInput(body) {
   if (fixed && hasWindow && cutoff && end > cutoff) invalid('The appointment must end by its deadline.')
   return {
     officerId, category, type, durationMinutes, shareLocation, fieldVisit, travelMinutes, splittable, minSegmentMinutes,
-    approveRebooking, aiFixture,
+    approveRebooking, aiFixture, caseId: caseId?.toLowerCase() ?? caseId,
+    previousCaseId: previousCaseId?.toLowerCase() ?? previousCaseId,
     title: text(title, 'Title', 160, true),
     description: text(description, 'Description', 4000),
     location: text(location, 'Location', 250),

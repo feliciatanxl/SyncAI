@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { CATEGORIES, PRIORITY_FACTORS } from './duties.js'
 import { buildAvailability, DEFAULT_PREFERENCES, validateFixedAvailability } from './planningAvailability.js'
 import { createScheduleWorkflow, acceptedCommitments, acceptedEntries, lockOfficer } from './scheduleWorkflow.js'
@@ -32,6 +33,9 @@ const fields = `
   CASE WHEN access.full_details THEN d.min_segment_minutes IS NOT NULL END AS splittable,
   CASE WHEN access.full_details THEN d.min_segment_minutes END AS "minSegmentMinutes",
   CASE WHEN access.full_details THEN d.ai_fixture END AS "aiFixture",
+  CASE WHEN c.id IS NOT NULL AND (access.can_manage OR (
+      $2 = 'member' AND a.officer_id = $1 AND c.owner_id = $1 AND scope.team_access
+    )) THEN jsonb_build_object('id', c.id, 'number', c.number, 'title', c.title, 'deadline', c.deadline, 'stage', c.stage) END AS "linkedCase",
   CASE WHEN access.full_details THEN ${progressColumns} END AS effort,
   CASE WHEN access.full_details THEN effort.history END AS "progressHistory",
   CASE WHEN a.officer_id = $1 AND a.type = 'fixed' THEN a.revision END AS "progressRevision",
@@ -63,10 +67,31 @@ function requireTeam(team) {
   return team
 }
 
+async function verifyCaseLink(db, caseId, teamId) {
+  if (!caseId) return
+  const { rows: [kase] } = await db.query('SELECT stage FROM cases WHERE id = $1 AND team_id = $2 FOR SHARE', [caseId, teamId])
+  if (!kase) throw new RuleError(404, 'duty_case_unavailable', 'Choose a case from the assigned officer’s team.')
+  if (kase.stage === 'closed') throw new RuleError(409, 'duty_case_closed', 'Choose an open case to link to this duty.')
+}
+
 function dutyValues(input) {
   return [input.title, input.description, input.category, input.durationMinutes, input.deadline,
     input.location, input.shareLocation, input.factors, input.remarks, input.slaDue, input.priority, input.requiresFocus,
-    input.fieldVisit, input.travelMinutes, input.minSegmentMinutes, input.aiFixture]
+    input.fieldVisit, input.travelMinutes, input.minSegmentMinutes, input.aiFixture, input.caseId ?? null]
+}
+
+function sameDuty(input, saved, assignment) {
+  const iso = (value) => value?.toISOString() ?? null
+  const factors = Object.fromEntries(PRIORITY_FACTORS.map(({ key }) => [key, saved.priority_factors[key] ?? '']))
+  return input.officerId === assignment.officer_id && input.type === assignment.type
+    && input.startAt === iso(assignment.start_at) && input.endAt === iso(assignment.end_at)
+    && input.windowStart === iso(saved.window_start) && input.windowEnd === iso(saved.window_end)
+    && input.requiresOutlook === assignment.requires_outlook && !input.approveRebooking
+    && isDeepStrictEqual(dutyValues(input).slice(0, -1), [
+      saved.title, saved.description, saved.category, saved.duration_minutes, iso(saved.deadline),
+      saved.location, saved.share_location, factors, saved.remarks, iso(saved.sla_due), saved.manual_priority,
+      saved.requires_focus, saved.field_visit, saved.travel_minutes, saved.min_segment_minutes, saved.ai_fixture,
+    ])
 }
 
 async function record(db, assignment, actorId, action, previousOfficerId = null, details = {}) {
@@ -262,6 +287,7 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
           FROM duty_assignments a
           JOIN duties d ON d.id = a.duty_id
           JOIN users o ON o.id = a.officer_id
+          LEFT JOIN cases c ON c.id = d.case_id AND c.team_id = a.team_id
           ${progressJoins}
           CROSS JOIN LATERAL (
             SELECT (o.role = 'member' AND o.status = 'active' AND EXISTS (
@@ -312,12 +338,13 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
     create(actor, input) {
       return transaction(async (db) => {
         const team = requireTeam(await authorisedTeam(db, actor.id, input.officerId))
+        await verifyCaseLink(db, input.caseId, team)
         await lockOfficer(db, input.officerId)
         await verifyBooking(db, input)
         const { rows: [duty] } = await db.query(`
           INSERT INTO duties (title, description, category, duration_minutes, deadline, location, share_location, priority_factors, remarks,
-            sla_due, manual_priority, requires_focus, field_visit, travel_minutes, min_segment_minutes, ai_fixture)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id
+            sla_due, manual_priority, requires_focus, field_visit, travel_minutes, min_segment_minutes, ai_fixture, case_id)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id
         `, dutyValues(input))
         const { rows: [assignment] } = await db.query(`
           INSERT INTO duty_assignments (duty_id, team_id, officer_id, assigned_by, type, start_at, end_at, appointment_window, requires_outlook)
@@ -352,11 +379,23 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
         }
         if (!cancel) {
           const { rows: [saved] } = await db.query(`
-            SELECT d.duration_minutes AS required, ${progressColumns} AS effort
+            SELECT d.*, lower(a.appointment_window) AS window_start, upper(a.appointment_window) AS window_end,
+              ${progressColumns} AS effort
             FROM duty_assignments a JOIN duties d ON d.id = a.duty_id ${progressJoins} WHERE a.id = $1
           `, [id])
+          if (input.previousCaseId !== undefined && input.previousCaseId !== saved.case_id) {
+            throw new RuleError(409, 'duty_case_changed', 'The linked case changed. Refresh the calendar and try again.')
+          }
+          if (input.caseId !== undefined && input.caseId !== saved.case_id) {
+            await verifyCaseLink(db, input.caseId, current.team_id)
+            // A case reference has no bearing on a booking or its progress revision.
+            if (sameDuty(input, saved, current)) {
+              await db.query('UPDATE duties SET case_id = $2 WHERE id = $1', [current.duty_id, input.caseId])
+              return { id, revision }
+            }
+          }
           const progress = effortBalance(saved.effort)
-          if (progress.recorded && input.durationMinutes !== saved.required) {
+          if (progress.recorded && input.durationMinutes !== saved.duration_minutes) {
             throw new RuleError(409, 'progress_effort_locked', 'Keep the original estimated effort once work has been confirmed.')
           }
           if (progress.reviewRequired && current.type === 'fixed' &&
@@ -385,8 +424,9 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
           UPDATE duties SET title = $1, description = $2, category = $3, duration_minutes = $4, deadline = $5,
             location = $6, share_location = $7, priority_factors = $8, remarks = $9,
             sla_due = $10, manual_priority = $11, requires_focus = $12,
-            field_visit = $13, travel_minutes = $14, min_segment_minutes = $15, ai_fixture = $16 WHERE id = $17
-        `, [...dutyValues(input), current.duty_id])
+            field_visit = $13, travel_minutes = $14, min_segment_minutes = $15, ai_fixture = $16,
+            case_id = CASE WHEN $18::boolean THEN $17::uuid ELSE case_id END WHERE id = $19
+        `, [...dutyValues(input), input.caseId !== undefined, current.duty_id])
         const { rows: [assignment] } = await db.query(`
           UPDATE duty_assignments SET officer_id = $2, type = $3, start_at = $4, end_at = $5,
             appointment_window = ${windowSql(6, 7)}, requires_outlook = $8, revision = revision + 1, updated_at = now()

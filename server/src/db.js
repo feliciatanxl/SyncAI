@@ -3,6 +3,7 @@ import { eventsForChange } from './activity.js'
 import { DUTY_SCHEMA } from './dutySchema.js'
 import { RuleError, checkPlacement, staleKinds } from './teams.js'
 import { CASE_SCHEMA } from './cases.js'
+import { EMAIL_INTAKE_SCHEMA } from './emailIntake.js'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -81,6 +82,11 @@ export function createPool(connectionString) {
 // Only ever append: never edit or remove an applied entry, and never DROP or TRUNCATE existing data.
 export const MIGRATIONS = [
   { version: 1, name: 'case_action_centre_v1', sql: CASE_SCHEMA },
+  { version: 2, name: 'planning_duty_case_link', sql: `
+    ALTER TABLE duties ADD COLUMN IF NOT EXISTS case_id UUID REFERENCES cases (id) ON DELETE SET NULL;
+    CREATE INDEX IF NOT EXISTS duties_case_id ON duties (case_id) WHERE case_id IS NOT NULL;
+  ` },
+  { version: 3, name: 'case_email_intake_foundation', sql: EMAIL_INTAKE_SCHEMA },
 ]
 
 async function applyMigrations(pool) {
@@ -129,8 +135,9 @@ export async function migrate(pool, { maxRetries = 4, retryDelayMs = 1200 } = {}
 
 // Tables (and later-added columns) the API needs. Checked read-only when the server won't migrate the database itself.
 const REQUIRED_TABLES = ['users', 'activity', 'teams', 'team_memberships', 'schema_migrations',
-  'cases', 'case_contacts', 'case_blockers', 'case_checkpoints', 'case_evidence', 'case_events', 'case_history']
-const REQUIRED_COLUMNS = [['users', 'last_active_at']]
+  'cases', 'case_contacts', 'case_blockers', 'case_checkpoints', 'case_evidence', 'case_events', 'case_history',
+  'case_email_intake', 'case_email_intake_audit']
+const REQUIRED_COLUMNS = [['users', 'last_active_at'], ['duties', 'case_id']]
 
 // Read-only start-up check for a database this server doesn't migrate: only SELECTs, no locks, no writes.
 // Throws a clear error when tables are missing or a versioned migration hasn't been applied yet.

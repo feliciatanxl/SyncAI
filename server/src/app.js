@@ -2,6 +2,7 @@ import express from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { ACTIONS } from './activity.js'
 import { UUID, calendarRange, dutyChange, dutyInput } from './duties.js'
+import { emailIntakeReceiver } from './emailIntake.js'
 import { progressInput } from './dutyProgress.js'
 import { adminContext, cleanCaseContext } from './guardrails.js'
 import { exceptionInput, planningInstant, preferencesInput } from './planningAvailability.js'
@@ -56,13 +57,17 @@ const ALLOWED_METHODS = {
   '/cases/:id/stage': ['POST'],
   '/cases/:id/request/decision': ['POST'],
   '/cases/:id/reassignment': ['POST'],
+  '/integrations/email-intake': ['POST'],
+  '/case-intake': ['GET'],
+  '/case-intake/:id': ['GET'],
 }
 
 // `requestsPerWindow` is per IP address over 15 minutes; every API call checks a token and may write to the database.
 // `trustProxy` is how many proxies sit in front (Railway: 1), so the rate limit sees each person's real IP.
 // `cases` is the Case Action Centre store (see cases.js); without one the case routes answer 503.
 // `assistant` answers Ask SyncAI questions (see assistant.js); without one the route answers 503.
-export function createApp({ verifyToken, users, duties, cases = null, requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30 }) {
+export function createApp({ verifyToken, users, duties, cases = null, emailIntake = null, emailIntakePerMinute,
+  requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30 }) {
   const app = express()
   const planningAdvisor = createPlanningAdvisor({ assistant })
   const planningAiLimit = rateLimit({
@@ -86,15 +91,6 @@ export function createApp({ verifyToken, users, duties, cases = null, requestsPe
     })
     next()
   })
-  // Writes only accept JSON: anything else is 415, not silently read as an empty body.
-  app.use((req, res, next) => {
-    // req.is() is null without a body and false for a body of another type.
-    if (['POST', 'PUT', 'PATCH'].includes(req.method) && req.is('application/json') === false) {
-      return fail(res, 415, 'Send the request body as application/json.')
-    }
-    next()
-  })
-  app.use(express.json({ limit: '100kb' }))
   app.use(
     '/api',
     rateLimit({
@@ -105,6 +101,17 @@ export function createApp({ verifyToken, users, duties, cases = null, requestsPe
       handler: (_req, res) => fail(res, 429, 'Too many requests. Wait a few minutes and try again.'),
     }),
   )
+  // Integration credentials are checked before parsing the smaller integration payload.
+  app.post('/api/integrations/email-intake', ...emailIntakeReceiver(emailIntake, emailIntakePerMinute))
+  // Writes only accept JSON: anything else is 415, not silently read as an empty body.
+  app.use((req, res, next) => {
+    // req.is() is null without a body and false for a body of another type.
+    if (['POST', 'PUT', 'PATCH'].includes(req.method) && req.is('application/json') === false) {
+      return fail(res, 415, 'Send the request body as application/json.')
+    }
+    next()
+  })
+  app.use(express.json({ limit: '100kb' }))
 
   // A missed visit record shouldn't lock anyone out; access changes are logged transactionally instead.
   async function recordVisit(user, action, details = {}) {
@@ -440,6 +447,20 @@ export function createApp({ verifyToken, users, duties, cases = null, requestsPe
   api.post('/cases/:id/request/decision', ...caseAccess, notYet('Deciding case requests'))
   api.post('/cases/:id/reassignment', ...caseAccess, notYet('Reassigning cases'))
 
+  const reviewIntake = [authenticate, allow('manager'), (_req, res, next) => {
+    if (!emailIntake) return fail(res, 503, 'Email intake is not enabled.')
+    next()
+  }]
+  api.get('/case-intake', ...reviewIntake, async (req, res) => {
+    const before = req.query.before ?? null
+    if (before !== null && (typeof before !== 'string' || !UUID.test(before))) return fail(res, 400, 'Provide a valid queue cursor.')
+    res.json(await emailIntake.list(req.user, before))
+  })
+  api.get('/case-intake/:id', ...reviewIntake, async (req, res) => {
+    const receipt = UUID.test(req.params.id) && await emailIntake.get(req.user, req.params.id)
+    return receipt ? res.json(receipt) : fail(res, 404, 'Intake item not found.')
+  })
+
   // A known path with the wrong method is 405 with an Allow header, not 404. Registered after every route.
   for (const [path, methods] of Object.entries(ALLOWED_METHODS)) {
     api.all(path, (_req, res) => {
@@ -456,6 +477,12 @@ export function createApp({ verifyToken, users, duties, cases = null, requestsPe
     // Malformed JSON is the client's mistake; everything else stays vague so internals aren't exposed.
     if (err.type === 'entity.parse.failed') return fail(res, 400, 'The request body is not valid JSON.')
     if (err.type === 'entity.too.large') return fail(res, 413, 'The request body is too large.')
+    if (/^\/api\/(?:integrations\/email-intake\/?$|case-intake(?:\/|$))/i.test(req.path)) {
+      if (err.status === 415) return fail(res, 415, 'Use uncompressed JSON encoded as UTF-8.')
+      if (err.status === 400) return fail(res, 400, 'The request body is invalid.')
+      console.error('Email intake request failed.')
+      return fail(res, 503, 'Email intake is temporarily unavailable. Retry shortly.')
+    }
     if (req.path.startsWith('/api/planning/')) {
       const code = err.code
       const schema = ['42P01', '42703'].includes(code)

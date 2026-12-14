@@ -5,6 +5,7 @@ import { createPool, createUserStore, migrate, verifySchema } from './db.js'
 import { createCaseStore } from './cases.js'
 import { databaseHost } from './dbTarget.js'
 import { createDutyStore } from './dutyStore.js'
+import { createEmailIntake, emailIntakeConfig } from './emailIntake.js'
 import { createPlanningOutlook } from './planningOutlook.js'
 
 const env = process.env
@@ -17,9 +18,10 @@ for (const name of ['DATABASE_URL', 'ENTRA_CLIENT_ID']) {
   }
 }
 
-let target
+let target, intakeConfig
 try {
   target = databaseHost(env.DATABASE_URL)
+  intakeConfig = emailIntakeConfig(env)
 } catch (err) {
   console.error(err.message)
   process.exit(1)
@@ -57,6 +59,7 @@ const app = createApp({
     clientId: env.ENTRA_CLIENT_ID, clientSecret: env.ENTRA_PLANNING_CLIENT_SECRET,
   }) }),
   cases: createCaseStore(pool),
+  emailIntake: intakeConfig && createEmailIntake(pool, intakeConfig),
   trustProxy: Number(env.TRUST_PROXY) || 0,
   assistant: createAssistant({ apiKey: env.GROQ_API_KEY }),
 })

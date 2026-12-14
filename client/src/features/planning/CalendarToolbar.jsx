@@ -23,6 +23,12 @@ export default function CalendarToolbar({ calendar, period, mine, onScope, filte
   return (
     <section className="planning-toolbar" aria-label="Calendar controls">
       <div className="planning-date">
+        <h2 id="planning-calendar-period" aria-live="polite">{period?.title ?? 'Calendar'}</h2>
+        <span className="planning-outlook-status" data-state={outlook.truncated ? 'error' : phase} role="status" title={outlookStatus}>
+          <i aria-hidden="true" />{outlookStatus}
+        </span>
+      </div>
+      <div className="planning-controls">
         <div className="planning-date-buttons" role="group" aria-label="Calendar dates">
           <Button size="small" type="button" aria-label="Previous period" title="Previous period"
             icon={<ChevronLeft20Regular />} onClick={() => calendar.current?.getApi().prev()} />
@@ -30,9 +36,6 @@ export default function CalendarToolbar({ calendar, period, mine, onScope, filte
             icon={<ChevronRight20Regular />} onClick={() => calendar.current?.getApi().next()} />
           <Button size="small" type="button" onClick={() => calendar.current?.getApi().today()}>Today</Button>
         </div>
-        <h2 id="planning-calendar-period" aria-live="polite">{period?.title ?? 'Calendar'}</h2>
-      </div>
-      <div className="planning-controls">
         <div className="planning-segment" role="group" aria-label="Calendar scope">
           <Button size="small" appearance="subtle" aria-label="My Calendar" aria-pressed={mine} onClick={() => onScope(true)}>
             My<span className="planning-scope-suffix"> calendar</span>
@@ -100,11 +103,6 @@ export default function CalendarToolbar({ calendar, period, mine, onScope, filte
               </MenuList>
             </MenuPopover>
           </Menu>
-        )}
-        {mine && (
-          <span className="planning-outlook-status" data-state={outlook.truncated ? 'error' : phase} role="status" title={outlookStatus}>
-            <i aria-hidden="true" /><span>{outlookStatus}</span>
-          </span>
         )}
       </div>
     </section>

@@ -15,6 +15,7 @@ export const fromPlanningInput = (value) => value ? new Date(value + ':00+08:00'
 export function initialDuty({ officerId, start, duty }) {
   return {
     officerId: duty?.officerId || officerId || '',
+    caseId: duty?.linkedCase?.id,
     title: duty?.title || '',
     category: duty?.category || '',
     type: duty?.type || (start ? 'fixed' : 'flexible'),
@@ -54,22 +55,22 @@ export function dutyPayload(form) {
   const splittable = form.type === 'flexible' && !form.fieldVisit && Boolean(form.splittable)
   const minSegmentMinutes = splittable ? Number(form.minSegmentMinutes) : null
   if (splittable && (!Number.isInteger(minSegmentMinutes) || minSegmentMinutes < 1 || minSegmentMinutes > durationMinutes)) {
-    throw new Error('Enter a minimum segment duration within the total estimated effort.')
+    throw Object.assign(new Error('Enter a minimum segment duration within the total estimated effort.'), { dutyField: 'minSegmentMinutes' })
   }
   if (form.type === 'fixed' && (!startAt || !endAt || endAt <= startAt)) {
-    throw new Error('Enter a start time and an end time after it.')
+    throw Object.assign(new Error('Enter a start time and an end time after it.'), { dutyField: 'startAt' })
   }
   if (windowStart || windowEnd) {
     const latest = cutoff && cutoff < windowEnd ? cutoff : windowEnd
     if (!windowStart || !windowEnd || Date.parse(latest) - Date.parse(windowStart) < durationMinutes * 60_000) {
-      throw new Error('The appointment window must fit the estimated duration before the deadline.')
+      throw Object.assign(new Error('The appointment window must fit the estimated duration before the deadline.'), { dutyField: 'windowStart' })
     }
     if (startAt && (startAt < windowStart || endAt > latest)) {
-      throw new Error('The fixed booking must stay inside the appointment window and end by its deadline.')
+      throw Object.assign(new Error('The fixed booking must stay inside the appointment window and end by its deadline.'), { dutyField: 'windowStart' })
     }
   }
   if (startAt && Date.parse(endAt) - Date.parse(startAt) < durationMinutes * 60_000) {
-    throw new Error('The booked time is shorter than the estimated duration.')
+    throw Object.assign(new Error('The booked time is shorter than the estimated duration.'), { dutyField: 'startAt' })
   }
   return {
     ...form, startAt, endAt, deadline, slaDue, priority: form.priority || null, durationMinutes, windowStart, windowEnd,
@@ -77,6 +78,18 @@ export function dutyPayload(form) {
     fieldVisit: Boolean(form.fieldVisit), travelMinutes: form.fieldVisit ? Number(form.travelMinutes) : 0,
     splittable, minSegmentMinutes,
   }
+}
+
+export function dutyEditPayload(form, duty) {
+  const payload = dutyPayload(form)
+  if (!duty) return payload
+  const original = initialDuty({ duty })
+  for (const key of ['startAt', 'endAt', 'windowStart', 'windowEnd', 'deadline', 'slaDue']) {
+    if (payload[key] && form[key] === original[key]) payload[key] = duty[key]
+  }
+  if ((form.caseId ?? null) === (original.caseId ?? null)) delete payload.caseId
+  else payload.previousCaseId = original.caseId ?? null
+  return payload
 }
 
 export function visibleDuties(assignments, { mine, userId, officers, category }) {

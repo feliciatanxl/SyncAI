@@ -37,6 +37,7 @@ export default function DutyDetails({ duty, priorityFactors, formatTime, onClose
             <dl className="planning-details">
               <dt>Assigned officer</dt><dd>{duty.officerName}</dd>
               <dt>Category</dt><dd>{duty.category}</dd>
+              {duty.linkedCase && <><dt>Linked case</dt><dd>{duty.linkedCase.number} · {duty.linkedCase.title}{duty.linkedCase.stage === 'closed' ? ' · Closed' : ''}</dd></>}
               {duty.startAt && <><dt>Starts</dt><dd>{formatTime(duty.startAt)}</dd><dt>Ends</dt><dd>{formatTime(duty.endAt)}</dd></>}
               {duty.windowStart && <><dt>Appointment window</dt><dd>{formatTime(duty.windowStart)} to {formatTime(duty.windowEnd)}</dd></>}
               {duty.durationMinutes && <><dt>Duration</dt><dd>{duty.durationMinutes} min</dd></>}

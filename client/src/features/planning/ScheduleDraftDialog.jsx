@@ -196,6 +196,7 @@ export function ProposedDutyDialog({ entry, formatTime, priorityFactors, onClose
                 <dt>Segment</dt><dd>{entry.segmentIndex}/{entry.segmentCount} · {entry.durationMinutes} min</dd>
                 <dt>Required effort</dt><dd>{entry.requiredMinutes} min</dd>
                 <dt>Scheduled effort</dt><dd>{entry.scheduledEffort} min</dd>
+                {entry.linkedCase && <><dt>Linked case</dt><dd>{entry.linkedCase.number} · {entry.linkedCase.title}{entry.linkedCase.stage === 'closed' ? ' · Closed' : ''}</dd></>}
                 {entry.scheduledEffort < entry.requiredMinutes && <><dt>Unscheduled effort</dt><dd>{entry.requiredMinutes - entry.scheduledEffort} min</dd></>}
                 <dt>Why this duty was split</dt><dd>{entry.splitReason}</dd>
               </> : <><dt>Estimated effort</dt><dd>{entry.durationMinutes} min</dd></>}

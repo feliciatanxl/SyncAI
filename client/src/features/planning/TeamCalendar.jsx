@@ -9,7 +9,7 @@ import '@fullcalendar/react/themes/monarch/theme.css'
 import {
   Button, MessageBar, MessageBarBody, Spinner,
 } from '@fluentui/react-components'
-import { Add20Regular, CalendarLtr24Regular, TaskListLtr20Regular } from '@fluentui/react-icons'
+import { Add20Regular, CalendarLtr24Regular, CalendarPlay20Regular, Settings20Regular, TaskListLtr20Regular } from '@fluentui/react-icons'
 import GraphErrorBar from '../../components/GraphErrorBar.jsx'
 import PageHeader from '../../components/PageHeader.jsx'
 import { apiRequest } from '../../lib/api.js'
@@ -39,6 +39,7 @@ const VIEW_OPTIONS = {
 }
 const isWeekView = (view) => view === DEFAULT_PLANNING_VIEW || view === WORKING_WEEK_VIEW
 const isWeekend = (day) => day === 0 || day === 6
+const dayTone = ({ isToday, dow }) => isToday ? 'planning-lane-today' : isWeekend(dow) ? 'planning-lane-weekend' : ''
 const EMPTY = { assignments: [], officers: [], categories: [], priorityFactors: [] }
 const SIDEBAR_QUERY = '(min-width: 70rem)'
 const hasSidebarSpace = () => window.matchMedia(SIDEBAR_QUERY).matches
@@ -269,14 +270,14 @@ export default function TeamCalendar({ me, getToken }) {
         description="Your schedule and operational duties."
       >
         {mine && (
-          <Button appearance="secondary" onClick={() => setDraftOpen(true)}>
+          <Button appearance="primary" className="planning-primary-action" icon={<CalendarPlay20Regular />} onClick={() => setDraftOpen(true)}>
             {draft ? 'Review schedule draft' : 'Generate schedule'}
           </Button>
         )}
-        <Button appearance="secondary" className="hero-button" onClick={() => setPreferencesOpen(true)}>
+        <Button appearance="secondary" icon={<Settings20Regular />} onClick={() => setPreferencesOpen(true)}>
           Schedule preferences
         </Button>
-        <Button ref={tasksButton} icon={<TaskListLtr20Regular />} appearance="secondary" className={backlogOpen ? undefined : 'hero-button'}
+        <Button ref={tasksButton} icon={<TaskListLtr20Regular />} appearance="secondary"
           aria-label={'Unscheduled Tasks, ' + taskCount} aria-expanded={backlogOpen} aria-controls="planning-backlog"
           aria-haspopup={wide ? undefined : 'dialog'} onClick={() => setBacklogPreference(!backlogOpen)}>
           <span><span className="planning-task-prefix">Unscheduled </span>Tasks</span>
@@ -290,11 +291,6 @@ export default function TeamCalendar({ me, getToken }) {
         )}
       </PageHeader>
       {manager && !canAssign && <p id="planning-assignment-hint" className="planning-assignment-hint">{assignmentHint}</p>}
-
-      <CalendarToolbar calendar={calendar} period={period} mine={mine} onScope={selectScope}
-        filters={{ officers, selections, onOfficers: setSelectedOfficers, categories, category, onCategory: setCategory }}
-        hours={{ fullDay, required: needsAllHours, toggle: () => setAllHours((show) => !show) }}
-        outlook={outlook} outlookStatus={outlookStatus} />
 
       {(notice || proposalError || draftLoadError || current?.error || outlook.error || outlook.truncated || showConnect) && (
         <div className="planning-messages">
@@ -325,6 +321,10 @@ export default function TeamCalendar({ me, getToken }) {
 
       <div className="planning-layout" data-sidebar-open={wide && backlogOpen}>
         <section className="planning-calendar" aria-labelledby="planning-calendar-period" aria-busy={loading}>
+          <CalendarToolbar calendar={calendar} period={period} mine={mine} onScope={selectScope}
+            filters={{ officers, selections, onOfficers: setSelectedOfficers, categories, category, onCategory: setCategory }}
+            hours={{ fullDay, required: needsAllHours, toggle: () => setAllHours((show) => !show) }}
+            outlook={outlook} outlookStatus={outlookStatus} />
           <div className="planning-calendar-grid" data-view={view}>
             <FullCalendar
               ref={calendar}
@@ -350,7 +350,8 @@ export default function TeamCalendar({ me, getToken }) {
               nowIndicator
               nowIndicatorSnap={false}
               dayMaxEvents={3}
-              dayLaneClass={({ isToday, dow }) => isToday ? 'planning-lane-today' : isWeekend(dow) ? 'planning-lane-weekend' : ''}
+              dayLaneClass={dayTone}
+              dayCellClass={dayTone}
               dayHeaderContent={({ date, dow, isToday, view: calendarView, text }) => calendarView.type === 'dayGridMonth' ? text : (
                 <span className="planning-day" data-today={isToday} data-weekend={isWeekend(dow)}>
                   <span>{weekdays.format(date)}</span><strong>{days.format(date)}</strong>
@@ -380,7 +381,7 @@ export default function TeamCalendar({ me, getToken }) {
                     .reduce((sum, { durationMinutes }) => sum + durationMinutes, 0)
                   const parent = dutyById.get(entry.data.assignmentId)
                   setScheduleDetails({ ...entry.data, accepted, scheduledEffort,
-                    dutyProgress: parent?.progress, progressHistory: parent?.progressHistory })
+                    dutyProgress: parent?.progress, progressHistory: parent?.progressHistory, linkedCase: parent?.linkedCase })
                 }
                 else setDetails(entry.data)
               }}

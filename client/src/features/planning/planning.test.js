@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { dutyPayload, initialDuty, visibleDuties } from './planning.js'
+import { dutyEditPayload, dutyPayload, initialDuty, visibleDuties } from './planning.js'
 
 describe('Team Calendar', () => {
+  it('unlinks without rounding existing appointment times or resubmitting an unchanged link', () => {
+    const duty = { type: 'fixed', startAt: '2026-11-23T02:00:17.000Z', endAt: '2026-11-23T03:00:17.000Z',
+      linkedCase: { id: 'case-id' } }
+    const form = initialDuty({ duty })
+    expect(dutyEditPayload(form, duty).caseId).toBeUndefined()
+    expect(dutyEditPayload({ ...form, caseId: null }, duty)).toMatchObject({
+      caseId: null, previousCaseId: 'case-id', startAt: duty.startAt, endAt: duty.endAt,
+    })
+  })
   it('uses the clicked slot in Singapore time even when the browser is elsewhere', () => {
     const slot = new Date('2026-11-23T03:00:00.000Z')
     const form = initialDuty({ officerId: 'a', start: slot })
@@ -13,6 +22,13 @@ describe('Team Calendar', () => {
     const form = initialDuty({ start: new Date('2026-11-23T03:00:00.000Z') })
     expect(dutyPayload({ ...form, type: 'flexible' })).toMatchObject({ startAt: null, endAt: null })
     expect(() => dutyPayload({ ...form, endAt: form.startAt })).toThrow(/after it/)
+  })
+
+  it('preserves a linked case when editing and distinguishes clearing it from omitting it', () => {
+    const form = initialDuty({ duty: { linkedCase: { id: 'case-id' } } })
+    expect(dutyPayload(form).caseId).toBe('case-id')
+    expect(dutyPayload({ ...form, caseId: null }).caseId).toBeNull()
+    expect(dutyPayload(initialDuty({})).caseId).toBeUndefined()
   })
 
   it('intersects the team filters and keeps My Calendar scoped to the signed-in officer', () => {
