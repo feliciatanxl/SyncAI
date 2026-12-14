@@ -345,8 +345,8 @@ describe('WhatsApp & Communication Intelligence API (PostgreSQL)', { skip }, () 
     await migrate(pool)
 
     const fakeFetch = async (targetUrl, init = {}) => {
-      const u = String(targetUrl)
-      if (u.includes('groq.com')) {
+      const parsed = new URL(String(targetUrl))
+      if (parsed.hostname === 'api.groq.com') {
         sentToGroq = JSON.parse(init.body)
         if (groqShouldFail) return new Response(JSON.stringify({ error: 'down' }), { status: 500 })
         const sys = sentToGroq.messages?.[0]?.content || ''
@@ -383,13 +383,13 @@ describe('WhatsApp & Communication Intelligence API (PostgreSQL)', { skip }, () 
         }), { status: 200 })
       }
 
-      if (u.includes('/message_templates')) {
+      if (parsed.hostname === 'graph.facebook.com' && parsed.pathname.endsWith('/message_templates')) {
         if (metaMode === 'expired_token') {
           return new Response(JSON.stringify({ error: { code: 190, message: 'Invalid OAuth access token raw-secret-debug' } }), { status: 401 })
         }
         return new Response(JSON.stringify({ data: metaTemplates }), { status: 200 })
       }
-      if (u.includes(`/${PHONE_NUMBER_ID}/messages`)) {
+      if (parsed.hostname === 'graph.facebook.com' && parsed.pathname.endsWith(`/${PHONE_NUMBER_ID}/messages`)) {
         metaCalls.push(JSON.parse(init.body))
         if (metaMode === 'timeout') {
           const err = new Error('network timeout')
@@ -404,7 +404,7 @@ describe('WhatsApp & Communication Intelligence API (PostgreSQL)', { skip }, () 
         }
         return new Response(JSON.stringify({ messages: [{ id: `wamid.out.${metaCalls.length}` }] }), { status: 200 })
       }
-      throw new Error(`Unexpected fetch URL in test: ${u}`)
+      throw new Error(`Unexpected fetch URL in test: ${parsed.origin}${parsed.pathname}`)
     }
 
     const assistant = createAssistant({ apiKey: 'test-groq', fetchImpl: fakeFetch })
