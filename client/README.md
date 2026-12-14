@@ -138,8 +138,8 @@ Accessed via `/app` by accounts with the `admin` role and `active` status ([`src
 
 - **Overview:** Live clock (accurate to the minute), greeting, active user statistics, administrative approval queue, copyable invite link, and the USP four-factor summary. The user list refreshes automatically every minute when active.
 - **People:** Searchable, filterable directory of all registered users. Inspect exact last active timestamps, promote/demote between `admin`, `manager`, and `member` roles, and approve or disable accounts. Administrators cannot deactivate or demote themselves.
-- **Teams (`src/components/TeamsAdmin.jsx`):** Accordion-based team directory. Create, rename, and delete teams (deletion is restricted to empty teams). Assign managers and team members using pickers that filter for eligible candidates. Role changes automatically remove invalid team assignments.
-- **Activity Log (`src/components/ActivityLog.jsx`):** 12-month read-only audit log of access and governance events (first sign-ins, daily opens, approvals, role adjustments, team updates). Filterable by person and action type.
+- **Teams (`src/components/TeamsAdmin.jsx`):** Accordion-based team directory. Create, rename, and delete teams (deletion is restricted to empty teams). Expand a team and select **Add managers** or **Add members**. Search approved, eligible accounts by name or email, select one or more, and submit. The dialog reports unsuccessful additions by account. Successful assignments refresh Teams and People. Role changes automatically remove invalid team assignments.
+- **Activity Log (`src/components/ActivityLog.jsx`):** Read-only timeline of registration, explicit sign-ins and sign-outs, workspace openings, account switches, admin changes, case action metadata and anonymous AI governance events. Filter by person, activity type and Singapore date. The three summary counts cover all activity today in Singapore, independent of timeline filters and pagination.
 - **Data Minimisation & Privacy:** Administrators govern users, team placements, and compliance audit logs, with zero access to private officer calendars or operational resident casework.
 - **How SyncAI Decides:** Overview of the four operational prioritisation factors and human-in-the-loop safeguards.
 - **Notification bell (header):** in-app notifications built from data SyncAI already has, nothing invented. Members and managers see their overdue and due-in-24-h cases, critical follow-ups, and case requests waiting on a decision ([`src/features/cases/caseNotifications.js`](src/features/cases/caseNotifications.js)); admins see people waiting for approval. Clicking one opens that page; *Mark all as read* is remembered in this browser only.
@@ -151,9 +151,9 @@ Accessed via `/app` by accounts with the `admin` role and `active` status ([`src
 
 Accessed via `/app` by Property Officers (`member`) and Estate Managers (`manager`) ([`src/pages/MemberPortal.jsx`](src/pages/MemberPortal.jsx)):
 
-- **Overview:** Displays current date and time, personalized greeting, account status (`active`, `pending`, or `disabled`), setup checklist, and current team/manager assignment.
+- **Overview:** Displays current date and time, personalized greeting, account status (`active`, `pending`, or `disabled`), setup checklist, and a Your Role card with the assigned team and managers for Property Officers or the managed-team list for Supervisors.
 - **Case Action Centre:** Active members and managers only. See [Case Action Centre](#case-action-centre-category-c) below.
-- **My Team (`src/components/MyTeam.jsx`):** Visible to active managers. Displays team members across managed zones with active statuses and last-active indicators.
+- **My Team (`src/components/MyTeam.jsx`):** Visible to active managers. Search, expand and collapse the teams the manager leads. Cards show member counts, recorded activity today in Singapore, account status and last-recorded timestamps.
 - **My Tasks & My Plan (Placeholders):** Informative placeholders marked *Coming soon*. Transparently explains what the upcoming task board and smart calendar will do once the planning engine is migrated to the backend API. Does not present fake or unpersisted tasks.
 - **Ask SyncAI:** a full-height chat with a slim title bar and *New chat*. Suggested help-guide questions get fixed answers from [`src/lib/helpGuide.js`](src/lib/helpGuide.js); typed questions and role-specific suggestions (managers, members, admins and pending users each get their own) go to the SyncAI API, which asks Groq's `openai/gpt-oss-120b` and streams the answer as it is written. AI answers are formatted (lists, bold) by [`src/lib/markdown.jsx`](src/lib/markdown.jsx) without any raw HTML, labelled *AI-generated*, and have Copy, 👍/👎 (logged anonymously, no text kept) and *Go to* buttons for sections they mention. Failed or cut-off answers offer *Try again*. Without `GROQ_API_KEY` on the server, typed questions fall back to the help guide.
 - **How SyncAI Decides:** Explains the four priority factors (Safety, Mandatory Deadlines, Service Impact & Long-term Consequences, Feasibility).
@@ -196,17 +196,17 @@ Future endpoints (each must enforce the role rules on the server):
 | `GET /api/cases/:id` | One case in the caller's scope (404 otherwise) |
 | `POST /api/cases/:id/notes` | `{ text }` progress note |
 | `POST /api/cases/:id/communications` | `{ channel, direction, party, summary }` |
-| `POST /api/cases/:id/stage` | `{ target, reason }`; re-checks `checkTransition`, creates a closure request for members |
-| `POST /api/cases/:id/request/decision` | `{ approve, note }`; managers only |
-| `POST /api/cases/:id/reassignment` | `{ toOfficerId, reason }`; request (member) or direct reassignment (manager) |
+| `POST /api/cases/:id/stage` | `{ target, reason }`; validates a stage change. Active managers can close ready cases. |
+| `POST /api/cases/:id/request/decision` | Returns 501 |
+| `POST /api/cases/:id/reassignment` | Returns 501 |
 
 Each write returns the updated case. Every case keeps a stable `id` and `number`, plus `taskRefs` for linking to My Tasks, My Plan, Smart Planning, Ripple Intelligence and Approvals & Audit later. **None of those modules are connected yet.** Nothing here writes to Microsoft Graph.
 
 ### Role permissions (client side)
 | Account | Case Action Centre |
 | --- | --- |
-| Active member | Own assigned cases: notes, communications, stage moves within the rules, closure and reassignment *requests* |
-| Active manager | Cases of the teams they manage: everything above, plus approve/reject requests, close ready cases, reopen with a reason, and reassign |
+| Active member | Own assigned cases: creation, notes, communications and permitted stage changes |
+| Active manager | Cases of the teams they manage: the same operations, plus direct closure of ready cases |
 | Admin | No access (admins manage accounts, not casework) |
 | Pending / disabled | No access (section hidden) |
 

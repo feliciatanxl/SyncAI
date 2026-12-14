@@ -24,6 +24,65 @@ describe('API adapter', () => {
     await expect(service.list()).rejects.toMatchObject({ status: 404 })
     expect(fetch).toHaveBeenCalledWith('/api/cases', expect.objectContaining({ method: 'GET' }))
   })
+
+  it('sends PATCH/POST/multipart CRUD, download, brief and notification calls to the real API endpoints', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      if (String(url).endsWith('/file')) {
+        return new Response('hello bytes', {
+          status: 200,
+          headers: { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="note.txt"' },
+        })
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const service = createApiCaseService(async () => 'tok')
+
+    await service.list({ archived: 'archived', block: 'Blk 12' })
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/cases?archived=archived&block=Blk+12', expect.objectContaining({ method: 'GET' }))
+
+    await service.update('c1', { title: 'Updated', expectedVersion: 2 })
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/cases/c1', expect.objectContaining({ method: 'PATCH' }))
+
+    await service.archive('c1', 'Quarter archive', 2)
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/cases/c1/archive', expect.objectContaining({ method: 'POST' }))
+
+    await service.addBlocker('c1', { title: 'Lift part' })
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/cases/c1/blockers', expect.objectContaining({ method: 'POST' }))
+
+    await service.completeCheckpoint('c1', 'cp1', { completed: true, notes: 'Done' })
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/cases/c1/checkpoints/cp1/complete', expect.objectContaining({ method: 'POST' }))
+
+    const fd = new FormData()
+    fd.append('title', 'Inspection photo')
+    await service.addEvidence('c1', fd)
+    const [, evInit] = fetchMock.mock.calls.at(-1)
+    expect(evInit.method).toBe('POST')
+    expect(evInit.body).toBe(fd)
+    expect(new Headers(evInit.headers).get('Content-Type')).toBeNull()
+
+    const dl = await service.downloadEvidenceFile('c1', 'ev1')
+    expect(dl.fileName).toBe('note.txt')
+    expect(await dl.blob.text()).toBe('hello bytes')
+
+    await service.verifyEvidence('c1', 'ev1', 'verify', '')
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/cases/c1/evidence/ev1/verify', expect.objectContaining({ method: 'POST' }))
+
+    await service.generateBrief('c1', 'en')
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/cases/c1/brief', expect.objectContaining({ method: 'POST' }))
+
+    await service.listNotifications()
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/notifications', expect.objectContaining({ method: 'GET' }))
+
+    await service.markNotificationsRead(['overdue:c1:1'])
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/notifications/read', expect.objectContaining({ method: 'POST' }))
+
+    await service.summarizeConversation('c1', { contactId: 'ct-1', language: 'en' })
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/cases/c1/whatsapp/summarize', expect.objectContaining({ method: 'POST' }))
+
+    await service.translateMessage('c1', { messageId: 'wa-1', contactId: 'ct-1', language: 'zh' })
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/cases/c1/whatsapp/translate', expect.objectContaining({ method: 'POST' }))
+  })
 })
 
 describe('demo adapter', () => {
@@ -67,9 +126,9 @@ describe('demo adapter', () => {
     await expect(s.moveStage('demo-case-001', 'ready_for_closure')).rejects.toThrow(/blocker/)
   })
 
-  it('labels logged communications as simulated', async () => {
+  it('records logged communications with honest channel label', async () => {
     const s = createDemoCaseService(member)
     const c = await s.logCommunication('demo-case-001', { channel: 'Phone', direction: 'outbound', party: 'Resident', summary: 'Gave update' })
-    expect(c.communications.at(-1).channel).toBe('Phone (simulated)')
+    expect(c.communications.at(-1).channel).toBe('Phone')
   })
 })
