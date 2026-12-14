@@ -1,0 +1,87 @@
+# Exclusions when uploading the `server/` directory directly via Railway CLI
+# (`railway up ./server --path-as-root` or `cd server && railway up . --path-as-root`).
+
+# Git metadata
+.git/
+**/.git/
+.gitignore
+.gitattributes
+.github/
+
+# All .env files & credentials
+.env
+.env.*
+*.env
+**/.env
+**/.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.der
+*.jks
+*.keystore
+*credential*
+*.secrets.json
+secrets/
+**/secrets/
+
+# Database backups, dumps & local database files
+*.sql
+*.dump
+*.bak
+*.backup
+*.sqlite
+*.sqlite3
+*.db
+backups/
+**/backups/
+pgdata/
+**/pgdata/
+
+# Dependencies (rebuilt cleanly in Railway with `npm ci`)
+node_modules/
+**/node_modules/
+
+# Test suites & artefacts
+test/
+**/test/
+tests/
+**/tests/
+**/*.test.*
+**/*.spec.*
+coverage/
+**/coverage/
+.nyc_output/
+**/.nyc_output/
+test-results/
+playwright-report/
+.vitest/
+*.log
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+tmp/
+**/tmp/
+temp/
+**/temp/
+.tmp/
+
+# Maintenance/seed scripts & non-runtime files (webhook server must never migrate, seed, or purge)
+scripts/
+README.md
+*.md
+
+# Unnecessary frontend / prototype / IDE folders (defense in depth)
+client/
+prototype/
+docs/
+dist/
+build/
+.vscode/
+.vs/
+.idea/
+.DS_Store
+Thumbs.db

@@ -3,8 +3,10 @@
 //   docker run -d -e POSTGRES_PASSWORD=test -e POSTGRES_DB=syncai_test -p 55432:5432 postgres:16-alpine
 //   TEST_DATABASE_URL=postgres://postgres:test@localhost:55432/syncai_test npm test
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { after, before, beforeEach, describe, test } from 'node:test'
 import { createApp } from '../src/app.js'
+import { createAssistant } from '../src/assistant.js'
 import { createCaseStore } from '../src/cases.js'
 import { createPool, createUserStore, migrate, MIGRATIONS, verifySchema } from '../src/db.js'
 import { databaseHost } from '../src/dbTarget.js'
@@ -25,7 +27,7 @@ const skip = !url ? 'TEST_DATABASE_URL not set'
     : !/test/i.test(new URL(url).pathname) ? 'TEST_DATABASE_URL database name must contain "test"' : false
 
 describe('Case API (PostgreSQL)', { skip }, () => {
-  let pool, server, base
+  let pool, server, base, sentToGroq
   const ids = {}
   const intakeConfig = emailIntakeConfig({
     EMAIL_INTAKE_SECRET: intakeSecret, EMAIL_INTAKE_MAILBOXES: '{"reports@example.test":null,"triage@example.test":null}',
@@ -38,13 +40,22 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     return { tenantId, objectId, email: `${objectId}@example.test`, displayName: objectId }
   }
   const call = async (who, method, path, body, headers = {}) => {
+    const isForm = body instanceof FormData
     const res = await fetch(`${base}/api${path}`, {
       method,
-      headers: { ...(who && { authorization: `Bearer t/${who}` }), ...(body !== undefined && { 'content-type': 'application/json' }), ...headers },
-      body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+      headers: {
+        ...(who && { authorization: `Bearer t/${who}` }),
+        ...(!isForm && body !== undefined && !headers['content-type'] && { 'content-type': 'application/json' }),
+        ...headers,
+      },
+      body: body === undefined ? undefined : (isForm || typeof body === 'string') ? body : JSON.stringify(body),
     })
-    const text = await res.text()
-    return { status: res.status, body: text ? JSON.parse(text) : null }
+    const ct = res.headers.get('content-type') || ''
+    if (ct.includes('application/json') || res.status === 204) {
+      const text = await res.text()
+      return { status: res.status, headers: res.headers, body: text ? JSON.parse(text) : null }
+    }
+    return { status: res.status, headers: res.headers, buffer: Buffer.from(await res.arrayBuffer()) }
   }
   const q = async (sql, params) => (await pool.query(sql, params)).rows
 
@@ -52,8 +63,32 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     pool = createPool(url)
     await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public')
     await migrate(pool)
-    const app = createApp({ verifyToken, users: createUserStore(pool), cases: createCaseStore(pool),
-      emailIntake: createEmailIntake(pool, intakeConfig) })
+    const assistant = createAssistant({
+      apiKey: 'test-groq-key',
+      fetchImpl: async (_u, init) => {
+        sentToGroq = JSON.parse(init.body)
+        return new Response(JSON.stringify({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                summary: 'Case summary generated from non-PII status signals.',
+                priorityAssessment: { level: 'high', rationale: 'Active operational gaps require follow-up.' },
+                risks: ['Unresolved gaps may delay closure readiness.'],
+                recommendations: [{
+                  action: 'Follow up on active case bottleneck',
+                  why: 'Open gaps hold progression.',
+                  basedOn: 'Stage and gap metrics',
+                  impact: 'Advances case toward Closure Ready',
+                  priority: 'high',
+                  tab: 'blockers',
+                }],
+              }),
+            },
+          }],
+        }), { status: 200 })
+      },
+    })
+    const app = createApp({ verifyToken, users: createUserStore(pool), cases: createCaseStore(pool), assistant, emailIntake: createEmailIntake(pool, intakeConfig)  })
     server = app.listen(0)
     base = `http://localhost:${server.address().port}`
   })
@@ -63,7 +98,8 @@ describe('Case API (PostgreSQL)', { skip }, () => {
   })
 
   beforeEach(async () => {
-    await pool.query('TRUNCATE case_history, case_events, case_evidence, case_checkpoints, case_blockers, case_contacts, cases, team_memberships, teams, activity, users CASCADE')
+    sentToGroq = null
+    await pool.query('TRUNCATE user_notification_reads, whatsapp_webhook_events, case_whatsapp_messages, case_evidence_files, case_history, case_events, case_evidence, case_checkpoints, case_blockers, case_contacts, cases, team_memberships, teams, activity, users CASCADE')
     const user = async (name, role, status = 'active') => {
       ids[name] = (await q(`INSERT INTO users (tenant_id, object_id, email, display_name, role, status) VALUES ('t', $1, $2, $1, $3, $4) RETURNING id`, [name, `${name}@example.test`, role, status]))[0].id
     }
@@ -105,13 +141,13 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     assert.equal((await q('SELECT count(*)::int AS n FROM users'))[0].n, 9)
   })
 
-  test('migration 3 adds the intake queue to version 2 without changing cases or duties', async () => {
+  test('migration 6 adds the intake queue to version 5 without changing cases or duties', async () => {
     const [duty] = await q('INSERT INTO duties (title, category, duration_minutes, case_id) VALUES ($1, $2, $3, $4) RETURNING *',
       ['Existing linked duty', 'Other', 30, ids.A1])
     const [existing] = await q('SELECT * FROM cases WHERE id = $1', [ids.A1])
-    await pool.query('DROP TABLE case_email_intake_audit, case_email_intake; DELETE FROM schema_migrations WHERE version = 3')
+    await pool.query('DROP TABLE case_email_intake_audit, case_email_intake; DELETE FROM schema_migrations WHERE version = 6')
     try {
-      await assert.rejects(verifySchema(pool), /Pending migrations: 3 case_email_intake_foundation/)
+      await assert.rejects(verifySchema(pool), /Pending migrations: 6 case_email_intake_foundation/)
       await migrate(pool)
       await verifySchema(pool)
       assert.deepEqual(await q('SELECT * FROM duties WHERE id = $1', [duty.id]), [duty])
@@ -201,7 +237,8 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     const deliver = () => call(null, 'POST', '/integrations/email-intake', syntheticEmail, intakeHeaders)
     await pool.query(`ALTER TABLE case_email_intake_audit ADD CONSTRAINT test_fail_receipt CHECK (action <> 'received')`)
     try {
-      assert.deepEqual(await deliver(), { status: 503, body: { message: 'Email intake is temporarily unavailable. Retry shortly.' } })
+      const { status, body } = await deliver()
+      assert.deepEqual({ status, body }, { status: 503, body: { message: 'Email intake is temporarily unavailable. Retry shortly.' } })
       assert.equal((await q('SELECT count(*)::int AS count FROM case_email_intake'))[0].count, 0)
     } finally {
       await pool.query('ALTER TABLE case_email_intake_audit DROP CONSTRAINT test_fail_receipt')
@@ -210,16 +247,16 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     assert.equal((await deliver()).status, 200)
   })
 
-  test('migration 2 upgrades an existing case and duty database without rewriting records', async () => {
-    // Reproduce the version 1 boundary inside this disposable database.
-    await pool.query('ALTER TABLE duties DROP COLUMN case_id; DELETE FROM schema_migrations WHERE version = 2')
+  test('migration 5 upgrades an existing case and duty database without rewriting records', async () => {
+    // Reproduce the pre-link migration boundary inside this disposable database.
+    await pool.query('ALTER TABLE duties DROP COLUMN case_id; DELETE FROM schema_migrations WHERE version = 5')
     const [duty] = await q(`INSERT INTO duties (title, category, duration_minutes)
       VALUES ('Existing duty', 'Other', 30) RETURNING *`)
     const [assignment] = await q(`INSERT INTO duty_assignments (duty_id, team_id, officer_id, assigned_by, type)
       VALUES ($1, $2, $3, $4, 'flexible') RETURNING *`, [duty.id, ids.teamA, ids.offA, ids.mgrA])
     const [kase] = await q('SELECT * FROM cases WHERE id = $1', [ids.A1])
     try {
-      await assert.rejects(verifySchema(pool), /Pending migrations: 2 planning_duty_case_link/)
+      await assert.rejects(verifySchema(pool), /Pending migrations: 5 planning_duty_case_link/)
       await migrate(pool)
       await verifySchema(pool)
       assert.deepEqual(await q('SELECT * FROM duties WHERE id = $1', [duty.id]), [{ ...duty, case_id: null }])
@@ -234,6 +271,58 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     } finally {
       await migrate(pool)
     }
+  })
+
+  test('concurrent sign-in retries register the account and write each event exactly once', async () => {
+    const eventId = randomUUID()
+    const retry = await Promise.all(Array.from({ length: 4 }, () => call('new', 'POST', '/signin', { eventId })))
+    assert.ok(retry.every((res) => res.status === 200 && res.body.id === retry[0].body.id))
+    const signedIn = retry[0].body.id
+    for (let n = 0; n < 9; n += 1) {
+      assert.equal((await call('new', 'POST', '/signin', { eventId: randomUUID() })).status, 200)
+    }
+    for (let n = 0; n < 10; n += 1) {
+      const signoutId = randomUUID()
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        assert.equal((await call('new', 'POST', '/signout', { eventId: signoutId })).status, 204)
+      }
+    }
+    await call('new', 'GET', '/me')
+    const openedId = randomUUID()
+    await call('new', 'POST', '/workspace-open', { eventId: openedId })
+    await call('new', 'POST', '/workspace-open', { eventId: openedId })
+    await call('new', 'POST', '/workspace-open', { eventId: randomUUID() })
+    const actions = await q('SELECT action, count(*)::int AS n FROM activity WHERE actor_id = $1 GROUP BY action ORDER BY action', [signedIn])
+    assert.deepEqual(actions, [{ action: 'opened', n: 2 }, { action: 'signed_in', n: 10 }, { action: 'signed_out', n: 10 }, { action: 'signed_up', n: 1 }])
+
+    await call('mgrA', 'POST', '/signin', { eventId: randomUUID(), switched: true })
+    // Legacy rows without event keys remain valid. Put older data outside the Singapore day.
+    await q(`INSERT INTO activity (action, at) VALUES ('signed_in', now() - interval '24 hours')`)
+    const first = (await call('admin', 'GET', '/activity?limit=1&action=signed_out')).body
+    const second = (await call('admin', 'GET', `/activity?limit=1&action=signed_out&before=${first.nextBefore}`)).body
+    assert.notEqual(first.items[0].id, second.items[0].id)
+    assert.deepEqual(first.summary, { total: 25, signIns: 11, signedInUsers: 2 })
+    assert.deepEqual(second.summary, first.summary)
+  })
+
+  test('multiple approved members can be placed and audited without relaxing placement rules', async () => {
+    const created = await call('admin', 'POST', '/teams', { name: 'Additional team' })
+    const target = `/teams/${created.body.id}/members`
+    const add = (userId, who = 'admin') => call(who, 'POST', target, { userId, kind: 'member' })
+    const pending = (await call('pending', 'GET', '/me')).body.id
+    assert.equal((await add(pending)).body.code, 'approval_required')
+    assert.equal((await add(ids.offA)).body.code, 'member_has_team')
+    assert.equal((await add(pending, 'mgrA')).status, 403)
+    for (const name of ['firstMember', 'secondMember']) {
+      const { id } = (await call(name, 'GET', '/me')).body
+      assert.equal((await call('admin', 'PATCH', `/users/${id}`, { status: 'active' })).status, 200)
+      assert.equal((await add(id)).status, 204)
+      assert.equal((await add(id)).body.code, 'already_in_team')
+    }
+    const teams = (await call('admin', 'GET', '/teams')).body
+    assert.deepEqual(teams.find((team) => team.id === created.body.id).people.map((p) => p.displayName), ['firstMember', 'secondMember'])
+    const feed = (await call('admin', 'GET', '/activity?action=team_member_added')).body
+    assert.deepEqual(feed.items.map((row) => row.targetName).sort(), ['firstMember', 'secondMember'])
   })
 
   test('the read-only schema check passes when up to date and names what is missing otherwise, without writing', async () => {
@@ -308,6 +397,39 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     assert.equal(row.actor_id, ids.mgrA)
     assert.equal(row.action, 'note_added')
     assert.ok(!JSON.stringify(row).includes('contractor'))
+  })
+
+  test('the admin timeline contains only safe case metadata for real operations', async () => {
+    const target = `/cases/${ids.A1}`
+    for (const [endpoint, payload] of [
+      ['notes', { text: 'Private resident note and unit number' }],
+      ['communications', { channel: 'Phone', direction: 'outbound', party: 'Private resident name', summary: 'Private discussion' }],
+      ['stage', { target: 'pending_external', reason: 'Private case reason' }],
+    ]) {
+      assert.equal((await call('mgrA', 'POST', `${target}/${endpoint}`, payload)).status, 200)
+    }
+    assert.equal((await call('mgrA', 'POST', `${target}/reassignment`, {})).status, 501)
+    assert.equal((await call('mgrA', 'GET', '/activity')).status, 403)
+    const feed = (await call('admin', 'GET', '/activity')).body
+    assert.deepEqual(feed.items.map(({ action, actorId, details }) => ({ action, actorId, details })), [
+      'case_stage_changed', 'case_communication_logged', 'case_note_added',
+    ].map((action) => ({ action, actorId: ids.mgrA, details: { caseId: ids.A1 } })))
+    assert.doesNotMatch(JSON.stringify(feed), /Private|Fictional resident/)
+  })
+
+  test('an admin activity insert failure rolls back both the case write and private history', async () => {
+    await pool.query("CREATE FUNCTION fail_admin_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit unavailable'; END $$")
+    await pool.query('CREATE TRIGGER fail_admin_audit BEFORE INSERT ON activity FOR EACH ROW EXECUTE FUNCTION fail_admin_audit()')
+    const original = console.error
+    console.error = () => {}
+    try {
+      assert.equal((await call('mgrA', 'POST', `/cases/${ids.A1}/notes`, { text: 'example note' })).status, 500)
+    } finally {
+      console.error = original
+      await pool.query('DROP TRIGGER fail_admin_audit ON activity; DROP FUNCTION fail_admin_audit()')
+    }
+    assert.deepEqual((await call('mgrA', 'GET', `/cases/${ids.A1}`)).body.timeline, [])
+    assert.equal((await q('SELECT count(*)::int AS n FROM case_history'))[0].n, 0)
   })
 
   test('communications are logged with validated fields', async () => {
@@ -413,6 +535,8 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     assert.equal(row.team_id, ids.teamA)
     assert.equal(row.fictional, false)
     assert.deepEqual(await q('SELECT actor_id, action FROM case_history WHERE case_id = $1', [res.body.id]), [{ actor_id: ids.mgrA, action: 'case_created' }])
+    const adminAudit = (await call('admin', 'GET', '/activity?action=case_created')).body
+    assert.deepEqual(adminAudit.items.map(({ actorId, details }) => [actorId, details]), [[ids.mgrA, { caseId: res.body.id }]])
     // Other teams can't see it; the next case gets the next number.
     assert.equal((await call('mgrB', 'GET', `/cases/${res.body.id}`)).status, 404)
     assert.match((await call('mgrA', 'POST', '/cases', draft())).body.number, /-0002$/)
@@ -462,6 +586,247 @@ describe('Case API (PostgreSQL)', { skip }, () => {
   test('a team with cases cannot be deleted', async () => {
     await pool.query('DELETE FROM team_memberships WHERE team_id = $1', [ids.teamB])
     assert.equal((await call('admin', 'DELETE', `/teams/${ids.teamB}`)).status, 409)
+  })
+
+  // ---- Edit, Reassign, Archive & Duplicate Submission ----
+  test('duplicate case creation retries with the same requestId return the single created case', async () => {
+    const requestId = randomUUID()
+    const [r1, r2] = await Promise.all([
+      call('mgrA', 'POST', '/cases', draft({ requestId })),
+      call('mgrA', 'POST', '/cases', draft({ requestId })),
+    ])
+    assert.ok([200, 201].includes(r1.status) && [200, 201].includes(r2.status))
+    assert.equal(r1.body.id, r2.body.id)
+    assert.equal(r1.body.number, r2.body.number)
+    assert.equal((await q('SELECT count(*)::int AS n FROM cases WHERE client_request_id = $1', [requestId]))[0].n, 1)
+  })
+
+  test('managers edit permitted fields with concurrency checks, history snapshots and privacy-safe audit; members cannot edit', async () => {
+    const current = (await call('mgrA', 'GET', `/cases/${ids.A1}`)).body
+    // Members cannot edit cases
+    assert.equal((await call('offA', 'PATCH', `/cases/${ids.A1}`, { title: 'Officer edit', expectedVersion: current.version })).status, 403)
+    // Mass assignment of stage/ownerId/teamId is refused
+    assert.equal((await call('mgrA', 'PATCH', `/cases/${ids.A1}`, { stage: 'closed', expectedVersion: current.version })).status, 400)
+    // Consequential change (urgency / deadline) requires reason
+    assert.equal((await call('mgrA', 'PATCH', `/cases/${ids.A1}`, { urgency: 'critical', expectedVersion: current.version })).status, 400)
+    // Cross-team case is invisible
+    assert.equal((await call('mgrB', 'PATCH', `/cases/${ids.A1}`, { title: 'Sneaky', expectedVersion: current.version })).status, 404)
+
+    const newDeadline = new Date(Date.now() + 3 * 86_400_000).toISOString()
+    const edited = await call('mgrA', 'PATCH', `/cases/${ids.A1}`, {
+      title: 'Updated ceiling leak', block: 'Blk 211', urgency: 'critical', deadline: newDeadline,
+      reason: 'Joint site assessment escalated urgency', expectedVersion: current.version,
+    })
+    assert.equal(edited.status, 200)
+    assert.equal(edited.body.title, 'Updated ceiling leak')
+    assert.equal(edited.body.block, 'Blk 211')
+    assert.equal(edited.body.version, current.version + 1)
+    assert.ok(edited.body.history.some((h) => h.field === 'Title' && h.before === 'Case A1' && h.after === 'Updated ceiling leak'))
+    assert.ok(edited.body.history.some((h) => h.field === 'Urgency' && h.before === 'High' && h.after === 'Critical'))
+
+    // Stale expectedVersion detects concurrent modification
+    const conflict = await call('mgrA', 'PATCH', `/cases/${ids.A1}`, { title: 'Lost update', expectedVersion: current.version })
+    assert.equal(conflict.status, 409)
+    assert.equal(conflict.body.code, 'concurrent_modification')
+  })
+
+  test('managers reassign within their team with history; members, self and cross-team officers are refused', async () => {
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/assignee`, { toOfficerId: ids.offA2, reason: 'Handover' })).status, 403)
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A1}/assignee`, { toOfficerId: ids.mgrA, reason: 'Self' })).body.code, 'self_reassign_not_allowed')
+    const listed = (await call('mgrA', 'GET', '/cases')).body
+    assert.equal(listed.reassignableOfficers.some((o) => o.id === ids.mgrA), false)
+    assert.equal(listed.reassignableOfficers.some((o) => o.id === ids.offA2 && o.teamId === ids.teamA), true)
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A1}/assignee`, { toOfficerId: ids.offB, reason: 'Wrong team' })).status, 400)
+    const res = await call('mgrA', 'POST', `/cases/${ids.A1}/assignee`, { toOfficerId: ids.offA2, reason: 'Officer on leave' })
+    assert.equal(res.status, 200)
+    assert.equal(res.body.ownerId, ids.offA2)
+    assert.ok(res.body.history.some((h) => h.field === 'Assigned officer' && h.before === 'offA' && h.after === 'offA2' && h.reason === 'Officer on leave'))
+  })
+
+  test('archive prevents bypassing closure rules and preserves history until restored', async () => {
+    // Open / blocked / incomplete cases cannot be archived
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A1}/archive`, { reason: 'Skip closure' })).status, 409)
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A2}/archive`, { reason: 'Blocked' })).status, 409)
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A3}/archive`, { reason: 'Member try' })).status, 403)
+
+    // Close A3 properly first, then archive
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A3}/stage`, { target: 'ready_for_closure' })).status, 200)
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A3}/stage`, { target: 'closed' })).status, 200)
+    const archived = await call('mgrA', 'POST', `/cases/${ids.A3}/archive`, { reason: 'Completed and filed for quarter' })
+    assert.equal(archived.status, 200)
+    assert.ok(archived.body.archivedAt)
+    assert.equal(archived.body.archiveReason, 'Completed and filed for quarter')
+
+    // Excluded from default active list, included in archived filter and direct GET
+    const activeList = (await call('mgrA', 'GET', '/cases')).body
+    assert.ok(!activeList.cases.some((c) => c.id === ids.A3))
+    assert.equal(activeList.archivedCount, 1)
+    const archivedList = (await call('mgrA', 'GET', '/cases?archived=archived')).body
+    assert.deepEqual(archivedList.cases.map((c) => c.id), [ids.A3])
+
+    // Restoring returns it to active list while preserving audit trail
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A3}/restore`, { reason: 'Member try' })).status, 403)
+    const restored = await call('mgrA', 'POST', `/cases/${ids.A3}/restore`, { reason: 'Audit follow-up needed' })
+    assert.equal(restored.status, 200)
+    assert.equal(restored.body.archivedAt, null)
+    assert.ok(restored.body.history.some((h) => h.field === 'Archive status' && h.after === 'Active'))
+  })
+
+  // ---- Blockers & Checkpoints CRUD ----
+  test('blockers can be added, updated, resolved (recalculating stage) and withdrawn with audit trail', async () => {
+    // Move case stage to pending_external first, then record blocker and resolve it
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/stage`, { target: 'pending_external', reason: 'Waiting on quote' })).status, 200)
+    const added = await call('offA', 'POST', `/cases/${ids.A1}/blockers`, {
+      title: 'Awaiting SP Power quote', responsibleParty: 'SP Group', partyType: 'agency',
+    })
+    assert.equal(added.status, 201)
+    assert.equal(added.body.blockers.length, 1)
+    const blockerId = added.body.blockers[0].id
+
+    const updated = await call('offA', 'PATCH', `/cases/${ids.A1}/blockers/${blockerId}`, {
+      title: 'Awaiting contractor revised quote', partyType: 'contractor', reason: 'Vendor assigned',
+    })
+    assert.equal(updated.status, 200)
+    assert.equal(updated.body.blockers[0].partyType, 'contractor')
+
+    // Resolving last blocker automatically moves pending_external back to in_progress
+    const resolved = await call('offA', 'POST', `/cases/${ids.A1}/blockers/${blockerId}/resolve`, {
+      resolutionNote: 'Revised quote received and approved',
+    })
+    assert.equal(resolved.status, 200)
+    assert.equal(resolved.body.blockers[0].resolved, true)
+    assert.equal(resolved.body.stage, 'in_progress')
+
+    // Adding another blocker and withdrawing it keeps audit trail without deleting DB row
+    const second = await call('mgrA', 'POST', `/cases/${ids.A1}/blockers`, { title: 'Duplicate entry', partyType: 'internal' })
+    const secondId = second.body.blockers.find((b) => b.title === 'Duplicate entry').id
+    const withdrawn = await call('mgrA', 'POST', `/cases/${ids.A1}/blockers/${secondId}/withdraw`, { reason: 'Entered on wrong case' })
+    assert.equal(withdrawn.status, 200)
+    assert.ok(withdrawn.body.blockers.find((b) => b.id === secondId).withdrawnAt)
+    assert.equal((await q('SELECT count(*)::int AS n FROM case_blockers WHERE case_id = $1', [ids.A1]))[0].n, 2)
+  })
+
+  test('checkpoints enforce dependencies, cycle prevention, manager sign-off and closure integrity', async () => {
+    const c1 = await call('offA', 'POST', `/cases/${ids.A1}/checkpoints`, {
+      kind: 'inspection', title: 'Initial moisture check', requiredForClosure: true, requiresManager: false,
+    })
+    assert.equal(c1.status, 201)
+    const cp1Id = c1.body.checkpoints[0].id
+
+    const c2 = await call('mgrA', 'POST', `/cases/${ids.A1}/checkpoints`, {
+      kind: 'contractor', title: 'Final repair sign-off', requiredForClosure: true, requiresManager: true, dependsOnId: cp1Id,
+    })
+    assert.equal(c2.status, 201)
+    const cp2Id = c2.body.checkpoints.find((x) => x.title === 'Final repair sign-off').id
+
+    // Circular dependency rejected
+    assert.equal((await call('mgrA', 'PATCH', `/cases/${ids.A1}/checkpoints/${cp1Id}`, { dependsOnId: cp2Id })).status, 409)
+    // Member cannot weaken mandatory checkpoint or withdraw it
+    assert.equal((await call('offA', 'PATCH', `/cases/${ids.A1}/checkpoints/${cp1Id}`, { requiredForClosure: false, reason: 'skip' })).status, 403)
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/checkpoints/${cp1Id}/withdraw`, { reason: 'skip' })).status, 403)
+    // Cannot complete cp2 while prerequisite cp1 is incomplete
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A1}/checkpoints/${cp2Id}/complete`, { completed: true, notes: 'ok' })).status, 409)
+    // Inspection checkpoint requires completion notes
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/checkpoints/${cp1Id}/complete`, { completed: true })).status, 400)
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/checkpoints/${cp1Id}/complete`, { completed: true, notes: 'Moisture meter 45%' })).status, 200)
+    // Member cannot complete manager-only checkpoint
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/checkpoints/${cp2Id}/complete`, { completed: true, notes: 'ok' })).status, 403)
+    // Manager completes cp2 then reopens with reason
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A1}/checkpoints/${cp2Id}/complete`, { completed: true, notes: 'Verified on site' })).status, 200)
+    const reopened = await call('mgrA', 'POST', `/cases/${ids.A1}/checkpoints/${cp2Id}/complete`, { completed: false, reason: 'Need additional photo' })
+    assert.equal(reopened.status, 200)
+    assert.equal(reopened.body.checkpoints.find((x) => x.id === cp2Id).completed, false)
+  })
+
+  // ---- Evidence Attachments CRUD ----
+  test('evidence uploads validate magic bytes, enforce download scope, support verification and stay out of admin activity', async () => {
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
+    const fd = new FormData()
+    fd.append('title', 'Private unit seepage photo')
+    fd.append('description', 'Resident unit #05-12 master bath ceiling')
+    fd.append('type', 'Photo')
+    fd.append('requiredForClosure', 'true')
+    fd.append('file', new Blob([pngBytes], { type: 'image/png' }), 'seepage_unit_0512.png')
+
+    const uploaded = await call('offA', 'POST', `/cases/${ids.A1}/evidence`, fd)
+    assert.equal(uploaded.status, 201)
+    const ev = uploaded.body.evidence[0]
+    assert.equal(ev.status, 'pending_review')
+    assert.equal(ev.hasFile, true)
+
+    // Disguised executable rejected
+    const badFd = new FormData()
+    badFd.append('title', 'Bad upload')
+    badFd.append('file', new Blob([Buffer.from('MZ\x90\x00')], { type: 'image/png' }), 'malware.png')
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/evidence`, badFd)).status, 400)
+
+    // Download authorised for team, 404 cross-team, 403 admin
+    const dl = await call('offA', 'GET', `/cases/${ids.A1}/evidence/${ev.id}/file`)
+    assert.equal(dl.status, 200)
+    assert.deepEqual(dl.buffer, pngBytes)
+    assert.equal((await call('mgrB', 'GET', `/cases/${ids.A1}/evidence/${ev.id}/file`)).status, 404)
+    assert.equal((await call('admin', 'GET', `/cases/${ids.A1}/evidence/${ev.id}/file`)).status, 403)
+
+    // Members cannot verify; managers verify
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/evidence/${ev.id}/verify`, { decision: 'verify' })).status, 403)
+    const verified = await call('mgrA', 'POST', `/cases/${ids.A1}/evidence/${ev.id}/verify`, { decision: 'verify' })
+    assert.equal(verified.status, 200)
+    assert.equal(verified.body.evidence[0].status, 'verified')
+
+    // Admin activity feed contains NO filenames, resident descriptions, or file contents
+    const feed = (await call('admin', 'GET', '/activity')).body
+    assert.doesNotMatch(JSON.stringify(feed), /seepage_unit_0512|#05-12|Private unit/)
+  })
+
+  // ---- Notifications & Privacy-Safe AI Case Brief ----
+  test('notifications are persisted per user and AI case brief excludes PII from Groq', async () => {
+    const n1 = await call('offA', 'GET', '/notifications')
+    assert.equal(n1.status, 200)
+    assert.ok(n1.body.items.length > 0)
+    const firstId = n1.body.items[0].id
+    assert.equal(n1.body.items[0].read, false)
+    assert.equal((await call('offA', 'POST', '/notifications/read', { ids: [firstId] })).status, 200)
+    const n2 = await call('offA', 'GET', '/notifications')
+    assert.equal(n2.body.items.find((x) => x.id === firstId).read, true)
+    assert.equal(n2.body.unreadCount, n1.body.unreadCount - 1)
+
+    // Add private note & check AI Case Brief returns explainable AI guidance while sending zero PII/free text to Groq
+    await call('offA', 'POST', `/cases/${ids.A1}/notes`, { text: 'Spoke to Mdm Tan 91234567 at Blk 211 #05-12' })
+    const brief = await call('offA', 'POST', `/cases/${ids.A1}/brief`, { language: 'en' })
+    assert.equal(brief.status, 200)
+    assert.equal(brief.body.aiSource, 'groq')
+    assert.equal(brief.body.aiPriority?.level, 'high')
+    assert.ok(Array.isArray(brief.body.aiRisks) && brief.body.aiRisks.length > 0)
+    assert.ok(Array.isArray(brief.body.aiRecommendations) && brief.body.aiRecommendations[0].source === 'groq')
+    assert.ok(brief.body.aiRecommendations[0].why && brief.body.aiRecommendations[0].basedOn && brief.body.aiRecommendations[0].impact)
+    assert.ok(brief.body.deterministicPriority?.level)
+    assert.ok(brief.body.deterministicSummary.includes('A1'))
+    assert.ok(Array.isArray(brief.body.recordedFacts))
+    assert.ok(Array.isArray(brief.body.calculatedFindings))
+    assert.ok(Array.isArray(brief.body.missingInfo))
+    assert.ok(Array.isArray(brief.body.recommendations) && brief.body.recommendations[0].source === 'rule')
+    const groqPayloadA1 = JSON.stringify(sentToGroq)
+    assert.doesNotMatch(groqPayloadA1, /Mdm Tan|91234567|#05-12|Fictional resident/)
+
+    const briefA2 = await call('mgrA', 'POST', `/cases/${ids.A2}/brief`, { language: 'en' })
+    assert.equal(briefA2.status, 200)
+    const groqPayloadA2 = JSON.stringify(sentToGroq)
+    assert.match(groqPayloadA2, /contractor/)
+    assert.doesNotMatch(groqPayloadA2, /Waiting on contractor/)
+  })
+
+  // ---- Query filters & empty database states ----
+  test('list filters work cleanly and empty database returns clean empty payloads', async () => {
+    const filtered = await call('mgrA', 'GET', `/cases?q=A2&urgency=high&stage=pending_external`)
+    assert.equal(filtered.status, 200)
+    assert.deepEqual(filtered.body.cases.map((c) => c.number), ['A2'])
+    assert.equal((await call('mgrA', 'GET', '/cases?urgency=bogus')).status, 400)
+
+    await pool.query('TRUNCATE case_history, case_events, case_evidence, case_checkpoints, case_blockers, case_contacts, cases CASCADE')
+    const emptyCases = await call('mgrA', 'GET', '/cases')
+    assert.equal(emptyCases.status, 200)
+    assert.deepEqual(emptyCases.body.cases, [])
+    assert.equal((await call('mgrA', 'GET', '/notifications')).body.items.length, 0)
   })
 })
 

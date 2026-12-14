@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, MessageBar, MessageBarBody, Select, Spinner, Textarea,
 } from '@fluentui/react-components'
@@ -8,19 +8,21 @@ import { URGENCIES } from './caseLogic.js'
 const REQUIRED = ['title', 'category', 'description', 'estate', 'location', 'urgency', 'teamId', 'ownerId', 'deadline']
 // <input type="datetime-local"> value -> ISO string (it's in the browser's local time).
 const toIso = (local) => (local ? new Date(local).toISOString() : null)
+const newRequestId = () => globalThis.crypto?.randomUUID?.() ?? undefined
 
 // New case form. `teams` come from the server and hold only the teams and officers this person may choose;
-// the server checks both again. Nothing is shown as saved until `onCreate` resolves with the stored case.
+// the server checks both again. Keeps a stable `requestId` across retries so duplicate cases are never created.
 export default function CreateCaseDialog({ open, teams, categories, onClose, onCreate }) {
   const t = useT()
   const blank = () => ({
-    title: '', category: '', description: '', estate: '', location: '', urgency: 'medium',
+    title: '', category: '', description: '', estate: '', block: '', location: '', urgency: 'medium',
     teamId: teams[0]?.id ?? '', ownerId: teams[0]?.officers[0]?.id ?? '', deadline: '', followUpDue: '',
   })
   const [form, setForm] = useState(blank)
   const [missing, setMissing] = useState([])
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
+  const requestIdRef = useRef(newRequestId())
   const team = teams.find((x) => x.id === form.teamId)
 
   const set = (key) => (_e, d) => {
@@ -29,17 +31,33 @@ export default function CreateCaseDialog({ open, teams, categories, onClose, onC
       : { ...f, [key]: d.value }))
     setMissing((m) => m.filter((k) => k !== key))
   }
-  const close = () => { if (!busy) { setForm(blank()); setMissing([]); setError(null); onClose() } }
+  const close = () => {
+    if (!busy) {
+      setForm(blank())
+      setMissing([])
+      setError(null)
+      requestIdRef.current = newRequestId()
+      onClose()
+    }
+  }
 
   async function submit(e) {
     e.preventDefault()
+    if (busy) return
     const gaps = REQUIRED.filter((k) => !String(form[k]).trim())
     if (gaps.length) return setMissing(gaps)
     setBusy(true)
     setError(null)
     try {
-      const created = await onCreate({ ...form, deadline: toIso(form.deadline), followUpDue: toIso(form.followUpDue) })
+      const payload = {
+        ...form,
+        deadline: toIso(form.deadline),
+        followUpDue: toIso(form.followUpDue),
+        ...(requestIdRef.current && { requestId: requestIdRef.current }),
+      }
+      const created = await onCreate(payload)
       setForm(blank())
+      requestIdRef.current = newRequestId()
       onClose(created)
     } catch (err) {
       setError(err.message)
@@ -77,7 +95,8 @@ export default function CreateCaseDialog({ open, teams, categories, onClose, onC
                 ))}
                 {field('description', t('cases.create.f.description'), <Textarea value={form.description} onChange={set('description')} maxLength={2000} resize="vertical" />, { className: 'span-2' })}
                 {field('estate', t('cases.create.f.estate'), <Input value={form.estate} onChange={set('estate')} maxLength={80} />)}
-                {field('location', t('cases.create.f.location'), <Input value={form.location} onChange={set('location')} maxLength={120} />)}
+                {field('block', t('cases.create.f.block'), <Input value={form.block} onChange={set('block')} maxLength={80} />)}
+                {field('location', t('cases.create.f.location'), <Input value={form.location} onChange={set('location')} maxLength={120} />, { className: 'span-2' })}
                 {field('teamId', t('cases.create.f.team'), (
                   <Select value={form.teamId} onChange={set('teamId')}>
                     {teams.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}

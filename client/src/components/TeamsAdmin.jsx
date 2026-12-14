@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  Avatar, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input,
-  MessageBar, MessageBarBody, MessageBarTitle, SearchBox, Select, Spinner,
+  Avatar, Badge, Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger, Field, Input,
+  MessageBar, MessageBarBody, MessageBarTitle, SearchBox, Spinner,
 } from '@fluentui/react-components'
 import {
   Add20Regular, ChevronDown20Regular, ChevronUp20Regular, Delete20Regular, Dismiss16Regular,
@@ -17,7 +17,7 @@ const SUGGESTIONS = ['North estate team', 'South maintenance team', 'Zone 1 oper
 const inTeamAsMember = (u) => (u.teams ?? []).some((t) => t.kind === 'member')
 
 // Admin page for arranging teams. Admins see who is in which team, never anyone's work.
-export default function TeamsAdmin({ getToken, people, nameOf, notify, onPeopleChanged }) {
+export default function TeamsAdmin({ getToken, people, nameOf, notify, onPeopleChanged, onOpenPeople }) {
   const t = useT()
   const [teams, setTeams] = useState(null)
   const [error, setError] = useState(null)
@@ -43,7 +43,12 @@ export default function TeamsAdmin({ getToken, people, nameOf, notify, onPeopleC
 
   const load = useCallback((signal) => apiRequest('/teams', { getToken, signal }).then((list) => {
     setTeams(list)
-  }, (err) => err.name !== 'AbortError' && setError(err)), [getToken])
+    setError(null)
+    return true
+  }, (err) => {
+    if (err.name !== 'AbortError') setError(err)
+    return false
+  }), [getToken])
   useEffect(() => {
     const controller = new AbortController()
     load(controller.signal)
@@ -85,9 +90,27 @@ export default function TeamsAdmin({ getToken, people, nameOf, notify, onPeopleC
     if (ok) setDialog(null)
   }
 
-  const add = (team, userId, kind) => {
-    const person = people.find((p) => p.id === userId)
-    return run(() => apiRequest(`/teams/${team.id}/members`, { method: 'POST', body: { userId, kind }, getToken }), t('toast.addedToTeam', { name: nameOf(person), team: team.name }))
+  async function add(team, candidates, kind) {
+    setBusy(true)
+    try {
+      const failures = []
+      let added = 0
+      // Use the existing validated endpoint once per person so each successful write has its own audit row.
+      for (const person of candidates) {
+        try {
+          await apiRequest(`/teams/${team.id}/members`, { method: 'POST', body: { userId: person.id, kind }, getToken })
+          added += 1
+        } catch (err) {
+          failures.push({ id: person.id, name: nameOf(person), error: err.body?.code ? errorText(err) : t('teamError.addRequest') })
+        }
+      }
+      const [teamsLoaded, peopleLoaded] = await Promise.all([load(), onPeopleChanged()])
+      if (added) notify(t('toast.teamAddedCount', { count: added, team: team.name }))
+      if (!teamsLoaded || !peopleLoaded) notify(t('teams.refreshFailed'), 'error')
+      return failures
+    } finally {
+      setBusy(false)
+    }
   }
   const remove = (team, person) =>
     run(() => apiRequest(`/teams/${team.id}/members/${person.id}`, { method: 'DELETE', getToken }), t('toast.removedFromTeam', { name: nameOf(person), team: team.name }))
@@ -120,12 +143,14 @@ export default function TeamsAdmin({ getToken, people, nameOf, notify, onPeopleC
         <HeroStat value={people ? activeMembers.length - placed : '–'} label={t('teams.stat.unplaced')} tone={activeMembers.length - placed > 0 ? 'warn' : undefined} />
       </PageHeader>
 
-      {error ? (
+      {error && (
         <MessageBar intent="error" className="portal-error">
-          <MessageBarBody><MessageBarTitle>{t('err.loadTeams')}</MessageBarTitle>{error.message}</MessageBarBody>
+          <MessageBarBody><MessageBarTitle>{t('err.loadTeams')}</MessageBarTitle>{t('myteam.loadRetry')}</MessageBarBody>
+          <Button onClick={() => load()}>{t('app.retry')}</Button>
         </MessageBar>
-      ) : teams == null ? (
-        <div className="panel"><Spinner size="small" label={t('app.loading')} /></div>
+      )}
+      {teams == null ? (
+        !error && <div className="panel"><Spinner size="small" label={t('app.loading')} /></div>
       ) : teams.length === 0 ? (
         <div className="panel empty-card">
           <div className="empty-card-header">
@@ -197,6 +222,8 @@ export default function TeamsAdmin({ getToken, people, nameOf, notify, onPeopleC
                   isExpanded={expandedIds.has(team.id)}
                   onToggle={() => toggleExpand(team.id)}
                   onAdd={add}
+                  onOpenPeople={onOpenPeople}
+                  peopleReady={people != null}
                   onRemove={remove}
                   onRename={() => openDialog('rename', team)}
                   onDelete={() => openDialog('delete', team)}
@@ -313,14 +340,14 @@ export default function TeamsAdmin({ getToken, people, nameOf, notify, onPeopleC
   )
 }
 
-function TeamCard({ team, people, nameOf, busy, isExpanded, onToggle, onAdd, onRemove, onRename, onDelete }) {
+function TeamCard({ team, people, nameOf, busy, isExpanded, onToggle, onAdd, onRemove, onRename, onDelete, onOpenPeople, peopleReady }) {
   const t = useT()
   const managers = team.people.filter((p) => p.kind === 'manager')
   const members = team.people.filter((p) => p.kind === 'member')
   const inThisTeam = new Set(team.people.map((p) => p.id))
   const eligible = {
-    manager: people.filter((p) => p.role === 'manager' && p.status !== 'disabled' && !inThisTeam.has(p.id)),
-    member: people.filter((p) => p.role === 'member' && p.status !== 'disabled' && !inTeamAsMember(p)),
+    manager: people.filter((p) => p.role === 'manager' && p.status === 'active' && !inThisTeam.has(p.id)),
+    member: people.filter((p) => p.role === 'member' && p.status === 'active' && !inThisTeam.has(p.id) && !inTeamAsMember(p)),
   }
 
   const managerCountLabel = managers.length === 1 ? t('teams.managerCountOne') : t('teams.managerCount', { n: managers.length })
@@ -402,6 +429,9 @@ function TeamCard({ team, people, nameOf, busy, isExpanded, onToggle, onAdd, onR
             team={team}
             list={managers}
             eligible={eligible.manager}
+            hasApproved={people.some((p) => p.role === 'manager' && p.status === 'active')}
+            peopleReady={peopleReady}
+            onOpenPeople={onOpenPeople}
             nameOf={nameOf}
             busy={busy}
             onAdd={onAdd}
@@ -413,6 +443,9 @@ function TeamCard({ team, people, nameOf, busy, isExpanded, onToggle, onAdd, onR
             team={team}
             list={members}
             eligible={eligible.member}
+            hasApproved={people.some((p) => p.role === 'member' && p.status === 'active')}
+            peopleReady={peopleReady}
+            onOpenPeople={onOpenPeople}
             nameOf={nameOf}
             busy={busy}
             onAdd={onAdd}
@@ -424,9 +457,8 @@ function TeamCard({ team, people, nameOf, busy, isExpanded, onToggle, onAdd, onR
   )
 }
 
-function TeamSection({ kind, title, team, list, eligible, nameOf, busy, onAdd, onRemove }) {
+function TeamSection({ kind, title, team, list, eligible, nameOf, busy, onAdd, onRemove, hasApproved, onOpenPeople, peopleReady }) {
   const t = useT()
-  const [pick, setPick] = useState('')
 
   return (
     <div className="team-section-box">
@@ -465,36 +497,102 @@ function TeamSection({ kind, title, team, list, eligible, nameOf, busy, onAdd, o
         </ul>
       )}
 
-      {eligible.length > 0 ? (
-        <div className="team-add-form">
-          <Select
-            value={pick}
-            onChange={(_e, d) => setPick(d.value)}
-            disabled={busy}
-            aria-label={kind === 'manager' ? t('teams.addManager') : t('teams.addMember')}
-          >
-            <option value="">{t('teams.pick')}</option>
-            {eligible.map((p) => (
-              <option key={p.id} value={p.id}>{nameOf(p)}</option>
-            ))}
-          </Select>
-          <Button
-            appearance="primary"
-            icon={<Add20Regular />}
-            disabled={busy || !pick}
-            onClick={async () => {
-              if (await onAdd(team, pick, kind)) setPick('')
-            }}
-          >
-            {t('teams.create') === 'Create team' ? 'Add' : '添加'}
-          </Button>
-        </div>
-      ) : (
-        <div className="team-all-assigned-hint">
-          <Info16Regular />
-          <span>{kind === 'manager' ? t('teams.allManagersAssigned') : t('teams.allMembersAssigned')}</span>
-        </div>
-      )}
+      <AddTeamPeople {...{ kind, team, eligible, nameOf, busy, onAdd, hasApproved, onOpenPeople, peopleReady }} />
     </div>
+  )
+}
+
+function AddTeamPeople({ kind, team, eligible, nameOf, busy, onAdd, hasApproved, onOpenPeople, peopleReady }) {
+  const t = useT()
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [selected, setSelected] = useState([])
+  const [failures, setFailures] = useState([])
+  const q = query.trim().toLowerCase()
+  const candidates = eligible.filter((p) => [nameOf(p), p.email].some((v) => v?.toLowerCase().includes(q)))
+  const toAdd = eligible.filter((p) => selected.includes(p.id))
+  const label = t(`teams.add.${kind}`)
+
+  function changeOpen(next) {
+    if (busy) return
+    setOpen(next)
+    if (next) {
+      setQuery('')
+      setSelected([])
+      setFailures([])
+    }
+  }
+
+  async function submit() {
+    const failed = await onAdd(team, toAdd, kind)
+    setFailures(failed)
+    setSelected(failed.map((person) => person.id))
+    if (!failed.length) setOpen(false)
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(_e, d) => changeOpen(d.open)}>
+      <DialogTrigger disableButtonEnhancement>
+        <Button icon={<Add20Regular />} disabled={busy}>{label}</Button>
+      </DialogTrigger>
+      <DialogSurface>
+        <DialogBody>
+          <DialogTitle>{label}</DialogTitle>
+          <DialogContent className="team-picker-content">
+            <p className="team-picker-name">{team.name}</p>
+            <SearchBox value={query} onChange={(_e, d) => setQuery(d.value)} aria-label={t('people.searchLabel')} placeholder={t('people.search')} />
+            {failures.length > 0 && (
+              <MessageBar intent="error">
+                <MessageBarBody>
+                  <MessageBarTitle>{t('teams.addFailed')}</MessageBarTitle>
+                  <ul className="team-picker-errors">
+                    {failures.map((p) => <li key={p.id}><strong>{p.name}</strong> · {p.error}</li>)}
+                  </ul>
+                </MessageBarBody>
+              </MessageBar>
+            )}
+            {candidates.length > 0 ? (
+              <ul className="team-picker-list">
+                {candidates.map((p) => (
+                  <li key={p.id}>
+                    <Checkbox
+                      disabled={busy}
+                      checked={selected.includes(p.id)}
+                      onChange={(_e, d) => setSelected((previous) => d.checked
+                        ? [...previous, p.id]
+                        : previous.filter((id) => id !== p.id))}
+                      label={{
+                        children: <span className="team-picker-row">
+                          <Avatar size={32} name={nameOf(p)} color="colorful" aria-hidden="true" />
+                          <span className="team-picker-person"><strong>{nameOf(p)}</strong><span className="muted small">{p.email}</span></span>
+                          <Badge appearance="tint" color="success">{t(`status.${p.status}`)}</Badge>
+                        </span>,
+                      }}
+                    />
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="team-picker-empty">
+                <p>{t(!peopleReady ? 'teams.peopleUnavailable'
+                  : eligible.length ? 'teams.noCandidateMatch'
+                    : hasApproved ? (kind === 'manager' ? 'teams.allManagersAssigned' : 'teams.allMembersAssigned')
+                      : `teams.noApproved.${kind}`)}</p>
+                {!eligible.length && !hasApproved && <Button onClick={onOpenPeople}>{t('nav.people')}</Button>}
+              </div>
+            )}
+            <p className="muted small" role="status">{t('teams.picked', { count: toAdd.length })}</p>
+          </DialogContent>
+          <DialogActions className="team-picker-actions">
+            <DialogTrigger disableButtonEnhancement>
+              <Button disabled={busy}>{t('teams.cancel')}</Button>
+            </DialogTrigger>
+            <Button appearance="primary" disabled={busy || !toAdd.length} onClick={submit}>
+              {t(busy ? 'app.loading' : `teams.addSelected.${kind}`)}
+            </Button>
+          </DialogActions>
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
   )
 }

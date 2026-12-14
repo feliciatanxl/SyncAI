@@ -4,12 +4,18 @@ import { ACTIONS } from './activity.js'
 import { UUID, calendarRange, dutyChange, dutyInput } from './duties.js'
 import { emailIntakeReceiver } from './emailIntake.js'
 import { progressInput } from './dutyProgress.js'
+import {
+  buildDeterministicActions, buildDeterministicReply, buildDeterministicSummary, buildDeterministicTranslation, GROQ_MODEL,
+} from './assistant.js'
+import { sanitizeExternalText } from './caseComms.js'
+import { readMultipartFormData } from './evidenceFiles.js'
 import { adminContext, cleanCaseContext } from './guardrails.js'
 import { exceptionInput, planningInstant, preferencesInput } from './planningAvailability.js'
 import { createPlanningAdvisor } from './planningAdvisor.js'
 import { PLANNING_AI_FIXTURES } from './planningAiFixtures.js'
 import { scheduleRange } from './smartSchedule.js'
 import { KINDS, cleanTeamName } from './teams.js'
+import { captureWhatsAppRawBody, mountWhatsAppWebhookRoutes } from './whatsappWebhook.js'
 
 const ROLES = ['admin', 'manager', 'member']
 const STATUSES = ['pending', 'active', 'disabled']
@@ -25,6 +31,7 @@ const ALLOWED_METHODS = {
   '/me': ['GET'],
   '/signin': ['POST'],
   '/signout': ['POST'],
+  '/workspace-open': ['POST'],
   '/users': ['GET'],
   '/users/:id': ['PATCH'],
   '/teams': ['GET', 'POST'],
@@ -51,15 +58,52 @@ const ALLOWED_METHODS = {
   '/assistant': ['POST'],
   '/assistant/feedback': ['POST'],
   '/cases': ['GET', 'POST'],
-  '/cases/:id': ['GET'],
+  '/cases/:id': ['GET', 'PATCH'],
+  '/cases/:id/assignee': ['POST'],
+  '/cases/:id/archive': ['POST'],
+  '/cases/:id/restore': ['POST'],
   '/cases/:id/notes': ['POST'],
   '/cases/:id/communications': ['POST'],
   '/cases/:id/stage': ['POST'],
+  '/cases/:id/blockers': ['POST'],
+  '/cases/:id/blockers/:blockerId': ['PATCH'],
+  '/cases/:id/blockers/:blockerId/resolve': ['POST'],
+  '/cases/:id/blockers/:blockerId/withdraw': ['POST'],
+  '/cases/:id/checkpoints': ['POST'],
+  '/cases/:id/checkpoints/:checkpointId': ['PATCH'],
+  '/cases/:id/checkpoints/:checkpointId/complete': ['POST'],
+  '/cases/:id/checkpoints/:checkpointId/withdraw': ['POST'],
+  '/cases/:id/evidence': ['POST'],
+  '/cases/:id/evidence/:evidenceId': ['PATCH'],
+  '/cases/:id/evidence/:evidenceId/file': ['GET', 'POST'],
+  '/cases/:id/evidence/:evidenceId/verify': ['POST'],
+  '/cases/:id/evidence/:evidenceId/withdraw': ['POST'],
+  '/cases/:id/brief': ['POST'],
+  '/cases/:id/contacts': ['GET', 'POST'],
+  '/cases/:id/contacts/:contactId': ['PATCH'],
+  '/cases/:id/contacts/:contactId/phone': ['POST'],
+  '/cases/:id/whatsapp/messages': ['GET'],
+  '/cases/:id/whatsapp/templates': ['GET'],
+  '/cases/:id/whatsapp/draft-context': ['POST'],
+  '/cases/:id/whatsapp/draft': ['POST'],
+  '/cases/:id/whatsapp/summarize': ['POST'],
+  '/cases/:id/whatsapp/translate': ['POST'],
+  '/cases/:id/whatsapp/send': ['POST'],
+  '/cases/:id/whatsapp/messages/:messageId/reconcile': ['POST'],
+  '/cases/:id/whatsapp/messages/:messageId/acknowledge': ['POST'],
+  '/cases/:id/communications/analyze': ['POST'],
+  '/cases/:id/communications/action': ['POST'],
   '/cases/:id/request/decision': ['POST'],
   '/cases/:id/reassignment': ['POST'],
   '/integrations/email-intake': ['POST'],
   '/case-intake': ['GET'],
   '/case-intake/:id': ['GET'],
+  '/whatsapp/status': ['GET'],
+  '/whatsapp/unmatched': ['GET'],
+  '/whatsapp/unmatched/:messageId/assign': ['POST'],
+  '/webhooks/whatsapp': ['GET', 'POST'],
+  '/notifications': ['GET'],
+  '/notifications/read': ['POST'],
 }
 
 // `requestsPerWindow` is per IP address over 15 minutes; every API call checks a token and may write to the database.
@@ -67,7 +111,7 @@ const ALLOWED_METHODS = {
 // `cases` is the Case Action Centre store (see cases.js); without one the case routes answer 503.
 // `assistant` answers Ask SyncAI questions (see assistant.js); without one the route answers 503.
 export function createApp({ verifyToken, users, duties, cases = null, emailIntake = null, emailIntakePerMinute,
-  requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30 }) {
+  requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30, whatsapp = null, whatsappPerWindow = 60 }) {
   const app = express()
   const planningAdvisor = createPlanningAdvisor({ assistant })
   const planningAiLimit = rateLimit({
@@ -103,26 +147,19 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   )
   // Integration credentials are checked before parsing the smaller integration payload.
   app.post('/api/integrations/email-intake', ...emailIntakeReceiver(emailIntake, emailIntakePerMinute))
-  // Writes only accept JSON: anything else is 415, not silently read as an empty body.
+  // Writes only accept JSON (except case evidence upload routes which accept multipart/form-data).
   app.use((req, res, next) => {
-    // req.is() is null without a body and false for a body of another type.
-    if (['POST', 'PUT', 'PATCH'].includes(req.method) && req.is('application/json') === false) {
+    const isUploadRoute = req.method === 'POST' && /^\/api\/cases\/[^/]+\/evidence(?:\/[^/]+\/file)?\/?$/.test(req.path)
+    if (['POST', 'PUT', 'PATCH'].includes(req.method) && !isUploadRoute && req.is('application/json') === false) {
       return fail(res, 415, 'Send the request body as application/json.')
     }
     next()
   })
-  app.use(express.json({ limit: '100kb' }))
+  app.use(express.json({
+    limit: '100kb',
+    verify: captureWhatsAppRawBody,
+  }))
 
-  // A missed visit record shouldn't lock anyone out; access changes are logged transactionally instead.
-  async function recordVisit(user, action, details = {}) {
-    try {
-      await users.logActivity(user.id, action, user.id, details)
-    } catch (err) {
-      console.error('Could not record visit', err)
-    }
-  }
-
-  // Signed in with Microsoft, and known to SyncAI. Sets req.user and req.visit, and logs first sign-ins.
   async function authenticate(req, res, next) {
     const token = req.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
     if (!token) return fail(res, 401, 'Sign in to continue.')
@@ -132,11 +169,8 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     } catch {
       return fail(res, 401, 'Your sign-in has expired or is not valid. Sign in again.')
     }
-    const { created, firstVisitToday, ...user } = await users.upsertFromToken(identity)
-    req.user = user
-    req.planningAuth = { officerId: user.id, tenantId: identity.tenantId, assertion: token }
-    req.visit = { created, firstVisitToday }
-    if (created) await recordVisit(user, 'signed_up', { role: user.role, status: user.status })
+    req.user = await users.upsertFromToken(identity)
+    req.planningAuth = { officerId: req.user.id, tenantId: identity.tenantId, assertion: token }
     next()
   }
 
@@ -158,29 +192,23 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     }
   })
 
-  // Any signed-in person, including pending ones, so the app can show the right screen. Only their own record.
-  // The app calls this when it opens while someone is still signed in: logged at most once a day.
-  // Their own record plus the teams they're in (and those teams' managers), nothing about anyone else's work.
+  // Pending and disabled accounts can still load their own account status.
   const ownRecord = async (user) => ({ ...user, teams: await users.teamsOf(user.id) })
+  api.get('/me', authenticate, async (req, res) => res.json(await ownRecord(req.user)))
 
-  api.get('/me', authenticate, async (req, res) => {
-    if (!req.visit.created && req.visit.firstVisitToday) await recordVisit(req.user, 'opened')
-    res.json(await ownRecord(req.user))
-  })
+  function sessionEvent(action) {
+    return async (req, res) => {
+      const { eventId, switched } = req.body ?? {}
+      if (typeof eventId !== 'string' || !UUID.test(eventId)) return fail(res, 400, 'eventId must be a UUID.')
+      await users.recordSessionEvent(req.user.id, action, eventId, action === 'signed_in' && switched === true)
+      if (action === 'signed_in') return res.json(await ownRecord(req.user))
+      res.status(204).end()
+    }
+  }
 
-  // The app calls this instead of /me straight after someone signs in through Microsoft, so every real sign-in
-  // is recorded (a first sign-in is already recorded as signed_up). Returns the same record as /me.
-  api.post('/signin', authenticate, async (req, res) => {
-    if (!req.visit.created) await recordVisit(req.user, 'signed_in')
-    res.json(await ownRecord(req.user))
-  })
-
-  // Called by the app when someone clicks Sign out, while their token is still valid. Only explicit sign-outs
-  // reach the server (closing the tab sends nothing), so the log shows these, not every session end.
-  api.post('/signout', authenticate, async (req, res) => {
-    await users.logActivity(req.user.id, 'signed_out', req.user.id, {})
-    res.status(204).end()
-  })
+  api.post('/signin', authenticate, sessionEvent('signed_in'))
+  api.post('/signout', authenticate, sessionEvent('signed_out'))
+  api.post('/workspace-open', authenticate, sessionEvent('opened'))
 
   api.get('/users', authenticate, allow('admin'), async (_req, res) => res.json(await users.list()))
 
@@ -365,9 +393,14 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     if (before !== undefined && !/^\d{1,18}$/.test(before)) return fail(res, 400, 'before must be an activity id.')
     if (person !== undefined && !UUID.test(person)) return fail(res, 400, 'person must be a user id.')
     if (action !== undefined && !ACTIONS.includes(action)) return fail(res, 400, `action must be one of ${ACTIONS.join(', ')}.`) 
-    if (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return fail(res, 400, 'date must be in YYYY-MM-DD format.')
-    const items = await users.listActivity({ limit: n, before, person, action, date })
-    res.json({ items, nextBefore: items.length === n ? items.at(-1).id : null })
+    if (date !== undefined && (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)
+      || date.startsWith('0000') || new Date(date).toJSON()?.slice(0, 10) !== date)) return fail(res, 400, 'date must be in YYYY-MM-DD format.')
+    const [rows, summary] = await Promise.all([
+      users.listActivity({ limit: n + 1, before, person, action, date }),
+      users.activitySummary(),
+    ])
+    const items = rows.slice(0, n)
+    res.json({ items, summary, nextBefore: rows.length > n ? items.at(-1).id : null })
   })
 
   // Ask SyncAI. Any signed-in person who isn't disabled (pending people can ask how SyncAI works).
@@ -433,15 +466,345 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     if (req.params.id !== undefined && !UUID.test(req.params.id)) return fail(res, 404, 'Case not found.')
     next()
   }]
-  api.get('/cases', ...caseAccess, async (req, res) => res.json(await cases.list(req.user)))
-  api.post('/cases', ...caseAccess, async (req, res) => res.status(201).json(await cases.create(req.user, req.body)))
+  api.get('/cases', ...caseAccess, async (req, res) => res.json(await cases.list(req.user, req.query)))
+  api.post('/cases', ...caseAccess, async (req, res) => {
+    const saved = await cases.create(req.user, req.body)
+    const { deduplicated, ...payload } = saved
+    res.status(deduplicated ? 200 : 201).json(payload)
+  })
   api.get('/cases/:id', ...caseAccess, async (req, res) => {
     const kase = await cases.get(req.user, req.params.id)
     return kase ? res.json(kase) : fail(res, 404, 'Case not found.')
   })
+  api.patch('/cases/:id', ...caseAccess, async (req, res) => res.json(await cases.update(req.user, req.params.id, req.body)))
+  api.post('/cases/:id/assignee', ...caseAccess, async (req, res) => res.json(await cases.changeAssignee(req.user, req.params.id, req.body)))
+  api.post('/cases/:id/archive', ...caseAccess, async (req, res) => res.json(await cases.archive(req.user, req.params.id, req.body)))
+  api.post('/cases/:id/restore', ...caseAccess, async (req, res) => res.json(await cases.restore(req.user, req.params.id, req.body)))
   api.post('/cases/:id/notes', ...caseAccess, async (req, res) => res.json(await cases.addNote(req.user, req.params.id, req.body)))
   api.post('/cases/:id/communications', ...caseAccess, async (req, res) => res.json(await cases.logCommunication(req.user, req.params.id, req.body)))
   api.post('/cases/:id/stage', ...caseAccess, async (req, res) => res.json(await cases.moveStage(req.user, req.params.id, req.body)))
+
+  // Blockers CRUD
+  api.post('/cases/:id/blockers', ...caseAccess, async (req, res) => res.status(201).json(await cases.addBlocker(req.user, req.params.id, req.body)))
+  api.patch('/cases/:id/blockers/:blockerId', ...caseAccess, async (req, res) => res.json(await cases.updateBlocker(req.user, req.params.id, req.params.blockerId, req.body)))
+  api.post('/cases/:id/blockers/:blockerId/resolve', ...caseAccess, async (req, res) => res.json(await cases.resolveBlocker(req.user, req.params.id, req.params.blockerId, req.body)))
+  api.post('/cases/:id/blockers/:blockerId/withdraw', ...caseAccess, async (req, res) => res.json(await cases.withdrawBlocker(req.user, req.params.id, req.params.blockerId, req.body)))
+
+  // Checkpoints CRUD
+  api.post('/cases/:id/checkpoints', ...caseAccess, async (req, res) => res.status(201).json(await cases.addCheckpoint(req.user, req.params.id, req.body)))
+  api.patch('/cases/:id/checkpoints/:checkpointId', ...caseAccess, async (req, res) => res.json(await cases.updateCheckpoint(req.user, req.params.id, req.params.checkpointId, req.body)))
+  api.post('/cases/:id/checkpoints/:checkpointId/complete', ...caseAccess, async (req, res) => res.json(await cases.completeCheckpoint(req.user, req.params.id, req.params.checkpointId, req.body)))
+  api.post('/cases/:id/checkpoints/:checkpointId/withdraw', ...caseAccess, async (req, res) => res.json(await cases.withdrawCheckpoint(req.user, req.params.id, req.params.checkpointId, req.body)))
+
+  // Evidence attachment CRUD (multipart file upload + metadata)
+  async function extractUploadedFile(fd) {
+    const entry = fd.get('file')
+    if (!entry || typeof entry === 'string') return null
+    const buf = Buffer.from(await entry.arrayBuffer())
+    return { buffer: buf, originalName: entry.name || 'attachment', declaredType: entry.type || '' }
+  }
+  api.post('/cases/:id/evidence', ...caseAccess, async (req, res) => {
+    if (req.is('multipart/form-data')) {
+      const fd = await readMultipartFormData(req)
+      const file = await extractUploadedFile(fd)
+      const body = {
+        title: fd.get('title'),
+        description: fd.get('description') ?? '',
+        type: fd.get('type') || 'Document',
+        requiredForClosure: fd.get('requiredForClosure') !== 'false',
+        status: fd.get('status') || undefined,
+      }
+      return res.status(201).json(await cases.addEvidence(req.user, req.params.id, body, file))
+    }
+    if (req.is('application/json') === false) return fail(res, 415, 'Send JSON or multipart/form-data.')
+    return res.status(201).json(await cases.addEvidence(req.user, req.params.id, req.body, null))
+  })
+  api.post('/cases/:id/evidence/:evidenceId/file', ...caseAccess, async (req, res) => {
+    const fd = await readMultipartFormData(req)
+    const file = await extractUploadedFile(fd)
+    if (!file) return fail(res, 400, 'Select a file to upload.')
+    return res.json(await cases.uploadEvidenceFile(req.user, req.params.id, req.params.evidenceId, file))
+  })
+  api.get('/cases/:id/evidence/:evidenceId/file', ...caseAccess, async (req, res) => {
+    const file = await cases.getEvidenceFile(req.user, req.params.id, req.params.evidenceId)
+    if (!file) return fail(res, 404, 'Evidence attachment not found.')
+    res.set({
+      'Content-Type': file.contentType,
+      'Content-Length': String(file.sizeBytes),
+      'Content-Disposition': `attachment; filename="${file.fileName || 'evidence'}"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy': "default-src 'none'",
+    })
+    res.send(file.data)
+  })
+  api.patch('/cases/:id/evidence/:evidenceId', ...caseAccess, async (req, res) => res.json(await cases.updateEvidence(req.user, req.params.id, req.params.evidenceId, req.body)))
+  api.post('/cases/:id/evidence/:evidenceId/verify', ...caseAccess, async (req, res) => res.json(await cases.verifyEvidence(req.user, req.params.id, req.params.evidenceId, req.body)))
+  api.post('/cases/:id/evidence/:evidenceId/withdraw', ...caseAccess, async (req, res) => res.json(await cases.withdrawEvidence(req.user, req.params.id, req.params.evidenceId, req.body)))
+
+  // Privacy-safe AI Case Brief (Groq with deterministic fallback)
+  api.post('/cases/:id/brief', ...caseAccess, async (req, res) => {
+    const brief = await cases.getBriefInput(req.user, req.params.id)
+    if (!brief) return fail(res, 404, 'Case not found.')
+    const language = ['en', 'zh', 'ms', 'ta'].includes(req.body?.language) ? req.body.language : 'en'
+    let aiSummary = null
+    let aiPriority = null
+    let aiRisks = null
+    let aiRecommendations = null
+    let aiSource = 'deterministic_fallback'
+    let fallbackReason = 'AI service is not configured.'
+    if (assistant?.configured && assistant.summarizeCaseBrief) {
+      try {
+        const aiResult = await assistant.summarizeCaseBrief(brief.sanitizedForAi, { language })
+        if (typeof aiResult === 'string') {
+          aiSummary = aiResult
+        } else if (aiResult) {
+          aiSummary = aiResult.summary ?? null
+          aiPriority = aiResult.priorityAssessment ?? null
+          aiRisks = Array.isArray(aiResult.risks) && aiResult.risks.length ? aiResult.risks : null
+          aiRecommendations = Array.isArray(aiResult.recommendations) && aiResult.recommendations.length ? aiResult.recommendations : null
+        }
+        if (aiSummary) {
+          aiSource = 'groq'
+          fallbackReason = null
+        }
+      } catch (err) {
+        fallbackReason = err.message || 'AI service unavailable; using deterministic brief.'
+      }
+    }
+    const { sanitizedForAi: _omitted, ...publicBrief } = brief
+    res.json({
+      ...publicBrief,
+      aiSummary,
+      aiPriority,
+      aiRisks,
+      aiRecommendations,
+      aiSource,
+      model: aiSummary ? GROQ_MODEL : null,
+      fallbackReason,
+    })
+  })
+
+  // Persistent operational notifications
+  api.get('/notifications', authenticate, allow('manager', 'member'), async (req, res) => {
+    if (!cases) return fail(res, 503, 'The case service is not available.')
+    res.json(await cases.listNotifications(req.user))
+  })
+  api.post('/notifications/read', authenticate, allow('manager', 'member'), async (req, res) => {
+    if (!cases) return fail(res, 503, 'The case service is not available.')
+    res.json(await cases.markNotificationsRead(req.user, req.body?.ids))
+  })
+
+  // ---- WhatsApp Cloud API, Contacts, Groq Drafting & Communication Intelligence ----
+  const whatsappSendLimit = rateLimit({
+    windowMs: 10 * 60 * 1000,
+    limit: whatsappPerWindow,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    keyGenerator: (req) => req.user.id,
+    handler: (_req, res) => fail(res, 429, 'Too many WhatsApp messages sent in a short window. Wait a few minutes and try again.'),
+  })
+  const defaultWhatsappStatus = {
+    enabled: false,
+    outboundConfigured: false,
+    templatesConfigured: false,
+    webhookConfigured: false,
+    webhookReceiving: false,
+    allowlistActive: false,
+    allowlistCount: 0,
+    apiVersion: 'v22.0',
+    retentionDays: 180,
+  }
+
+  api.get('/whatsapp/status', authenticate, allow('manager', 'member'), (_req, res) => {
+    res.json(whatsapp ? whatsapp.getPublicStatus() : defaultWhatsappStatus)
+  })
+  api.get('/whatsapp/unmatched', authenticate, allow('manager', 'member'), async (req, res) => {
+    if (!cases) return fail(res, 503, 'The case service is not available.')
+    res.json(await cases.listUnmatchedMessages(req.user))
+  })
+  api.post('/whatsapp/unmatched/:messageId/assign', authenticate, allow('manager', 'member'), async (req, res) => {
+    if (!cases) return fail(res, 503, 'The case service is not available.')
+    res.json(await cases.assignUnmatchedMessage(req.user, req.params.messageId, req.body))
+  })
+
+  api.get('/cases/:id/contacts', ...caseAccess, async (req, res) => {
+    res.json(await cases.listContacts(req.user, req.params.id))
+  })
+  api.post('/cases/:id/contacts', ...caseAccess, async (req, res) => {
+    res.status(201).json(await cases.upsertContact(req.user, req.params.id, req.body))
+  })
+  api.patch('/cases/:id/contacts/:contactId', ...caseAccess, async (req, res) => {
+    res.json(await cases.upsertContact(req.user, req.params.id, req.body, req.params.contactId))
+  })
+  api.post('/cases/:id/contacts/:contactId/phone', ...caseAccess, async (req, res) => {
+    res.json(await cases.revealContactPhone(req.user, req.params.id, req.params.contactId))
+  })
+
+  api.get('/cases/:id/whatsapp/messages', ...caseAccess, async (req, res) => {
+    res.json(await cases.listWhatsAppMessages(req.user, req.params.id, req.query))
+  })
+  api.get('/cases/:id/whatsapp/templates', ...caseAccess, async (req, res) => {
+    const kase = await cases.get(req.user, req.params.id)
+    if (!kase) return fail(res, 404, 'Case not found.')
+    res.json(whatsapp ? await whatsapp.listTemplates({ force: req.query.refresh === '1' }) : { configured: false, templates: [] })
+  })
+  api.post('/cases/:id/whatsapp/draft-context', ...caseAccess, async (req, res) => {
+    const ctx = await cases.buildDraftContext(req.user, req.params.id, req.body)
+    res.json({ preview: ctx.preview })
+  })
+  api.post('/cases/:id/whatsapp/draft', ...caseAccess, assistantLimit, async (req, res) => {
+    const requestedLang = req.body?.language
+    const mode = ['generate', 'rewrite', 'improve', 'translate', 'progress_update'].includes(req.body?.mode) ? req.body.mode : 'generate'
+    const tone = ['professional', 'friendly', 'concise', 'empathetic'].includes(req.body?.tone) ? req.body.tone : 'professional'
+    const ctx = await cases.buildDraftContext(req.user, req.params.id, req.body)
+    const language = ['en', 'zh', 'ms', 'ta'].includes(requestedLang)
+      ? requestedLang
+      : (ctx.detectedLanguage || 'en')
+
+    let fallbackReason = 'AI drafting service is not configured; using verified operational fallback.'
+    if (assistant?.configured && assistant.draftCaseReply) {
+      try {
+        const result = await assistant.draftCaseReply(ctx.sanitizedForAi, {
+          language,
+          tone,
+          mode,
+          existingDraft: ctx.existingDraft,
+          instruction: ctx.instruction,
+        })
+        return res.json({
+          ...result,
+          detectedLanguage: ctx.detectedLanguage,
+          effectiveLanguage: language,
+          fallbackReason: null,
+          preview: ctx.preview,
+        })
+      } catch (err) {
+        if (err.code === 'unsafe_input') throw err
+        fallbackReason = err.message || 'AI service unavailable; using verified operational fallback.'
+      }
+    }
+    const fallback = buildDeterministicReply(ctx.sanitizedForAi, {
+      language,
+      tone,
+      mode,
+      existingDraft: ctx.existingDraft,
+    })
+    res.json({
+      ...fallback,
+      detectedLanguage: ctx.detectedLanguage,
+      effectiveLanguage: language,
+      fallbackReason,
+      preview: ctx.preview,
+    })
+  })
+  api.post('/cases/:id/whatsapp/summarize', ...caseAccess, assistantLimit, async (req, res) => {
+    const ctx = await cases.buildDraftContext(req.user, req.params.id, req.body)
+    const requestedLang = req.body?.language
+    const language = ['en', 'zh', 'ms', 'ta'].includes(requestedLang) ? requestedLang : 'en'
+
+    let fallbackReason = 'AI summarisation service is not configured; using verified operational summary.'
+    if (assistant?.configured && assistant.summarizeConversation) {
+      try {
+        const result = await assistant.summarizeConversation(ctx.sanitizedForAi, { language })
+        return res.json({
+          ...result,
+          detectedLanguage: ctx.detectedLanguage,
+          fallbackReason: null,
+          preview: ctx.preview,
+        })
+      } catch (err) {
+        if (err.code === 'unsafe_input') throw err
+        fallbackReason = err.message || 'AI summary unavailable; using verified operational summary.'
+      }
+    }
+    const fallback = buildDeterministicSummary(ctx.sanitizedForAi, { language })
+    res.json({ ...fallback, detectedLanguage: ctx.detectedLanguage, fallbackReason, preview: ctx.preview })
+  })
+  api.post('/cases/:id/whatsapp/translate', ...caseAccess, assistantLimit, async (req, res) => {
+    const targetLanguage = ['en', 'zh', 'ms', 'ta'].includes(req.body?.language) ? req.body.language : 'en'
+    let sourceText = ''
+    if (req.body?.messageId) {
+      const msg = await cases.getMessageForTranslation(req.user, req.params.id, req.body.messageId, req.body?.contactId ?? null)
+      if (msg.injectionBlocked) {
+        return res.json({
+          translation: msg.cleanText,
+          targetLanguage,
+          aiSource: 'guardrail_blocked',
+          model: null,
+          fallbackReason: 'Message text contained prompt-like instructions and was omitted for safety.',
+        })
+      }
+      sourceText = msg.cleanText
+    } else {
+      const kase = await cases.get(req.user, req.params.id)
+      if (!kase) return fail(res, 404, 'Case not found.')
+      const raw = typeof req.body?.text === 'string' ? req.body.text.trim() : ''
+      if (!raw) return fail(res, 400, 'Provide a messageId or text to translate.')
+      const clean = sanitizeExternalText(raw)
+      if (clean.injectionBlocked) return fail(res, 400, 'Message text cannot be translated safely.')
+      sourceText = clean.text
+    }
+
+    let fallbackReason = 'AI translation service is not configured.'
+    if (assistant?.configured && assistant.translateExternalText) {
+      try {
+        const result = await assistant.translateExternalText(sourceText, { targetLanguage })
+        return res.json({ ...result, fallbackReason: null })
+      } catch (err) {
+        if (err.code === 'unsafe_input') throw err
+        fallbackReason = err.message || 'AI translation unavailable; showing sanitized source text.'
+      }
+    }
+    const fallback = buildDeterministicTranslation(sourceText, { targetLanguage })
+    res.json({ ...fallback, fallbackReason })
+  })
+  api.post('/cases/:id/whatsapp/send', ...caseAccess, whatsappSendLimit, async (req, res) => {
+    const result = await cases.sendWhatsAppMessage(req.user, req.params.id, req.body)
+    res.status(result.deduplicated ? 200 : 201).json(result)
+  })
+  api.post('/cases/:id/whatsapp/messages/:messageId/reconcile', ...caseAccess, async (req, res) => {
+    res.json(await cases.reconcileWhatsAppMessage(req.user, req.params.id, req.params.messageId, req.body))
+  })
+  api.post('/cases/:id/whatsapp/messages/:messageId/acknowledge', ...caseAccess, async (req, res) => {
+    res.json(await cases.acknowledgeWhatsAppMessage(req.user, req.params.id, req.params.messageId, req.body))
+  })
+
+  api.post('/cases/:id/communications/analyze', ...caseAccess, assistantLimit, async (req, res) => {
+    const language = ['en', 'zh', 'ms', 'ta'].includes(req.body?.language) ? req.body.language : 'en'
+    const hasIds = (Array.isArray(req.body?.selectedMessageIds) && req.body.selectedMessageIds.length > 0)
+      || (Array.isArray(req.body?.selectedEventIds) && req.body.selectedEventIds.length > 0)
+    if (!hasIds && !req.body?.contactId) {
+      return fail(res, 400, 'Select at least one communication or conversation to analyse.')
+    }
+    const ctx = await cases.buildDraftContext(req.user, req.params.id, req.body)
+    if (!ctx.sanitizedForAi.untrustedSelectedMessages.length) {
+      return fail(res, 404, 'Selected communication records were not found in this case.')
+    }
+
+    let fallbackReason = 'AI extraction service is not configured; using conservative rule extraction.'
+    if (assistant?.configured && assistant.extractCommunicationActions) {
+      try {
+        const result = await assistant.extractCommunicationActions(ctx.sanitizedForAi, { language })
+        return res.json({ ...result, fallbackReason: null, preview: ctx.preview })
+      } catch (err) {
+        fallbackReason = err.message || 'AI extraction unavailable; using conservative rule extraction.'
+      }
+    }
+    const fallback = buildDeterministicActions(ctx.sanitizedForAi, { language })
+    res.json({ ...fallback, fallbackReason, preview: ctx.preview })
+  })
+  api.post('/cases/:id/communications/action', ...caseAccess, async (req, res) => {
+    res.status(201).json(await cases.logCommunicationAction(req.user, req.params.id, req.body))
+  })
+
+  // Meta WhatsApp webhooks: never require Entra ID user auth; strictly verify token / HMAC-SHA256 over raw body.
+  mountWhatsAppWebhookRoutes(api, {
+    whatsapp,
+    processWebhook: cases ? (parsed) => cases.processWebhookPayload(parsed) : null,
+    fail,
+  })
+
   // Approvals and reassignment have no backend workflow yet: refused plainly, never simulated.
   const notYet = (what) => (_req, res) => res.status(501).json({ message: `${what} is not available yet.`, code: 'not_available' })
   api.post('/cases/:id/request/decision', ...caseAccess, notYet('Deciding case requests'))

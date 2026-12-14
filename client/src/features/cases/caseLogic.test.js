@@ -184,3 +184,83 @@ describe('caseInsights', () => {
     expect(caseInsights(cases, { ...me, role: 'member' }, now).officers).toBeUndefined()
   })
 })
+
+describe('v2 CRUD, archive, cycles, and drafting helpers', () => {
+  it('excludes withdrawn blockers, checkpoints, and evidence from readiness and counts', async () => {
+    const logic = await import('./caseLogic.js')
+    const c = base({
+      blockers: [
+        { id: 'b1', title: 'Live blocker', resolved: false },
+        { id: 'b2', title: 'Withdrawn', resolved: false, withdrawnAt: now.toISOString() },
+      ],
+      checkpoints: [
+        { id: 'cp1', title: 'Live', completed: true, requiredForClosure: true },
+        { id: 'cp2', title: 'Withdrawn', completed: false, requiredForClosure: true, withdrawnAt: now.toISOString() },
+      ],
+      evidence: [
+        { id: 'e1', title: 'Verified', status: 'verified', requiredForClosure: true },
+        { id: 'e2', title: 'Withdrawn', status: 'missing', requiredForClosure: true, withdrawnAt: now.toISOString() },
+      ],
+    })
+    expect(logic.activeBlockers(c)).toHaveLength(1)
+    expect(logic.activeCheckpoints(c)).toHaveLength(1)
+    expect(logic.activeEvidence(c)).toHaveLength(1)
+    expect(closureReadiness({ ...c, blockers: [{ ...c.blockers[0], resolved: true }, c.blockers[1]] })).toMatchObject({ ready: true, items: [] })
+  })
+
+  it('enforces archive rules and excludes archived cases from active KPIs and follow-ups', async () => {
+    const logic = await import('./caseLogic.js')
+    const readyClosed = base({
+      stage: 'closed',
+      checkpoints: [{ id: 'k', title: 'Done', completed: true, requiredForClosure: true }],
+      evidence: [{ id: 'e', title: 'Photo', status: 'verified', requiredForClosure: true }],
+    })
+    expect(logic.checkArchive(readyClosed, member).allowed).toBe(false)
+    expect(logic.checkArchive(base({ stage: 'in_progress' }), manager).allowed).toBe(false)
+    expect(logic.checkArchive(readyClosed, manager).allowed).toBe(true)
+
+    const archived = { ...readyClosed, archivedAt: now.toISOString(), deadline: hours(-4) }
+    expect(checkTransition(archived, 'open', manager, ['u1']).allowed).toBe(false)
+    expect(detectFollowUps(archived, now)).toEqual([])
+    expect(caseSummary([archived], now)).toEqual({ open: 0, followUps: 0, blocked: 0, ready: 0 })
+    expect(shiftCounts([archived], now)).toEqual({ overdue: 0, dueSoon: 0 })
+  })
+
+  it('detects circular checkpoint and task dependencies and drafts message-to-task items', async () => {
+    const logic = await import('./caseLogic.js')
+    const cps = [
+      { id: 'a', title: 'A', dependsOnId: 'b' },
+      { id: 'b', title: 'B', dependsOnId: null },
+    ]
+    expect(logic.wouldCreateCheckpointCycle(cps, 'b', 'a')).toBe(true)
+    expect(logic.wouldCreateCheckpointCycle(cps, 'c', 'a')).toBe(false)
+    expect(logic.wouldCreateTaskCycle([{ id: 't1', dependsOn: ['t2'] }, { id: 't2', dependsOn: [] }], 't2', 't1')).toBe(true)
+
+    const draft = logic.extractTaskDraft('Contractor quotation delayed for roof repair', base({ id: 'c1', number: 'CAS-9', teamId: 'tm1' }), [{ id: 'tm1', officers: [{ id: 'u1', name: 'A' }] }], now)
+    expect(draft.title).toContain('CAS-9')
+    expect(draft.urgency).toBe('high')
+    expect(draft.teamId).toBe('tm1')
+  })
+
+  it('produces case-specific fallback summaries and prioritised recommendations when AI is unavailable', async () => {
+    const logic = await import('./caseLogic.js')
+    const sample = base({
+      number: 'CAS-2026-0004',
+      urgency: 'critical',
+      deadline: hours(-3),
+      blockers: [{ id: 'b1', title: 'Contractor quote pending', responsibleParty: 'Acme', resolved: false }],
+      evidence: [{ id: 'e1', title: 'Ceiling photo', status: 'pending_review', requiredForClosure: true, fileName: 'photo.png' }],
+      checkpoints: [{ id: 'cp1', title: 'Site inspection', completed: false, requiredForClosure: true }],
+    })
+    const summary = logic.caseDeterministicSummary(sample, now)
+    expect(summary).toContain('CAS-2026-0004')
+    expect(summary).toContain('overdue')
+    expect(summary).toContain('Contractor quote pending')
+    const recs = logic.caseRecommendations(sample, now)
+    expect(recs.some((r) => r.tab === 'evidence' && r.action.includes('Ceiling photo') && r.why && r.basedOn && r.impact && r.source === 'rule')).toBe(true)
+    expect(recs.some((r) => r.tab === 'closure' && r.action.includes('Site inspection'))).toBe(true)
+    expect(recs.some((r) => r.tab === 'blockers' && r.priority === 'high')).toBe(true)
+    expect(logic.casePriorityAssessment(sample, now).level).toBe('immediate')
+    expect(logic.caseRiskSignals(sample, now).length).toBeGreaterThan(0)
+  })
+})

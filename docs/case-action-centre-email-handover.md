@@ -14,7 +14,7 @@ Mapped receipts are visible only to managers currently authorised for the team. 
 
 ## Pending record and extraction
 
-Migration 3 creates `case_email_intake` and `case_email_intake_audit`. Each receipt stores the sanitised email, routing, timestamps and JSON extraction. All receipts are pending in this phase. The status is returned by the API and the database does not yet store decisions or a confirmed case ID.
+Migration 6 creates `case_email_intake` and `case_email_intake_audit`. Each receipt stores the sanitised email, routing, timestamps and JSON extraction. All receipts are pending in this phase. The status is returned by the API and the database does not yet store decisions or a confirmed case ID.
 
 ```json
 {
