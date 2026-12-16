@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { after, before, beforeEach, describe, test } from 'node:test'
 import { createCaseStore } from '../src/cases.js'
-import { createPool, isTransientConnectionError, migrate, retryTransientDbOperation, runTransactionBeforeBeginRetry, verifySchema } from '../src/db.js'
+import { createPool, isTransientConnectionError, migrate, MIGRATIONS, retryTransientDbOperation, runTransactionBeforeBeginRetry, verifySchema } from '../src/db.js'
 import { databaseHost } from '../src/dbTarget.js'
 import { createWebhookApp, verifyWebhookDatabaseReadOnly } from '../src/webhookServer.js'
 import { createWhatsAppService } from '../src/whatsapp.js'
@@ -386,7 +386,9 @@ describe('Standalone Webhook Server PostgreSQL Integration Tests', { skip }, () 
     // Simulate missing Migration 4 on a separate schema check -> must throw (never auto-migrate!)
     const partialPool = {
       query: async (sql) => {
-        if (String(sql).includes('schema_migrations')) return { rows: [{ version: 1 }, { version: 2 }, { version: 3 }] }
+        if (String(sql).includes('schema_migrations')) {
+          return { rows: MIGRATIONS.filter(({ version }) => version !== 4).map(({ version, name }) => ({ version, name })) }
+        }
         return { rows: [] }
       },
     }
