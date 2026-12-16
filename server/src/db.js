@@ -1,7 +1,7 @@
 import pg from 'pg'
 import { eventsForChange } from './activity.js'
 import { RuleError, checkPlacement, staleKinds } from './teams.js'
-import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4 } from './cases.js'
+import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4, CASE_SCHEMA_V7 } from './cases.js'
 export { DEFAULT_DB_RETRY, isTransientConnectionError, retryTransientDbOperation, runTransactionBeforeBeginRetry } from './dbRetry.js'
 
 const SCHEMA = `
@@ -74,6 +74,42 @@ export function createPool(connectionString) {
   return pool
 }
 
+export const PLANNING_DUTY_CASE_LINK_SQL = `
+DO $$
+BEGIN
+  IF to_regclass('public.duties') IS NOT NULL THEN
+    ALTER TABLE duties ADD COLUMN IF NOT EXISTS case_id UUID REFERENCES cases (id) ON DELETE SET NULL;
+    CREATE INDEX IF NOT EXISTS duties_case_id ON duties (case_id) WHERE case_id IS NOT NULL;
+  END IF;
+END $$;
+`
+
+export const CASE_EMAIL_INTAKE_FOUNDATION_SQL = `
+CREATE TABLE IF NOT EXISTS case_email_intake (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  source_mailbox TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  body_text TEXT NOT NULL,
+  received_at TIMESTAMPTZ NOT NULL,
+  sender_address TEXT,
+  conversation_id TEXT,
+  team_id UUID REFERENCES teams (id) ON DELETE SET NULL,
+  extraction JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (source_mailbox, message_id)
+);
+CREATE INDEX IF NOT EXISTS case_email_intake_queue ON case_email_intake (team_id, created_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS case_email_intake_audit (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  intake_id UUID NOT NULL REFERENCES case_email_intake (id) ON DELETE CASCADE,
+  action TEXT NOT NULL CHECK (action IN ('received', 'opened')),
+  actor_id UUID REFERENCES users (id) ON DELETE SET NULL,
+  at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS case_email_intake_audit_receipt ON case_email_intake_audit (intake_id);
+`
+
 // Versioned, additive migrations applied after the baseline SCHEMA above. Each runs once, in its own transaction,
 // and is recorded in schema_migrations; an advisory lock stops two server instances applying one twice.
 // Only ever append: never edit or remove an applied entry, and never DROP or TRUNCATE existing data.
@@ -85,9 +121,98 @@ export const MIGRATIONS = [
   ` },
   { version: 3, name: 'case_action_centre_v2_crud', sql: CASE_SCHEMA_V2 },
   { version: 4, name: 'whatsapp_communication_intelligence', sql: CASE_SCHEMA_V4 },
+  { version: 5, name: 'planning_duty_case_link', sql: PLANNING_DUTY_CASE_LINK_SQL },
+  { version: 6, name: 'case_email_intake_foundation', sql: CASE_EMAIL_INTAKE_FOUNDATION_SQL },
+  { version: 7, name: 'case_action_centre_v3_complete_crud', sql: CASE_SCHEMA_V7 },
 ]
 
-async function applyMigrations(pool) {
+/** Ensures a migration registry contains unique integer versions and unique names. */
+export function validateMigrationRegistry(registry = MIGRATIONS) {
+  const seenVersions = new Set()
+  const seenNames = new Set()
+  for (const entry of registry) {
+    if (!Number.isInteger(entry?.version) || entry.version < 1) {
+      throw new Error(`Invalid migration version in registry: ${JSON.stringify(entry?.version)}`)
+    }
+    if (typeof entry?.name !== 'string' || !entry.name.trim()) {
+      throw new Error(`Invalid migration name for version ${entry.version}`)
+    }
+    if (seenVersions.has(entry.version)) {
+      throw new Error(`Duplicate migration version ${entry.version} in migration registry.`)
+    }
+    if (seenNames.has(entry.name)) {
+      throw new Error(`Duplicate migration name "${entry.name}" in migration registry.`)
+    }
+    seenVersions.add(entry.version)
+    seenNames.add(entry.name)
+  }
+}
+
+/**
+ * Detects collisions where a version exists in schema_migrations under a different name,
+ * or where a registered migration name was previously recorded under a different version.
+ */
+export function findMigrationConflicts(recordedRows = [], registry = MIGRATIONS) {
+  validateMigrationRegistry(registry)
+  const byVersion = new Map(registry.map((m) => [m.version, m]))
+  const byName = new Map(registry.map((m) => [m.name, m]))
+  const conflicts = []
+
+  for (const row of recordedRows) {
+    const version = Number(row?.version)
+    const recordedName = typeof row?.name === 'string' ? row.name.trim() : ''
+    if (!recordedName) continue
+
+    const expectedAtVersion = byVersion.get(version)
+    if (expectedAtVersion && expectedAtVersion.name !== recordedName) {
+      conflicts.push(
+        `version ${version} is recorded in schema_migrations as "${recordedName}" ` +
+        `but code registers "${expectedAtVersion.name}"`,
+      )
+      continue
+    }
+
+    const expectedForName = byName.get(recordedName)
+    if (expectedForName && expectedForName.version !== version) {
+      conflicts.push(
+        `migration "${recordedName}" is recorded in schema_migrations at version ${version} ` +
+        `but code registers it at version ${expectedForName.version}`,
+      )
+    }
+  }
+  return conflicts
+}
+
+const formatMigrationList = (items) => (items.length ? items.map((m) => `${m.version} ${m.name}`).join(', ') : 'none')
+
+/**
+ * Queries schema_migrations read-only and summarizes recorded, skipped/applied, pending, and conflicting entries.
+ */
+export async function getMigrationStatus(pool, registry = MIGRATIONS) {
+  validateMigrationRegistry(registry)
+  const existsRes = await pool.query(`SELECT to_regclass('public.schema_migrations') IS NOT NULL AS exists`)
+  const hasLedger = Boolean(existsRes.rows[0]?.exists)
+  const recordedRows = hasLedger
+    ? (await pool.query('SELECT version, name FROM schema_migrations ORDER BY version')).rows
+    : []
+  const conflicts = findMigrationConflicts(recordedRows, registry)
+  const recordedByVersion = new Map(recordedRows.map((r) => [Number(r.version), r.name ?? '']))
+  const applied = []
+  const pending = []
+
+  for (const m of registry) {
+    if (recordedByVersion.has(m.version)) {
+      const recName = recordedByVersion.get(m.version)
+      if (!recName || recName === m.name) applied.push({ version: m.version, name: m.name })
+    } else {
+      pending.push({ version: m.version, name: m.name })
+    }
+  }
+  return { hasLedger, recorded: recordedRows, conflicts, applied, pending }
+}
+
+async function applyMigrations(pool, registry = MIGRATIONS) {
+  validateMigrationRegistry(registry)
   const client = await pool.connect()
   try {
     await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -96,33 +221,53 @@ async function applyMigrations(pool) {
       applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )`)
     await client.query('SELECT pg_advisory_lock(727001)')
-    const done = new Set((await client.query('SELECT version FROM schema_migrations')).rows.map((r) => r.version))
-    for (const m of MIGRATIONS.filter((x) => !done.has(x.version))) {
+    const recordedRows = (await client.query('SELECT version, name FROM schema_migrations ORDER BY version')).rows
+    const conflicts = findMigrationConflicts(recordedRows, registry)
+    if (conflicts.length) {
+      throw new Error(
+        `Migration version conflict detected: ${conflicts.join('; ')}. ` +
+        'Reconcile migration versions instead of skipping mismatched entries.',
+      )
+    }
+
+    const done = new Set(recordedRows.map((r) => Number(r.version)))
+    const applied = []
+    const skipped = []
+
+    for (const m of registry) {
+      if (done.has(m.version)) {
+        skipped.push({ version: m.version, name: m.name })
+        console.log(`Skipped migration ${m.version} ${m.name} (already applied)`)
+        continue
+      }
       try {
         await client.query('BEGIN')
         await client.query(m.sql)
         await client.query('INSERT INTO schema_migrations (version, name) VALUES ($1, $2)', [m.version, m.name])
         await client.query('COMMIT')
+        applied.push({ version: m.version, name: m.name })
         console.log(`Applied migration ${m.version} ${m.name}`)
       } catch (err) {
         await client.query('ROLLBACK')
         throw err
       }
     }
+    console.log(`Migration summary — applied: [${formatMigrationList(applied)}]; skipped: [${formatMigrationList(skipped)}]`)
+    return { applied, skipped }
   } finally {
     await client.query('SELECT pg_advisory_unlock(727001)').catch(() => {})
     client.release()
   }
 }
 
-export async function migrate(pool, { maxRetries = 4, retryDelayMs = 1200 } = {}) {
+export async function migrate(pool, { maxRetries = 4, retryDelayMs = 1200, registry = MIGRATIONS } = {}) {
   let attempt = 0
   while (true) {
     try {
       await pool.query(SCHEMA)
-      await applyMigrations(pool)
-      return
+      return await applyMigrations(pool, registry)
     } catch (err) {
+      if (err?.message?.startsWith('Migration version conflict detected:')) throw err
       attempt++
       if (attempt >= maxRetries) throw err
       console.warn(`Database migration attempt ${attempt}/${maxRetries} failed (${err.code || err.message}). Retrying in ${retryDelayMs}ms...`)
@@ -133,8 +278,9 @@ export async function migrate(pool, { maxRetries = 4, retryDelayMs = 1200 } = {}
 
 // Tables (and later-added columns) the API needs. Checked read-only when the server won't migrate the database itself.
 const REQUIRED_TABLES = ['users', 'activity', 'teams', 'team_memberships', 'schema_migrations',
-  'cases', 'case_contacts', 'case_blockers', 'case_checkpoints', 'case_evidence', 'case_evidence_files',
-  'case_events', 'case_history', 'user_notification_reads', 'case_whatsapp_messages', 'whatsapp_webhook_events']
+  'cases', 'case_contacts', 'case_blockers', 'case_checkpoints', 'case_evidence', 'case_evidence_files', 'case_evidence_revisions',
+  'case_events', 'case_event_revisions', 'case_history', 'user_notification_reads', 'case_whatsapp_messages', 'case_whatsapp_drafts',
+  'whatsapp_webhook_events', 'case_email_intake', 'case_email_intake_audit']
 const REQUIRED_COLUMNS = [
   ['users', 'last_active_at'],
   ['cases', 'follow_up_due'],
@@ -142,21 +288,28 @@ const REQUIRED_COLUMNS = [
   ['cases', 'created_by'],
   ['cases', 'client_request_id'],
   ['cases', 'archived_at'],
+  ['cases', 'cancelled_at'],
   ['case_blockers', 'withdrawn_at'],
   ['case_checkpoints', 'depends_on_id'],
   ['case_checkpoints', 'withdrawn_at'],
+  ['case_checkpoints', 'responsible_party'],
   ['case_evidence', 'withdrawn_at'],
+  ['case_evidence', 'current_revision'],
   ['case_events', 'outcome'],
+  ['case_events', 'withdrawn_at'],
   ['case_contacts', 'id'],
   ['case_contacts', 'phone_e164'],
   ['case_contacts', 'whatsapp_eligible'],
   ['case_contacts', 'consent_status'],
+  ['case_contacts', 'active'],
   ['case_events', 'acknowledged_at'],
+  ['case_whatsapp_messages', 'retry_of_message_id'],
 ]
 
 // Read-only start-up check for a database this server doesn't migrate: only SELECTs, no locks, no writes.
-// Throws a clear error when tables are missing or a versioned migration hasn't been applied yet.
-export async function verifySchema(pool) {
+// Throws a clear error when tables are missing, migrations conflict, or a versioned migration hasn't been applied yet.
+export async function verifySchema(pool, registry = MIGRATIONS) {
+  validateMigrationRegistry(registry)
   const tables = (await pool.query(
     `SELECT t FROM unnest($1::text[]) AS t WHERE to_regclass('public.' || t) IS NULL`, [REQUIRED_TABLES],
   )).rows.map((r) => r.t)
@@ -166,16 +319,20 @@ export async function verifySchema(pool) {
                        WHERE table_schema = 'public' AND table_name = r.t AND column_name = r.c)`,
     [REQUIRED_COLUMNS.map((x) => x[0]), REQUIRED_COLUMNS.map((x) => x[1])],
   )).rows.map((r) => r.col)
-  const applied = !tables.includes('schema_migrations')
-    ? new Set((await pool.query('SELECT version FROM schema_migrations')).rows.map((r) => r.version))
-    : new Set()
-  const pending = MIGRATIONS.filter((m) => !applied.has(m.version)).map((m) => `${m.version} ${m.name}`)
+  const recordedRows = !tables.includes('schema_migrations')
+    ? (await pool.query('SELECT version, name FROM schema_migrations ORDER BY version')).rows
+    : []
+  const conflicts = findMigrationConflicts(recordedRows, registry)
+  const applied = new Set(recordedRows.map((r) => Number(r.version)))
+  const pending = registry.filter((m) => !applied.has(m.version)).map((m) => `${m.version} ${m.name}`)
   const missing = [...tables, ...columns]
-  if (missing.length || pending.length) {
+  if (conflicts.length || missing.length || pending.length) {
     throw new Error(
-      'The database schema is missing or out of date, and this server does not migrate remote databases. ' +
-      `${missing.length ? `Missing: ${missing.join(', ')}. ` : ''}${pending.length ? `Pending migrations: ${pending.join(', ')}. ` : ''}` +
-      'Back up the database, then run scripts/migrate.js deliberately (see server/README.md).',
+      'The database schema is missing, out of date, or has a migration conflict, and this server does not migrate remote databases. ' +
+      `${conflicts.length ? `Migration conflicts: ${conflicts.join('; ')}. ` : ''}` +
+      `${missing.length ? `Missing: ${missing.join(', ')}. ` : ''}` +
+      `${pending.length ? `Pending migrations: ${pending.join(', ')}. ` : ''}` +
+      'Back up the database, then inspect and run scripts/migrate.js deliberately (see server/README.md).',
     )
   }
 }

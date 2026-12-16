@@ -15,23 +15,36 @@ export class ApiError extends Error {
 
 // Calls the SyncAI API. Resolves with the parsed body (null for 204), or throws ApiError.
 // `getToken` is an async function returning an Entra access token, passed in by the caller.
-export async function apiRequest(path, { method = 'GET', body, getToken, signal } = {}) {
+export async function apiRequest(path, { method = 'GET', body, getToken, signal, timeoutMs = 25_000 } = {}) {
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData
   const headers = { Accept: 'application/json' }
   if (body !== undefined && !isForm) headers['Content-Type'] = 'application/json'
   if (getToken) headers.Authorization = `Bearer ${await getToken()}`
+
+  const ctrl = new AbortController()
+  let timedOut = false
+  const onParentAbort = () => ctrl.abort()
+  if (signal) {
+    if (signal.aborted) ctrl.abort()
+    else signal.addEventListener('abort', onParentAbort, { once: true })
+  }
+  const timer = timeoutMs > 0 ? setTimeout(() => { timedOut = true; ctrl.abort() }, timeoutMs) : null
 
   let res
   try {
     res = await fetch(`${BASE_URL}${path}`, {
       method,
       headers,
-      signal,
+      signal: ctrl.signal,
       body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
     })
   } catch (err) {
+    if (timedOut) throw new ApiError(0, { message: 'Request timed out. Check your connection and try again.', code: 'timeout' })
     if (err.name === 'AbortError') throw err
     throw new ApiError(0)
+  } finally {
+    if (timer) clearTimeout(timer)
+    if (signal) signal.removeEventListener('abort', onParentAbort)
   }
 
   const isJson = res.headers.get('content-type')?.includes('application/json')
@@ -41,15 +54,27 @@ export async function apiRequest(path, { method = 'GET', body, getToken, signal 
 }
 
 // Downloads an authorised binary attachment with bearer token, returning { blob, fileName, contentType }.
-export async function apiDownload(path, { getToken, signal } = {}) {
+export async function apiDownload(path, { getToken, signal, timeoutMs = 30_000 } = {}) {
   const headers = {}
   if (getToken) headers.Authorization = `Bearer ${await getToken()}`
+  const ctrl = new AbortController()
+  let timedOut = false
+  const onParentAbort = () => ctrl.abort()
+  if (signal) {
+    if (signal.aborted) ctrl.abort()
+    else signal.addEventListener('abort', onParentAbort, { once: true })
+  }
+  const timer = timeoutMs > 0 ? setTimeout(() => { timedOut = true; ctrl.abort() }, timeoutMs) : null
   let res
   try {
-    res = await fetch(`${BASE_URL}${path}`, { method: 'GET', headers, signal })
+    res = await fetch(`${BASE_URL}${path}`, { method: 'GET', headers, signal: ctrl.signal })
   } catch (err) {
+    if (timedOut) throw new ApiError(0, { message: 'Download timed out. Try again.', code: 'timeout' })
     if (err.name === 'AbortError') throw err
     throw new ApiError(0)
+  } finally {
+    if (timer) clearTimeout(timer)
+    if (signal) signal.removeEventListener('abort', onParentAbort)
   }
   if (!res.ok) {
     const isJson = res.headers.get('content-type')?.includes('application/json')

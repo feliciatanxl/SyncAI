@@ -6,8 +6,8 @@
 import { RuleError } from './teams.js'
 import { DEFAULT_DB_RETRY, runTransactionBeforeBeginRetry } from './dbRetry.js'
 import {
-  STAGES, URGENCIES, activeBlockers, activeCheckpoints, activeEvidence,
-  caseStage, checkArchive, checkTransition, closureGaps, wouldCreateCheckpointCycle,
+  STAGES, WORKFLOW_STAGES, URGENCIES, activeBlockers, activeCheckpoints, activeEvidence,
+  caseStage, checkArchive, checkCancel, checkReinstate, checkTransition, closureGaps, wouldCreateCheckpointCycle,
 } from './caseRules.js'
 import { validateEvidenceFile } from './evidenceFiles.js'
 import { redact } from './guardrails.js'
@@ -286,6 +286,132 @@ CREATE TABLE IF NOT EXISTS whatsapp_webhook_events (
 CREATE INDEX IF NOT EXISTS wa_webhook_received ON whatsapp_webhook_events (received_at DESC);
 `
 
+export const CASE_SCHEMA_V7 = `
+DO $$
+DECLARE chk_name TEXT;
+BEGIN
+  SELECT c.conname INTO chk_name
+  FROM pg_constraint c
+  JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+  WHERE c.conrelid = 'cases'::regclass AND c.contype = 'c' AND a.attname = 'stage';
+  IF chk_name IS NOT NULL THEN
+    EXECUTE format('ALTER TABLE cases DROP CONSTRAINT %I', chk_name);
+  END IF;
+END $$;
+ALTER TABLE cases ADD CONSTRAINT cases_stage_check CHECK (stage IN ('open', 'in_progress', 'pending_external', 'ready_for_closure', 'closed', 'cancelled'));
+ALTER TABLE cases ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
+ALTER TABLE cases ADD COLUMN IF NOT EXISTS cancelled_by UUID REFERENCES users (id) ON DELETE SET NULL;
+ALTER TABLE cases ADD COLUMN IF NOT EXISTS cancel_reason TEXT;
+ALTER TABLE cases ADD COLUMN IF NOT EXISTS pre_cancel_stage TEXT;
+CREATE INDEX IF NOT EXISTS cases_cancelled ON cases (cancelled_at);
+
+ALTER TABLE case_checkpoints ADD COLUMN IF NOT EXISTS responsible_party TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE case_evidence ADD COLUMN IF NOT EXISTS current_revision INT NOT NULL DEFAULT 1;
+CREATE TABLE IF NOT EXISTS case_evidence_revisions (
+  id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  evidence_id         UUID NOT NULL REFERENCES case_evidence (id) ON DELETE CASCADE,
+  revision_number     INT NOT NULL CHECK (revision_number >= 1),
+  file_name           TEXT NOT NULL,
+  size_label          TEXT NOT NULL DEFAULT '',
+  content_type        TEXT NOT NULL,
+  size_bytes          INT NOT NULL CHECK (size_bytes BETWEEN 1 AND 5242880),
+  sha256              TEXT NOT NULL,
+  data                BYTEA NOT NULL,
+  uploaded_by         TEXT,
+  uploaded_by_id      UUID REFERENCES users (id) ON DELETE SET NULL,
+  uploaded_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  verification_status TEXT NOT NULL DEFAULT 'pending_review',
+  verified_by         TEXT,
+  verified_at         TIMESTAMPTZ,
+  rejected_by         TEXT,
+  rejected_at         TIMESTAMPTZ,
+  rejection_reason    TEXT,
+  replace_reason      TEXT NOT NULL DEFAULT '',
+  UNIQUE (evidence_id, revision_number)
+);
+CREATE INDEX IF NOT EXISTS case_evidence_revisions_ev ON case_evidence_revisions (evidence_id, revision_number DESC);
+INSERT INTO case_evidence_revisions (
+  evidence_id, revision_number, file_name, size_label, content_type, size_bytes, sha256, data,
+  uploaded_by, uploaded_by_id, uploaded_at, verification_status, verified_by, verified_at,
+  rejected_by, rejected_at, rejection_reason, replace_reason
+)
+SELECT e.id, 1, coalesce(e.file_name, 'evidence'), coalesce(e.size, ''), f.content_type, f.size_bytes, f.sha256, f.data,
+       e.uploaded_by, e.uploaded_by_id, coalesce(e.uploaded_at, f.created_at),
+       CASE WHEN e.status IN ('verified', 'rejected') THEN e.status ELSE 'pending_review' END,
+       e.verified_by, e.verified_at, e.rejected_by, e.rejected_at, e.rejection_reason, ''
+FROM case_evidence e
+JOIN case_evidence_files f ON f.evidence_id = e.id
+ON CONFLICT (evidence_id, revision_number) DO NOTHING;
+
+ALTER TABLE case_contacts DROP CONSTRAINT IF EXISTS case_contacts_type_check;
+ALTER TABLE case_contacts ADD CONSTRAINT case_contacts_type_check CHECK (contact_type IN ('resident', 'contractor', 'agency', 'operational'));
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS role_label TEXT NOT NULL DEFAULT '';
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS preferred_channel TEXT NOT NULL DEFAULT 'whatsapp';
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS preferred_language TEXT NOT NULL DEFAULT 'en';
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS deactivated_at TIMESTAMPTZ;
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS deactivated_by UUID REFERENCES users (id) ON DELETE SET NULL;
+ALTER TABLE case_contacts ADD COLUMN IF NOT EXISTS deactivation_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE case_contacts DROP CONSTRAINT IF EXISTS case_contacts_pref_channel_check;
+ALTER TABLE case_contacts ADD CONSTRAINT case_contacts_pref_channel_check CHECK (preferred_channel IN ('whatsapp', 'phone', 'email', 'in_person'));
+ALTER TABLE case_contacts DROP CONSTRAINT IF EXISTS case_contacts_pref_lang_check;
+ALTER TABLE case_contacts ADD CONSTRAINT case_contacts_pref_lang_check CHECK (preferred_language IN ('en', 'zh', 'ms', 'ta'));
+
+ALTER TABLE case_events ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT '';
+ALTER TABLE case_events ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;
+ALTER TABLE case_events ADD COLUMN IF NOT EXISTS updated_by UUID REFERENCES users (id) ON DELETE SET NULL;
+ALTER TABLE case_events ADD COLUMN IF NOT EXISTS updated_by_label TEXT NOT NULL DEFAULT '';
+ALTER TABLE case_events ADD COLUMN IF NOT EXISTS edit_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE case_events ADD COLUMN IF NOT EXISTS revision_count INT NOT NULL DEFAULT 1;
+ALTER TABLE case_events ADD COLUMN IF NOT EXISTS withdrawn_at TIMESTAMPTZ;
+ALTER TABLE case_events ADD COLUMN IF NOT EXISTS withdrawn_by UUID REFERENCES users (id) ON DELETE SET NULL;
+ALTER TABLE case_events ADD COLUMN IF NOT EXISTS withdrawn_by_label TEXT NOT NULL DEFAULT '';
+ALTER TABLE case_events ADD COLUMN IF NOT EXISTS withdraw_reason TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS case_event_revisions (
+  id                   BIGSERIAL PRIMARY KEY,
+  event_id             BIGINT NOT NULL REFERENCES case_events (id) ON DELETE CASCADE,
+  revision_number      INT NOT NULL CHECK (revision_number >= 1),
+  title                TEXT NOT NULL DEFAULT '',
+  summary              TEXT NOT NULL,
+  category             TEXT NOT NULL DEFAULT '',
+  channel              TEXT,
+  direction            TEXT,
+  party                TEXT,
+  outcome              TEXT,
+  follow_up_commitment TEXT,
+  follow_up_due        TIMESTAMPTZ,
+  edited_by            UUID REFERENCES users (id) ON DELETE SET NULL,
+  edited_by_label      TEXT NOT NULL DEFAULT '',
+  edited_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  edit_reason          TEXT NOT NULL DEFAULT '',
+  UNIQUE (event_id, revision_number)
+);
+CREATE INDEX IF NOT EXISTS case_event_revisions_ev ON case_event_revisions (event_id, revision_number DESC);
+
+ALTER TABLE case_whatsapp_messages ADD COLUMN IF NOT EXISTS retry_of_message_id UUID REFERENCES case_whatsapp_messages (id) ON DELETE SET NULL;
+
+CREATE TABLE IF NOT EXISTS case_whatsapp_drafts (
+  id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  case_id            UUID NOT NULL REFERENCES cases (id) ON DELETE CASCADE,
+  contact_id         UUID NOT NULL REFERENCES case_contacts (id) ON DELETE CASCADE,
+  mode               TEXT NOT NULL DEFAULT 'freeform' CHECK (mode IN ('freeform', 'template')),
+  template_name      TEXT,
+  template_language  TEXT,
+  template_variables JSONB NOT NULL DEFAULT '[]',
+  body               TEXT NOT NULL DEFAULT '',
+  updated_by         UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  updated_by_label   TEXT NOT NULL DEFAULT '',
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (case_id, contact_id, updated_by)
+);
+CREATE INDEX IF NOT EXISTS case_wa_drafts_case_user ON case_whatsapp_drafts (case_id, updated_by);
+`
+
 export const CHANNELS = ['Phone', 'Email', 'SMS', 'In person', 'WhatsApp (manual)', 'Teams (manual)', 'Telegram (manual)']
 export const CATEGORIES = ['Inspection', 'Maintenance', 'Resident Feedback', 'Contractor', 'Admin', 'Cleaning', 'Horticulture']
 export const PARTY_TYPES = ['resident', 'contractor', 'agency', 'internal']
@@ -293,9 +419,9 @@ export const CHECKPOINT_KINDS = ['inspection', 'resident', 'contractor', 'appoin
 export const EVIDENCE_TYPES = ['Photo', 'Document', 'Report', 'Inspection Report', 'Completion Record', 'Resident Acknowledgement']
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const STAGE_LABEL = { open: 'Open', in_progress: 'In progress', pending_external: 'Blocked', ready_for_closure: 'Closure ready', closed: 'Closed & audited' }
+const STAGE_LABEL = { open: 'Open', in_progress: 'In progress', pending_external: 'Blocked', ready_for_closure: 'Closure ready', closed: 'Closed & audited', cancelled: 'Cancelled' }
 const URGENCY_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' }
-const ARCHIVED_MODES = ['active', 'archived', 'all']
+const ARCHIVED_MODES = ['active', 'archived', 'cancelled', 'all']
 
 const MANAGED_TEAMS = `SELECT team_id FROM team_memberships WHERE user_id = $1 AND kind = 'manager'`
 const SCOPE = {
@@ -310,6 +436,8 @@ const scopeOf = (user) => {
 const CASE_COLUMNS = `c.id, c.number, c.title, c.category, c.stage, c.team_id AS "teamId", c.owner_id AS "ownerId",
   c.estate, c.block, c.location AS unit, c.urgency, c.description, c.deadline, c.follow_up_due AS "followUpDue",
   c.version, c.archived_at AS "archivedAt", c.archive_reason AS "archiveReason",
+  c.cancelled_at AS "cancelledAt", c.cancelled_by AS "cancelledBy", c.cancel_reason AS "cancelReason",
+  c.pre_cancel_stage AS "preCancelStage",
   c.created_at AS "createdAt", c.updated_at AS "updatedAt"`
 
 const CREATE_TEAMS = `
@@ -368,6 +496,7 @@ function assertManager(user, message = 'Only an active manager can perform this 
 
 function assertEditable(kase) {
   if (kase.archivedAt) throw new RuleError(409, 'case_archived', 'Restore this archived case before modifying it.')
+  if (kase.cancelledAt || caseStage(kase) === 'cancelled') throw new RuleError(409, 'case_cancelled', 'Reinstate this cancelled case before modifying it.')
   if (caseStage(kase) === 'closed') throw new RuleError(409, 'case_closed', 'Closed cases cannot be modified directly.')
 }
 
@@ -408,28 +537,49 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
   async function hydrate(db, rows, { summaryOnly = false } = {}) {
     if (!rows.length) return []
     const ids = rows.map((r) => r.id)
-    const q = async (sql) => (await db.query(sql, [ids])).rows
+    const q = async (sql, params = [ids]) => (await db.query(sql, params)).rows
     const contacts = await q(
-      `SELECT id, case_id AS "caseId", name, contact_type AS "contactType"
+      `SELECT id, case_id AS "caseId", name, contact_type AS "contactType", active
        FROM case_contacts WHERE case_id = ANY($1)
-       ORDER BY CASE contact_type WHEN 'resident' THEN 0 WHEN 'contractor' THEN 1 ELSE 2 END, created_at, id`,
+       ORDER BY active DESC, CASE contact_type WHEN 'resident' THEN 0 WHEN 'contractor' THEN 1 WHEN 'agency' THEN 2 ELSE 3 END, created_at, id`,
     )
     const blockers = await q(`SELECT id, case_id AS "caseId", title, responsible_party AS "responsibleParty", party_type AS "partyType",
       due, resolved, recorded_at AS "recordedAt", resolved_at AS "resolvedAt", suggested_action AS "suggestedAction",
       resolution_note AS "resolutionNote", withdrawn_at AS "withdrawnAt", withdraw_reason AS "withdrawReason"
       FROM case_blockers WHERE case_id = ANY($1) ORDER BY recorded_at, id`)
-    const checkpoints = await q(`SELECT id, case_id AS "caseId", kind, title, due, completed, completed_at AS "completedAt",
+    const checkpoints = await q(`SELECT id, case_id AS "caseId", kind, title, responsible_party AS "responsibleParty", due, completed, completed_at AS "completedAt",
       required_for_closure AS "requiredForClosure", requires_manager AS "requiresManager",
       depends_on_id AS "dependsOnId", completion_notes AS "completionNotes",
       withdrawn_at AS "withdrawnAt", withdraw_reason AS "withdrawReason"
       FROM case_checkpoints WHERE case_id = ANY($1) ORDER BY position, created_at, id`)
     const evidence = await q(`SELECT e.id, e.case_id AS "caseId", e.title, e.description, e.file_name AS "fileName", e.type, e.size,
       e.mime_type AS "mimeType", e.size_bytes AS "sizeBytes", e.status, e.required_for_closure AS "requiredForClosure",
+      e.current_revision AS "currentRevision",
       e.uploaded_at AS "uploadedAt", e.uploaded_by AS "uploadedBy", e.verified_by AS "verifiedBy", e.verified_at AS "verifiedAt",
       e.rejected_by AS "rejectedBy", e.rejected_at AS "rejectedAt", e.rejection_reason AS "rejectionReason",
       e.withdrawn_at AS "withdrawnAt", e.withdraw_reason AS "withdrawReason",
       EXISTS (SELECT 1 FROM case_evidence_files f WHERE f.evidence_id = e.id) AS "hasFile"
       FROM case_evidence e WHERE e.case_id = ANY($1) ORDER BY e.title, e.id`)
+
+    const evidenceRevMap = new Map()
+    if (!summaryOnly && evidence.length) {
+      const evIds = evidence.map((e) => e.id)
+      const evRevs = await q(
+        `SELECT id, evidence_id AS "evidenceId", revision_number AS "revisionNumber",
+                file_name AS "fileName", size_label AS "sizeLabel", content_type AS "contentType",
+                size_bytes AS "sizeBytes", uploaded_by AS "uploadedBy", uploaded_at AS "uploadedAt",
+                verification_status AS "verificationStatus", verified_by AS "verifiedBy", verified_at AS "verifiedAt",
+                rejected_by AS "rejectedBy", rejected_at AS "rejectedAt", rejection_reason AS "rejectionReason",
+                replace_reason AS "replaceReason"
+         FROM case_evidence_revisions WHERE evidence_id = ANY($1) ORDER BY revision_number DESC`,
+        [evIds],
+      )
+      for (const rev of evRevs) {
+        const list = evidenceRevMap.get(rev.evidenceId) ?? []
+        list.push(rev)
+        evidenceRevMap.set(rev.evidenceId, list)
+      }
+    }
 
     // WhatsApp messages and phone numbers are NEVER hydrated into general case list responses; only aggregate counts load here.
     const waStats = await q(`SELECT case_id AS "caseId",
@@ -443,17 +593,39 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
     let events = []
     let history = []
     let summaryCounts = []
+    const eventRevMap = new Map()
     if (summaryOnly) {
       events = await q(`SELECT DISTINCT ON (case_id) id::text AS id, case_id AS "caseId", at, kind, type, title, summary, source, actor_label AS actor
-        FROM case_events WHERE case_id = ANY($1) AND kind = 'timeline' ORDER BY case_id, at DESC, id DESC`)
+        FROM case_events WHERE case_id = ANY($1) AND kind = 'timeline' AND withdrawn_at IS NULL ORDER BY case_id, at DESC, id DESC`)
       summaryCounts = await q(`SELECT case_id AS "caseId",
         count(*) FILTER (WHERE kind = 'timeline')::int AS "timelineCount",
         count(*) FILTER (WHERE kind = 'communication')::int AS "communicationsCount"
-        FROM case_events WHERE case_id = ANY($1) GROUP BY case_id`)
+        FROM case_events WHERE case_id = ANY($1) AND withdrawn_at IS NULL GROUP BY case_id`)
     } else {
-      events = await q(`SELECT id::text AS id, case_id AS "caseId", at, kind, type, title, summary, source, channel, direction, party,
-        outcome, follow_up_commitment AS "followUpCommitment", follow_up_due AS "followUpDue", actor_label AS actor
+      events = await q(`SELECT id::text AS id, case_id AS "caseId", at, kind, type, title, summary, category, source, channel, direction, party,
+        contact_id AS "contactId", outcome, follow_up_commitment AS "followUpCommitment", follow_up_due AS "followUpDue",
+        actor_id AS "actorId", actor_label AS actor, updated_at AS "updatedAt", updated_by_label AS "updatedByLabel",
+        edit_reason AS "editReason", revision_count AS "revisionCount",
+        withdrawn_at AS "withdrawnAt", withdrawn_by_label AS "withdrawnByLabel", withdraw_reason AS "withdrawReason"
         FROM case_events WHERE case_id = ANY($1) ORDER BY at, id`)
+      if (events.length) {
+        const evNumIds = events.map((e) => Number(e.id)).filter((n) => Number.isFinite(n))
+        if (evNumIds.length) {
+          const evRevs = await q(
+            `SELECT id::text AS id, event_id::text AS "eventId", revision_number AS "revisionNumber",
+                    title, summary, category, channel, direction, party, outcome,
+                    follow_up_commitment AS "followUpCommitment", follow_up_due AS "followUpDue",
+                    edited_by_label AS "editedByLabel", edited_at AS "editedAt", edit_reason AS "editReason"
+             FROM case_event_revisions WHERE event_id = ANY($1) ORDER BY revision_number DESC`,
+            [evNumIds],
+          )
+          for (const rev of evRevs) {
+            const list = eventRevMap.get(rev.eventId) ?? []
+            list.push(rev)
+            eventRevMap.set(rev.eventId, list)
+          }
+        }
+      }
       history = await q(`SELECT id::text AS id, case_id AS "caseId", at, actor_label AS actor, action, field, before_value AS before,
         after_value AS after, reason FROM case_history WHERE case_id = ANY($1) AND field IS NOT NULL ORDER BY id`)
     }
@@ -465,13 +637,14 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
     return rows.map((r) => {
       const ev = of(events, r.id)
       const caseContacts = of(contacts, r.id)
-      const firstContact = caseContacts[0] ?? null
+      const activeContacts = caseContacts.filter((c) => c.active !== false)
+      const firstContact = activeContacts[0] ?? caseContacts[0] ?? null
       const wa = waByCase.get(r.id)
       const cnt = cntByCase.get(r.id)
       return {
         ...r,
         resident: firstContact ? { name: firstContact.name } : null,
-        contactCount: caseContacts.length,
+        contactCount: activeContacts.length,
         whatsappUnreadCount: wa?.whatsappUnreadCount ?? 0,
         whatsappAlertCount: wa?.whatsappAlertCount ?? 0,
         whatsappUnackedCount: wa?.whatsappUnackedCount ?? 0,
@@ -485,14 +658,31 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         taskRefs: [],
         blockers: of(blockers, r.id),
         checkpoints: of(checkpoints, r.id),
-        evidence: of(evidence, r.id),
+        evidence: of(evidence, r.id).map((item) => ({
+          ...item,
+          ...(summaryOnly ? {} : { revisions: evidenceRevMap.get(item.id) ?? [] }),
+        })),
         timeline: summaryOnly
           ? ev.map(({ id, at, type, title, summary, source, actor }) => ({ id, at, type, title, summary, source, actor }))
-          : ev.filter((e) => e.kind === 'timeline').map(({ id, at, type, title, summary, source, actor }) => ({ id, at, type, title, summary, source, actor })),
+          : ev.filter((e) => e.kind === 'timeline').map(({
+            id, at, type, title, summary, category, source, actor, actorId,
+            updatedAt, updatedByLabel, editReason, revisionCount, withdrawnAt, withdrawnByLabel, withdrawReason,
+          }) => ({
+            id, at, type, title, summary, category: category || '', source, actor, actorId,
+            updatedAt, updatedByLabel, editReason, revisionCount: revisionCount ?? 1,
+            withdrawnAt, withdrawnByLabel, withdrawReason,
+            revisions: eventRevMap.get(id) ?? [],
+          })),
         communications: summaryOnly
           ? []
-          : ev.filter((e) => e.kind === 'communication').map(({ id, at, channel, direction, party, summary, outcome, followUpCommitment, followUpDue, actor }) => ({
-            id, at, channel, direction, party, summary, outcome, followUpCommitment, followUpDue, actor,
+          : ev.filter((e) => e.kind === 'communication').map(({
+            id, at, channel, direction, party, contactId, summary, outcome, followUpCommitment, followUpDue, actor, actorId,
+            updatedAt, updatedByLabel, editReason, revisionCount, withdrawnAt, withdrawnByLabel, withdrawReason,
+          }) => ({
+            id, at, channel, direction, party, contactId: contactId ?? null, summary, outcome, followUpCommitment, followUpDue, actor, actorId,
+            updatedAt, updatedByLabel, editReason, revisionCount: revisionCount ?? 1,
+            withdrawnAt, withdrawnByLabel, withdrawReason,
+            revisions: eventRevMap.get(id) ?? [],
           })),
         history: summaryOnly
           ? []
@@ -526,17 +716,28 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
     await recordAdminActivity(db, caseId, user, action)
   }
 
-  function change(user, id, fn, { allowClosed = false, allowArchived = false } = {}) {
+  function change(user, id, fn, { allowClosed = false, allowArchived = false, allowCancelled = false } = {}) {
     const scope = scopeOf(user)
     return transaction(async (db) => {
       const row = (await db.query(`SELECT ${CASE_COLUMNS} FROM cases c WHERE c.id = $2 AND ${scope} FOR UPDATE OF c`, [user.id, id])).rows[0]
       if (!row) throw new RuleError(404, 'case_not_found', 'Case not found.')
       const [kase] = await hydrate(db, [row])
       if (!allowArchived && kase.archivedAt) throw new RuleError(409, 'case_archived', 'Restore this archived case before modifying it.')
+      if (!allowCancelled && (kase.cancelledAt || caseStage(kase) === 'cancelled')) {
+        throw new RuleError(409, 'case_cancelled', 'Reinstate this cancelled case before modifying it.')
+      }
       if (!allowClosed && caseStage(kase) === 'closed') throw new RuleError(409, 'case_closed', 'Closed cases cannot be modified directly.')
       await fn(db, kase)
       await db.query('UPDATE cases SET version = version + 1, updated_at = now() WHERE id = $1', [id])
-      const fresh = (await db.query(`SELECT ${CASE_COLUMNS}, coalesce(archiver.display_name, archiver.email) AS "archivedByName" FROM cases c LEFT JOIN users archiver ON archiver.id = c.archived_by WHERE c.id = $1`, [id])).rows
+      const fresh = (await db.query(
+        `SELECT ${CASE_COLUMNS}, coalesce(archiver.display_name, archiver.email) AS "archivedByName",
+                coalesce(canceller.display_name, canceller.email) AS "cancelledByName"
+         FROM cases c
+         LEFT JOIN users archiver ON archiver.id = c.archived_by
+         LEFT JOIN users canceller ON canceller.id = c.cancelled_by
+         WHERE c.id = $1`,
+        [id],
+      )).rows
       return (await hydrate(db, fresh))[0]
     })
   }
@@ -558,13 +759,17 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
     const scope = scopeOf(user)
     const archiveWhere = archived === 'archived'
       ? 'c.archived_at IS NOT NULL'
-      : archived === 'all'
-        ? 'true'
-        : 'c.archived_at IS NULL'
+      : archived === 'cancelled'
+        ? "c.archived_at IS NULL AND (c.cancelled_at IS NOT NULL OR c.stage = 'cancelled')"
+        : archived === 'all'
+          ? 'true'
+          : "c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage <> 'cancelled'"
     const rows = (await db.query(
-      `SELECT ${CASE_COLUMNS}, coalesce(archiver.display_name, archiver.email) AS "archivedByName"
+      `SELECT ${CASE_COLUMNS}, coalesce(archiver.display_name, archiver.email) AS "archivedByName",
+              coalesce(canceller.display_name, canceller.email) AS "cancelledByName"
        FROM cases c
        LEFT JOIN users archiver ON archiver.id = c.archived_by
+       LEFT JOIN users canceller ON canceller.id = c.cancelled_by
        WHERE ${scope} AND ${archiveWhere}
        ORDER BY c.deadline NULLS LAST, c.number`,
       [user.id],
@@ -627,10 +832,33 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         [user.id],
       )).rows[0].n
 
+      const cancelledCount = (await pool.query(
+        `SELECT count(*)::int AS n FROM cases c WHERE ${scope} AND c.archived_at IS NULL AND (c.cancelled_at IS NOT NULL OR c.stage = 'cancelled')`,
+        [user.id],
+      )).rows[0].n
+
+      const workloadByOfficer = (await pool.query(
+        `SELECT c.owner_id AS "ownerId",
+                count(*)::int AS "activeCases",
+                count(*) FILTER (WHERE c.urgency = 'critical')::int AS "criticalCases",
+                count(*) FILTER (WHERE c.deadline IS NOT NULL AND c.deadline < now())::int AS "overdueCases",
+                count(*) FILTER (WHERE c.stage = 'pending_external' OR EXISTS (
+                  SELECT 1 FROM case_blockers b WHERE b.case_id = c.id AND NOT b.resolved AND b.withdrawn_at IS NULL
+                ))::int AS "blockedCases"
+         FROM cases c
+         WHERE ${scope}
+           AND c.archived_at IS NULL
+           AND c.cancelled_at IS NULL
+           AND c.stage NOT IN ('closed', 'cancelled')
+         GROUP BY c.owner_id`,
+        [user.id],
+      )).rows
+
       const unmatchedWhatsappCount = (await pool.query(
         `SELECT count(*)::int AS n FROM case_whatsapp_messages m
          WHERE m.match_status = 'unmatched'
-           AND EXISTS (SELECT 1 FROM unnest(m.candidate_case_ids) cid JOIN cases c ON c.id = cid WHERE ${scope} AND c.archived_at IS NULL)`,
+           AND EXISTS (SELECT 1 FROM unnest(m.candidate_case_ids) cid JOIN cases c ON c.id = cid
+                       WHERE ${scope} AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage <> 'cancelled')`,
         [user.id],
       )).rows[0].n
 
@@ -658,6 +886,8 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       return {
         cases,
         archivedCount,
+        cancelledCount,
+        workloadByOfficer,
         unmatchedWhatsappCount,
         whatsappStatus: whatsapp
           ? whatsapp.getPublicStatus()
@@ -684,8 +914,11 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
     async get(user, id) {
       const scope = scopeOf(user)
       const rows = (await pool.query(
-        `SELECT ${CASE_COLUMNS}, coalesce(archiver.display_name, archiver.email) AS "archivedByName"
-         FROM cases c LEFT JOIN users archiver ON archiver.id = c.archived_by
+        `SELECT ${CASE_COLUMNS}, coalesce(archiver.display_name, archiver.email) AS "archivedByName",
+                coalesce(canceller.display_name, canceller.email) AS "cancelledByName"
+         FROM cases c
+         LEFT JOIN users archiver ON archiver.id = c.archived_by
+         LEFT JOIN users canceller ON canceller.id = c.cancelled_by
          WHERE c.id = $2 AND ${scope}`,
         [user.id, id],
       )).rows
@@ -713,7 +946,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         await db.query('SELECT pg_advisory_xact_lock(727002)')
         if (requestId) {
           const existing = (await db.query(
-            `SELECT ${CASE_COLUMNS}, NULL::text AS "archivedByName" FROM cases c WHERE c.created_by = $1 AND c.client_request_id = $2`,
+            `SELECT ${CASE_COLUMNS}, NULL::text AS "archivedByName", NULL::text AS "cancelledByName" FROM cases c WHERE c.created_by = $1 AND c.client_request_id = $2`,
             [user.id, requestId],
           )).rows
           if (existing.length) return { ...(await hydrate(db, existing))[0], deduplicated: true }
@@ -738,7 +971,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
           [id, `Created in ${team.name}.`, user.id, actorLabel(user)],
         )
         await audit(db, id, user, 'case_created', { field: 'stage', before: null, after: 'open', reason: 'Case created' })
-        const rows = (await db.query(`SELECT ${CASE_COLUMNS}, NULL::text AS "archivedByName" FROM cases c WHERE c.id = $1`, [id])).rows
+        const rows = (await db.query(`SELECT ${CASE_COLUMNS}, NULL::text AS "archivedByName", NULL::text AS "cancelledByName" FROM cases c WHERE c.id = $1`, [id])).rows
         return (await hydrate(db, rows))[0]
       })
     },
@@ -886,22 +1119,153 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       }, { allowClosed: true, allowArchived: true })
     },
 
+    cancel(user, id, body) {
+      assertManager(user, 'Only a manager can cancel or void cases.')
+      const reason = text(body?.reason, 'reason', 500)
+      return change(user, id, async (db, kase) => {
+        assertVersion(kase, body?.expectedVersion)
+        const check = checkCancel(kase, user.role)
+        if (check.status !== 200) throw new RuleError(check.status, check.code || 'cancel_refused', check.message)
+        const prevStage = caseStage(kase)
+        await db.query(
+          `UPDATE cases
+           SET pre_cancel_stage = $2, stage = 'cancelled', cancelled_at = now(), cancelled_by = $3, cancel_reason = $4
+           WHERE id = $1`,
+          [kase.id, prevStage, user.id, reason],
+        )
+        await db.query(
+          `INSERT INTO case_events (case_id, kind, type, title, summary, source, actor_id, actor_label)
+           VALUES ($1, 'timeline', 'update', 'Case cancelled', $2, 'Case Action Centre', $3, $4)`,
+          [kase.id, `Case cancelled: ${reason}`, user.id, actorLabel(user)],
+        )
+        await audit(db, kase.id, user, 'cancelled', { field: 'stage', before: prevStage, after: 'cancelled', reason })
+      })
+    },
+
+    reinstate(user, id, body) {
+      assertManager(user, 'Only a manager can reinstate cancelled cases.')
+      const reason = text(body?.reason, 'reason', 500)
+      return change(user, id, async (db, kase) => {
+        assertVersion(kase, body?.expectedVersion)
+        const check = checkReinstate(kase, user.role)
+        if (check.status !== 200) throw new RuleError(check.status, check.code || 'reinstate_refused', check.message)
+        let targetStage = WORKFLOW_STAGES.includes(kase.preCancelStage) && kase.preCancelStage !== 'closed'
+          ? kase.preCancelStage
+          : 'in_progress'
+        if (activeBlockers(kase).length > 0) targetStage = 'pending_external'
+        else if (targetStage === 'ready_for_closure' && closureGaps(kase).length > 0) targetStage = 'in_progress'
+        await db.query(
+          `UPDATE cases
+           SET stage = $2, cancelled_at = NULL, cancelled_by = NULL, cancel_reason = NULL, pre_cancel_stage = NULL
+           WHERE id = $1`,
+          [kase.id, targetStage],
+        )
+        await db.query(
+          `INSERT INTO case_events (case_id, kind, type, title, summary, source, actor_id, actor_label)
+           VALUES ($1, 'timeline', 'update', 'Case reinstated', $2, 'Case Action Centre', $3, $4)`,
+          [kase.id, `Case reinstated to ${STAGE_LABEL[targetStage] ?? targetStage}: ${reason}`, user.id, actorLabel(user)],
+        )
+        await audit(db, kase.id, user, 'reinstated', { field: 'stage', before: 'cancelled', after: targetStage, reason })
+      }, { allowCancelled: true })
+    },
+
     addNote(user, id, body) {
       const note = text(body?.text, 'text', 2000)
+      const title = text(body?.title, 'title', 160, { optional: true }) || 'Progress note'
+      const category = text(body?.category, 'category', 60, { optional: true })
       return change(user, id, async (db, kase) => {
         const ev = (await db.query(
-          `INSERT INTO case_events (case_id, kind, type, title, summary, source, actor_id, actor_label)
-           VALUES ($1, 'timeline', 'update', 'Progress note', $2, 'Manual note', $3, $4) RETURNING id::text`,
-          [kase.id, note, user.id, actorLabel(user)],
+          `INSERT INTO case_events (case_id, kind, type, title, summary, category, source, actor_id, actor_label, revision_count)
+           VALUES ($1, 'timeline', 'update', $2, $3, $4, 'Manual note', $5, $6, 1) RETURNING id::text`,
+          [kase.id, title, note, category, user.id, actorLabel(user)],
         )).rows[0]
+        await db.query(
+          `INSERT INTO case_event_revisions (event_id, revision_number, title, summary, category, edited_by, edited_by_label, edit_reason)
+           VALUES ($1, 1, $2, $3, $4, $5, $6, 'Initial note')`,
+          [Number(ev.id), title, note, category, user.id, actorLabel(user)],
+        )
         await audit(db, kase.id, user, 'note_added', { after: `event ${ev.id}` })
       }, { allowClosed: true })
+    },
+
+    updateNote(user, id, eventId, body) {
+      if (!/^\d+$/.test(String(eventId ?? ''))) throw new RuleError(404, 'note_not_found', 'Note not found.')
+      const note = text(body?.text, 'text', 2000)
+      const hasTitle = Boolean(body && Object.hasOwn(body, 'title'))
+      const nextTitle = hasTitle ? (text(body.title, 'title', 160, { optional: true }) || 'Progress note') : undefined
+      const hasCategory = Boolean(body && Object.hasOwn(body, 'category'))
+      const nextCategory = hasCategory ? text(body.category, 'category', 60, { optional: true }) : undefined
+      const reasonInput = text(body?.reason, 'reason', 500, { optional: true })
+      return change(user, id, async (db, kase) => {
+        const ev = kase.timeline.find((t) => String(t.id) === String(eventId))
+        if (!ev || ev.source !== 'Manual note') throw new RuleError(404, 'note_not_found', 'Editable case note not found.')
+        if (ev.withdrawnAt) throw new RuleError(409, 'note_withdrawn', 'Withdrawn notes cannot be edited.')
+        const isAuthor = ev.actorId && ev.actorId === user.id
+        if (user.role !== 'manager' && !isAuthor) {
+          throw new RuleError(403, 'not_note_author', 'Officers can only edit notes they created.')
+        }
+        if ((user.role === 'manager' && !isAuthor) && !reasonInput) {
+          throw new RuleError(400, 'reason_required', 'Managers must record a correction reason when editing another officer’s note.')
+        }
+        const editReason = reasonInput || 'Author correction'
+        const revCount = (await db.query('SELECT count(*)::int AS n FROM case_event_revisions WHERE event_id = $1', [Number(ev.id)])).rows[0].n
+        if (revCount === 0) {
+          await db.query(
+            `INSERT INTO case_event_revisions (event_id, revision_number, title, summary, category, edited_by, edited_by_label, edited_at, edit_reason)
+             VALUES ($1, 1, $2, $3, $4, $5, $6, $7, 'Initial note')`,
+            [Number(ev.id), ev.title || 'Progress note', ev.summary, ev.category || '', ev.actorId ?? null, ev.actor || '', ev.at],
+          )
+        }
+        const prevRev = Math.max(1, ev.revisionCount || 1, revCount)
+        const nextRev = prevRev + 1
+        const finalTitle = nextTitle ?? ev.title ?? 'Progress note'
+        const finalCategory = hasCategory ? nextCategory : (ev.category || '')
+        await db.query(
+          `INSERT INTO case_event_revisions (event_id, revision_number, title, summary, category, edited_by, edited_by_label, edit_reason)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [Number(ev.id), nextRev, finalTitle, note, finalCategory, user.id, actorLabel(user), editReason],
+        )
+        await db.query(
+          `UPDATE case_events
+           SET title = $2, summary = $3, category = $4, updated_at = now(), updated_by = $5, updated_by_label = $6,
+               edit_reason = $7, revision_count = $8
+           WHERE id = $1`,
+          [Number(ev.id), finalTitle, note, finalCategory, user.id, actorLabel(user), editReason, nextRev],
+        )
+        await audit(db, kase.id, user, 'note_updated', {
+          field: 'Case note', before: `Revision ${prevRev}`, after: `Revision ${nextRev}`, reason: editReason,
+        })
+      })
+    },
+
+    withdrawNote(user, id, eventId, body) {
+      if (!/^\d+$/.test(String(eventId ?? ''))) throw new RuleError(404, 'note_not_found', 'Note not found.')
+      const reason = text(body?.reason, 'reason', 500)
+      return change(user, id, async (db, kase) => {
+        const ev = kase.timeline.find((t) => String(t.id) === String(eventId))
+        if (!ev || ev.source !== 'Manual note') throw new RuleError(404, 'note_not_found', 'Editable case note not found.')
+        if (ev.withdrawnAt) throw new RuleError(409, 'already_withdrawn', 'This note is already withdrawn.')
+        const isAuthor = ev.actorId && ev.actorId === user.id
+        if (user.role !== 'manager' && !isAuthor) {
+          throw new RuleError(403, 'not_note_author', 'Officers can only withdraw notes they created.')
+        }
+        await db.query(
+          `UPDATE case_events
+           SET withdrawn_at = now(), withdrawn_by = $2, withdrawn_by_label = $3, withdraw_reason = $4
+           WHERE id = $1`,
+          [Number(ev.id), user.id, actorLabel(user), reason],
+        )
+        await audit(db, kase.id, user, 'note_withdrawn', {
+          field: 'Case note', before: 'Active note', after: 'Withdrawn', reason,
+        })
+      })
     },
 
     logCommunication(user, id, body) {
       if (!CHANNELS.includes(body?.channel)) throw new RuleError(400, 'invalid_input', `channel must be one of ${CHANNELS.join(', ')}.`)
       if (!['inbound', 'outbound'].includes(body?.direction)) throw new RuleError(400, 'invalid_input', 'direction must be inbound or outbound.')
       const party = text(body?.party, 'party', 120)
+      const contactId = uuidOrNull(body?.contactId, 'contactId', { optional: true })
       const summary = text(body?.summary, 'summary', 2000)
       const outcome = text(body?.outcome, 'outcome', 80, { optional: true }) || null
       const followUpCommitment = text(body?.followUpCommitment, 'followUpCommitment', 200, { optional: true }) || null
@@ -910,11 +1274,20 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       const createFollowUpCheckpoint = bool(body?.createFollowUpCheckpoint, 'createFollowUpCheckpoint', false)
 
       return change(user, id, async (db, kase) => {
+        if (contactId) {
+          const exists = (await db.query('SELECT 1 FROM case_contacts WHERE id = $1 AND case_id = $2', [contactId, kase.id])).rows[0]
+          if (!exists) throw new RuleError(404, 'contact_not_found', 'Contact not found on this case.')
+        }
         const ev = (await db.query(
-          `INSERT INTO case_events (case_id, kind, type, summary, channel, direction, party, outcome, follow_up_commitment, follow_up_due, actor_id, actor_label)
-           VALUES ($1, 'communication', 'communication', $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id::text`,
-          [kase.id, summary, body.channel, body.direction, party, outcome, followUpCommitment, followUpDue, user.id, actorLabel(user)],
+          `INSERT INTO case_events (case_id, kind, type, summary, channel, direction, party, contact_id, outcome, follow_up_commitment, follow_up_due, actor_id, actor_label, revision_count)
+           VALUES ($1, 'communication', 'communication', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1) RETURNING id::text`,
+          [kase.id, summary, body.channel, body.direction, party, contactId, outcome, followUpCommitment, followUpDue, user.id, actorLabel(user)],
         )).rows[0]
+        await db.query(
+          `INSERT INTO case_event_revisions (event_id, revision_number, summary, channel, direction, party, outcome, follow_up_commitment, follow_up_due, edited_by, edited_by_label, edit_reason)
+           VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'Initial communication log')`,
+          [Number(ev.id), summary, body.channel, body.direction, party, outcome, followUpCommitment, followUpDue, user.id, actorLabel(user)],
+        )
 
         if (resolveCheckpointId) {
           const cp = kase.checkpoints.find((x) => x.id === resolveCheckpointId && !x.withdrawnAt)
@@ -943,6 +1316,90 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         }
         await audit(db, kase.id, user, 'communication_logged', { after: `event ${ev.id}` })
       }, { allowClosed: true })
+    },
+
+    updateCommunication(user, id, eventId, body) {
+      if (!/^\d+$/.test(String(eventId ?? ''))) throw new RuleError(404, 'communication_not_found', 'Communication log not found.')
+      const reason = text(body?.reason, 'reason', 500)
+      if (Object.hasOwn(body ?? {}, 'channel') && !CHANNELS.includes(body.channel)) {
+        throw new RuleError(400, 'invalid_input', `channel must be one of ${CHANNELS.join(', ')}.`)
+      }
+      if (Object.hasOwn(body ?? {}, 'direction') && !['inbound', 'outbound'].includes(body.direction)) {
+        throw new RuleError(400, 'invalid_input', 'direction must be inbound or outbound.')
+      }
+      const nextParty = Object.hasOwn(body ?? {}, 'party') ? text(body.party, 'party', 120) : undefined
+      const nextSummary = Object.hasOwn(body ?? {}, 'summary') ? text(body.summary, 'summary', 2000) : undefined
+      const nextOutcome = Object.hasOwn(body ?? {}, 'outcome') ? (text(body.outcome, 'outcome', 80, { optional: true }) || null) : undefined
+      const nextCommitment = Object.hasOwn(body ?? {}, 'followUpCommitment')
+        ? (text(body.followUpCommitment, 'followUpCommitment', 200, { optional: true }) || null)
+        : undefined
+      const nextDue = Object.hasOwn(body ?? {}, 'followUpDue') ? when(body.followUpDue, 'followUpDue', { optional: true }) : undefined
+      return change(user, id, async (db, kase) => {
+        const ev = kase.communications.find((c) => String(c.id) === String(eventId))
+        if (!ev) throw new RuleError(404, 'communication_not_found', 'Communication log not found.')
+        if (ev.withdrawnAt) throw new RuleError(409, 'communication_voided', 'Voided communication logs cannot be edited.')
+        const isAuthor = ev.actorId && ev.actorId === user.id
+        if (user.role !== 'manager' && !isAuthor) {
+          throw new RuleError(403, 'not_comm_author', 'Officers can only correct communication logs they created.')
+        }
+        const revCount = (await db.query('SELECT count(*)::int AS n FROM case_event_revisions WHERE event_id = $1', [Number(ev.id)])).rows[0].n
+        if (revCount === 0) {
+          await db.query(
+            `INSERT INTO case_event_revisions (event_id, revision_number, summary, channel, direction, party, outcome, follow_up_commitment, follow_up_due, edited_by, edited_by_label, edited_at, edit_reason)
+             VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'Initial communication log')`,
+            [Number(ev.id), ev.summary, ev.channel, ev.direction, ev.party, ev.outcome ?? null, ev.followUpCommitment ?? null, ev.followUpDue ?? null, ev.actorId ?? null, ev.actor || '', ev.at],
+          )
+        }
+        const prevRev = Math.max(1, ev.revisionCount || 1, revCount)
+        const nextRev = prevRev + 1
+        const channel = Object.hasOwn(body ?? {}, 'channel') ? body.channel : ev.channel
+        const direction = Object.hasOwn(body ?? {}, 'direction') ? body.direction : ev.direction
+        const party = nextParty ?? ev.party
+        const summary = nextSummary ?? ev.summary
+        const outcome = nextOutcome !== undefined ? nextOutcome : (ev.outcome ?? null)
+        const commitment = nextCommitment !== undefined ? nextCommitment : (ev.followUpCommitment ?? null)
+        const due = nextDue !== undefined ? nextDue : (ev.followUpDue ?? null)
+
+        await db.query(
+          `INSERT INTO case_event_revisions (event_id, revision_number, summary, channel, direction, party, outcome, follow_up_commitment, follow_up_due, edited_by, edited_by_label, edit_reason)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+          [Number(ev.id), nextRev, summary, channel, direction, party, outcome, commitment, due, user.id, actorLabel(user), reason],
+        )
+        await db.query(
+          `UPDATE case_events
+           SET channel = $2, direction = $3, party = $4, summary = $5, outcome = $6,
+               follow_up_commitment = $7, follow_up_due = $8,
+               updated_at = now(), updated_by = $9, updated_by_label = $10, edit_reason = $11, revision_count = $12
+           WHERE id = $1`,
+          [Number(ev.id), channel, direction, party, summary, outcome, commitment, due, user.id, actorLabel(user), reason, nextRev],
+        )
+        await audit(db, kase.id, user, 'communication_updated', {
+          field: 'Communication log', before: `Revision ${prevRev}`, after: `Revision ${nextRev}`, reason,
+        })
+      })
+    },
+
+    voidCommunication(user, id, eventId, body) {
+      if (!/^\d+$/.test(String(eventId ?? ''))) throw new RuleError(404, 'communication_not_found', 'Communication log not found.')
+      const reason = text(body?.reason, 'reason', 500)
+      return change(user, id, async (db, kase) => {
+        const ev = kase.communications.find((c) => String(c.id) === String(eventId))
+        if (!ev) throw new RuleError(404, 'communication_not_found', 'Communication log not found.')
+        if (ev.withdrawnAt) throw new RuleError(409, 'already_voided', 'This communication log is already voided.')
+        const isAuthor = ev.actorId && ev.actorId === user.id
+        if (user.role !== 'manager' && !isAuthor) {
+          throw new RuleError(403, 'not_comm_author', 'Officers can only void communication logs they created.')
+        }
+        await db.query(
+          `UPDATE case_events
+           SET withdrawn_at = now(), withdrawn_by = $2, withdrawn_by_label = $3, withdraw_reason = $4
+           WHERE id = $1`,
+          [Number(ev.id), user.id, actorLabel(user), reason],
+        )
+        await audit(db, kase.id, user, 'communication_voided', {
+          field: 'Communication log', before: `${ev.channel} (${ev.direction})`, after: 'Voided', reason,
+        })
+      })
     },
 
     moveStage(user, id, body) {
@@ -1058,11 +1515,62 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       })
     },
 
+    reopenBlocker(user, id, blockerId, body) {
+      if (!UUID.test(blockerId ?? '')) throw new RuleError(404, 'blocker_not_found', 'Blocker not found.')
+      const reason = text(body?.reason, 'reason', 500)
+      return change(user, id, async (db, kase) => {
+        const b = kase.blockers.find((x) => x.id === blockerId && !x.withdrawnAt)
+        if (!b) throw new RuleError(404, 'blocker_not_found', 'Blocker not found.')
+        if (!b.resolved) throw new RuleError(409, 'blocker_active', 'Only resolved blockers can be reopened.')
+        await db.query(
+          `UPDATE case_blockers SET resolved = false, resolved_at = NULL, resolved_by = NULL, resolution_note = '' WHERE id = $1`,
+          [b.id],
+        )
+        if (kase.stage === 'ready_for_closure') {
+          await db.query("UPDATE cases SET stage = 'in_progress' WHERE id = $1", [kase.id])
+          await recordCaseHistory(db, kase.id, user, 'stage_changed', {
+            field: 'stage', before: 'ready_for_closure', after: 'in_progress', reason: 'Resolved blocker reopened',
+          })
+        }
+        await db.query(
+          `INSERT INTO case_events (case_id, kind, type, title, summary, source, actor_id, actor_label)
+           VALUES ($1, 'timeline', 'update', 'Blocker reopened', $2, 'Blockers', $3, $4)`,
+          [kase.id, `${b.title}: ${reason}`, user.id, actorLabel(user)],
+        )
+        await audit(db, kase.id, user, 'blocker_reopened', {
+          field: 'Blocker', before: `${b.title} (Resolved)`, after: `${b.title} (Active)`, reason,
+        })
+      })
+    },
+
+    reinstateBlocker(user, id, blockerId, body) {
+      if (!UUID.test(blockerId ?? '')) throw new RuleError(404, 'blocker_not_found', 'Blocker not found.')
+      const reason = text(body?.reason, 'reason', 500)
+      return change(user, id, async (db, kase) => {
+        const b = kase.blockers.find((x) => x.id === blockerId && x.withdrawnAt)
+        if (!b) throw new RuleError(404, 'blocker_not_found', 'Withdrawn blocker not found.')
+        await db.query(
+          'UPDATE case_blockers SET withdrawn_at = NULL, withdrawn_by = NULL, withdraw_reason = NULL WHERE id = $1',
+          [b.id],
+        )
+        if (!b.resolved && kase.stage === 'ready_for_closure') {
+          await db.query("UPDATE cases SET stage = 'in_progress' WHERE id = $1", [kase.id])
+          await recordCaseHistory(db, kase.id, user, 'stage_changed', {
+            field: 'stage', before: 'ready_for_closure', after: 'in_progress', reason: 'Withdrawn blocker reinstated',
+          })
+        }
+        await audit(db, kase.id, user, 'blocker_reinstated', {
+          field: 'Blocker', before: `${b.title} (Withdrawn)`, after: `${b.title} (${b.resolved ? 'Resolved' : 'Active'})`, reason,
+        })
+      })
+    },
+
     // ---- Checkpoints CRUD ----
     addCheckpoint(user, id, body) {
       const kind = body?.kind ?? 'other'
       if (!CHECKPOINT_KINDS.includes(kind)) throw new RuleError(400, 'invalid_input', `kind must be one of ${CHECKPOINT_KINDS.join(', ')}.`)
       const title = text(body?.title, 'title', 200)
+      const responsibleParty = text(body?.responsibleParty, 'responsibleParty', 120, { optional: true })
       const due = when(body?.due, 'due', { optional: true })
       const requiredForClosure = bool(body?.requiredForClosure, 'requiredForClosure', true)
       const requiresManager = bool(body?.requiresManager, 'requiresManager', false)
@@ -1073,10 +1581,16 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         }
         const position = kase.checkpoints.length
         await db.query(
-          `INSERT INTO case_checkpoints (case_id, kind, title, due, required_for_closure, requires_manager, depends_on_id, created_by, position)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-          [kase.id, kind, title, due, requiredForClosure, requiresManager, dependsOnId, user.id, position],
+          `INSERT INTO case_checkpoints (case_id, kind, title, responsible_party, due, required_for_closure, requires_manager, depends_on_id, created_by, position)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+          [kase.id, kind, title, responsibleParty, due, requiredForClosure, requiresManager, dependsOnId, user.id, position],
         )
+        if (requiredForClosure && kase.stage === 'ready_for_closure') {
+          await db.query("UPDATE cases SET stage = 'in_progress' WHERE id = $1", [kase.id])
+          await recordCaseHistory(db, kase.id, user, 'stage_changed', {
+            field: 'stage', before: 'ready_for_closure', after: 'in_progress', reason: 'Mandatory checkpoint added',
+          })
+        }
         await audit(db, kase.id, user, 'checkpoint_added', {
           field: 'Checkpoint', before: 'None', after: title, reason: requiredForClosure ? 'Mandatory checkpoint added' : 'Checkpoint added',
         })
@@ -1085,12 +1599,13 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
 
     updateCheckpoint(user, id, checkpointId, body) {
       if (!UUID.test(checkpointId ?? '')) throw new RuleError(404, 'checkpoint_not_found', 'Checkpoint not found.')
-      const allowed = ['kind', 'title', 'due', 'requiredForClosure', 'requiresManager', 'dependsOnId']
+      const allowed = ['kind', 'title', 'responsibleParty', 'due', 'requiredForClosure', 'requiresManager', 'dependsOnId']
       if (!allowed.some((k) => body && Object.hasOwn(body, k))) throw new RuleError(400, 'invalid_input', 'Provide at least one checkpoint field to update.')
       if (Object.hasOwn(body, 'kind') && !CHECKPOINT_KINDS.includes(body.kind)) {
         throw new RuleError(400, 'invalid_input', `kind must be one of ${CHECKPOINT_KINDS.join(', ')}.`)
       }
       const nextTitle = Object.hasOwn(body, 'title') ? text(body.title, 'title', 200) : undefined
+      const nextResponsibleParty = Object.hasOwn(body, 'responsibleParty') ? text(body.responsibleParty, 'responsibleParty', 120, { optional: true }) : undefined
       const nextDue = Object.hasOwn(body, 'due') ? when(body.due, 'due', { optional: true }) : undefined
       const nextRequired = Object.hasOwn(body, 'requiredForClosure') ? bool(body.requiredForClosure, 'requiredForClosure', true) : undefined
       const nextReqMgr = Object.hasOwn(body, 'requiresManager') ? bool(body.requiresManager, 'requiresManager', false) : undefined
@@ -1119,14 +1634,21 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         }
         const kind = Object.hasOwn(body, 'kind') ? body.kind : cp.kind
         const title = nextTitle ?? cp.title
+        const responsibleParty = nextResponsibleParty !== undefined ? nextResponsibleParty : (cp.responsibleParty || '')
         const due = Object.hasOwn(body, 'due') ? nextDue : cp.due
         const requiredForClosure = nextRequired ?? cp.requiredForClosure
         const requiresManager = nextReqMgr ?? cp.requiresManager
         const dependsOnId = Object.hasOwn(body, 'dependsOnId') ? nextDependsOn : cp.dependsOnId
         await db.query(
-          `UPDATE case_checkpoints SET kind = $2, title = $3, due = $4, required_for_closure = $5, requires_manager = $6, depends_on_id = $7 WHERE id = $1`,
-          [cp.id, kind, title, due, requiredForClosure, requiresManager, dependsOnId],
+          `UPDATE case_checkpoints SET kind = $2, title = $3, responsible_party = $4, due = $5, required_for_closure = $6, requires_manager = $7, depends_on_id = $8 WHERE id = $1`,
+          [cp.id, kind, title, responsibleParty, due, requiredForClosure, requiresManager, dependsOnId],
         )
+        if (!cp.completed && requiredForClosure && !cp.requiredForClosure && kase.stage === 'ready_for_closure') {
+          await db.query("UPDATE cases SET stage = 'in_progress' WHERE id = $1", [kase.id])
+          await recordCaseHistory(db, kase.id, user, 'stage_changed', {
+            field: 'stage', before: 'ready_for_closure', after: 'in_progress', reason: 'Checkpoint marked mandatory for closure',
+          })
+        }
         await audit(db, kase.id, user, 'checkpoint_updated', {
           field: 'Checkpoint', before: cp.title, after: title, reason: reason || 'Checkpoint updated',
         })
@@ -1211,6 +1733,31 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       })
     },
 
+    reinstateCheckpoint(user, id, checkpointId, body) {
+      if (!UUID.test(checkpointId ?? '')) throw new RuleError(404, 'checkpoint_not_found', 'Checkpoint not found.')
+      const reason = text(body?.reason, 'reason', 500)
+      return change(user, id, async (db, kase) => {
+        const cp = kase.checkpoints.find((x) => x.id === checkpointId && x.withdrawnAt)
+        if (!cp) throw new RuleError(404, 'checkpoint_not_found', 'Withdrawn checkpoint not found.')
+        if ((cp.requiredForClosure || cp.requiresManager) && user.role !== 'manager') {
+          throw new RuleError(403, 'manager_only', 'Only a manager can reinstate a mandatory or sign-off checkpoint.')
+        }
+        await db.query(
+          'UPDATE case_checkpoints SET withdrawn_at = NULL, withdrawn_by = NULL, withdraw_reason = NULL WHERE id = $1',
+          [cp.id],
+        )
+        if (!cp.completed && cp.requiredForClosure && kase.stage === 'ready_for_closure') {
+          await db.query("UPDATE cases SET stage = 'in_progress' WHERE id = $1", [kase.id])
+          await recordCaseHistory(db, kase.id, user, 'stage_changed', {
+            field: 'stage', before: 'ready_for_closure', after: 'in_progress', reason: 'Mandatory checkpoint reinstated',
+          })
+        }
+        await audit(db, kase.id, user, 'checkpoint_reinstated', {
+          field: 'Checkpoint', before: `${cp.title} (Withdrawn)`, after: `${cp.title} (${cp.completed ? 'Completed' : 'Pending'})`, reason,
+        })
+      })
+    },
+
     // ---- Evidence Attachments CRUD ----
     addEvidence(user, id, body, file = null) {
       const title = text(body?.title, 'title', 200)
@@ -1226,8 +1773,8 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       return change(user, id, async (db, kase) => {
         const status = validated ? 'pending_review' : 'missing'
         const { id: evidenceId } = (await db.query(
-          `INSERT INTO case_evidence (case_id, title, description, file_name, type, size, mime_type, size_bytes, status, required_for_closure, uploaded_at, uploaded_by, uploaded_by_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
+          `INSERT INTO case_evidence (case_id, title, description, file_name, type, size, mime_type, size_bytes, status, required_for_closure, current_revision, uploaded_at, uploaded_by, uploaded_by_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11, $12, $13) RETURNING id`,
           [
             kase.id, title, description,
             validated?.fileName ?? null, type, validated?.sizeLabel ?? null, validated?.contentType ?? null, validated?.sizeBytes ?? null,
@@ -1239,6 +1786,17 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
             'INSERT INTO case_evidence_files (evidence_id, content_type, size_bytes, sha256, data) VALUES ($1, $2, $3, $4, $5)',
             [evidenceId, validated.contentType, validated.sizeBytes, validated.sha256, validated.data],
           )
+          await db.query(
+            `INSERT INTO case_evidence_revisions (evidence_id, revision_number, file_name, size_label, content_type, size_bytes, sha256, data, uploaded_by, uploaded_by_id, verification_status)
+             VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending_review')`,
+            [evidenceId, validated.fileName, validated.sizeLabel, validated.contentType, validated.sizeBytes, validated.sha256, validated.data, actorLabel(user), user.id],
+          )
+        }
+        if (requiredForClosure && kase.stage === 'ready_for_closure') {
+          await db.query("UPDATE cases SET stage = 'in_progress' WHERE id = $1", [kase.id])
+          await recordCaseHistory(db, kase.id, user, 'stage_changed', {
+            field: 'stage', before: 'ready_for_closure', after: 'in_progress', reason: 'Mandatory evidence added',
+          })
         }
         await audit(db, kase.id, user, 'evidence_added', {
           field: 'Evidence', before: 'None', after: `${title} (${validated ? 'Pending review' : 'Awaiting upload'})`,
@@ -1247,20 +1805,55 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       })
     },
 
-    uploadEvidenceFile(user, id, evidenceId, file) {
+    uploadEvidenceFile(user, id, evidenceId, file, body = {}) {
       if (!UUID.test(evidenceId ?? '')) throw new RuleError(404, 'evidence_not_found', 'Evidence record not found.')
       const validated = validateEvidenceFile(file)
+      const replaceReason = text(body?.reason, 'reason', 500, { optional: true })
       return change(user, id, async (db, kase) => {
         const ev = kase.evidence.find((x) => x.id === evidenceId && !x.withdrawnAt)
         if (!ev) throw new RuleError(404, 'evidence_not_found', 'Evidence record not found.')
-        if (ev.status === 'verified') throw new RuleError(409, 'already_verified', 'Verified evidence cannot be replaced directly.')
+        const replacingVerified = ev.status === 'verified'
+        if (replacingVerified && !replaceReason) {
+          throw new RuleError(400, 'reason_required', 'Provide a reason when replacing verified evidence.')
+        }
+        const existingRevs = (await db.query(
+          'SELECT coalesce(max(revision_number), 0)::int AS max_rev FROM case_evidence_revisions WHERE evidence_id = $1',
+          [ev.id],
+        )).rows[0].max_rev
+        if (existingRevs === 0 && ev.hasFile) {
+          await db.query(
+            `INSERT INTO case_evidence_revisions (
+               evidence_id, revision_number, file_name, size_label, content_type, size_bytes, sha256, data,
+               uploaded_by, uploaded_at, verification_status, verified_by, verified_at, rejected_by, rejected_at, rejection_reason
+             )
+             SELECT $1, 1, coalesce($2, 'evidence'), coalesce($3, ''), f.content_type, f.size_bytes, f.sha256, f.data,
+                    $4, coalesce($5, f.created_at), $6, $7, $8, $9, $10, $11
+             FROM case_evidence_files f WHERE f.evidence_id = $1
+             ON CONFLICT (evidence_id, revision_number) DO NOTHING`,
+            [
+              ev.id, ev.fileName, ev.size, ev.uploadedBy, ev.uploadedAt,
+              ['verified', 'rejected'].includes(ev.status) ? ev.status : 'pending_review',
+              ev.verifiedBy, ev.verifiedAt, ev.rejectedBy, ev.rejectedAt, ev.rejectionReason,
+            ],
+          )
+        }
+        const maxRevAfterBackfill = existingRevs === 0 && ev.hasFile ? 1 : existingRevs
+        const nextRev = (!ev.hasFile && maxRevAfterBackfill === 0) ? 1 : maxRevAfterBackfill + 1
+        await db.query(
+          `INSERT INTO case_evidence_revisions (
+             evidence_id, revision_number, file_name, size_label, content_type, size_bytes, sha256, data,
+             uploaded_by, uploaded_by_id, verification_status, replace_reason
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending_review', $11)`,
+          [ev.id, nextRev, validated.fileName, validated.sizeLabel, validated.contentType, validated.sizeBytes, validated.sha256, validated.data, actorLabel(user), user.id, replaceReason],
+        )
         await db.query(
           `UPDATE case_evidence
            SET file_name = $2, size = $3, mime_type = $4, size_bytes = $5, status = 'pending_review',
-               uploaded_at = now(), uploaded_by = $6, uploaded_by_id = $7,
+               current_revision = $8, uploaded_at = now(), uploaded_by = $6, uploaded_by_id = $7,
+               verified_by = NULL, verified_by_id = NULL, verified_at = NULL,
                rejected_by = NULL, rejected_by_id = NULL, rejected_at = NULL, rejection_reason = NULL
            WHERE id = $1`,
-          [ev.id, validated.fileName, validated.sizeLabel, validated.contentType, validated.sizeBytes, actorLabel(user), user.id],
+          [ev.id, validated.fileName, validated.sizeLabel, validated.contentType, validated.sizeBytes, actorLabel(user), user.id, nextRev],
         )
         await db.query(
           `INSERT INTO case_evidence_files (evidence_id, content_type, size_bytes, sha256, data)
@@ -1268,15 +1861,39 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
            ON CONFLICT (evidence_id) DO UPDATE SET content_type = EXCLUDED.content_type, size_bytes = EXCLUDED.size_bytes, sha256 = EXCLUDED.sha256, data = EXCLUDED.data, created_at = now()`,
           [ev.id, validated.contentType, validated.sizeBytes, validated.sha256, validated.data],
         )
-        await audit(db, kase.id, user, 'evidence_added', {
-          field: 'Evidence', before: ev.status, after: 'Pending review', reason: 'Attachment file uploaded',
+        if (replacingVerified && ev.requiredForClosure && kase.stage === 'ready_for_closure') {
+          await db.query("UPDATE cases SET stage = 'in_progress' WHERE id = $1", [kase.id])
+          await recordCaseHistory(db, kase.id, user, 'stage_changed', {
+            field: 'stage', before: 'ready_for_closure', after: 'in_progress', reason: 'Verified evidence replaced and requires reverification',
+          })
+        }
+        await audit(db, kase.id, user, replacingVerified ? 'evidence_replaced' : 'evidence_added', {
+          field: 'Evidence',
+          before: `${ev.title} (${ev.hasFile ? `Rev ${Math.max(1, ev.currentRevision || 1)}, ` : ''}${ev.status})`,
+          after: `${ev.title} (Rev ${nextRev}, Pending review)`,
+          reason: replaceReason || 'Attachment file uploaded',
         })
       })
     },
 
-    async getEvidenceFile(user, id, evidenceId) {
+    async getEvidenceFile(user, id, evidenceId, revision = null) {
       const scope = scopeOf(user)
       if (!UUID.test(evidenceId ?? '')) return null
+      if (revision !== null && revision !== undefined) {
+        const revNum = Number(revision)
+        if (!Number.isInteger(revNum) || revNum < 1) return null
+        const revRow = (await pool.query(
+          `SELECT r.file_name AS "fileName", r.content_type AS "contentType", r.size_bytes AS "sizeBytes", r.data
+           FROM cases c
+           JOIN case_evidence e ON e.case_id = c.id
+           JOIN case_evidence_revisions r ON r.evidence_id = e.id
+           WHERE c.id = $2 AND e.id = $3 AND r.revision_number = $4
+             AND (e.withdrawn_at IS NULL OR $5 = 'manager')
+             AND ${scope}`,
+          [user.id, id, evidenceId, revNum, user.role],
+        )).rows[0]
+        return revRow ?? null
+      }
       const row = (await pool.query(
         `SELECT e.file_name AS "fileName", f.content_type AS "contentType", f.size_bytes AS "sizeBytes", f.data
          FROM cases c
@@ -1302,6 +1919,10 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       return change(user, id, async (db, kase) => {
         const ev = kase.evidence.find((x) => x.id === evidenceId && !x.withdrawnAt)
         if (!ev) throw new RuleError(404, 'evidence_not_found', 'Evidence record not found.')
+        if (ev.status === 'verified') {
+          if (user.role !== 'manager') throw new RuleError(403, 'manager_only', 'Only a manager can amend verified evidence metadata.')
+          if (!reason) throw new RuleError(400, 'reason_required', 'Provide a reason when amending verified evidence metadata.')
+        }
         if (nextReq === false && ev.requiredForClosure && user.role !== 'manager') {
           throw new RuleError(403, 'manager_only', 'Only a manager can change mandatory evidence to optional.')
         }
@@ -1316,6 +1937,12 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
           'UPDATE case_evidence SET title = $2, description = $3, type = $4, required_for_closure = $5 WHERE id = $1',
           [ev.id, title, description, type, requiredForClosure],
         )
+        if (!ev.requiredForClosure && requiredForClosure && ev.status !== 'verified' && kase.stage === 'ready_for_closure') {
+          await db.query("UPDATE cases SET stage = 'in_progress' WHERE id = $1", [kase.id])
+          await recordCaseHistory(db, kase.id, user, 'stage_changed', {
+            field: 'stage', before: 'ready_for_closure', after: 'in_progress', reason: 'Unverified evidence marked mandatory',
+          })
+        }
         await audit(db, kase.id, user, 'evidence_updated', {
           field: 'Evidence', before: ev.title, after: title, reason: reason || 'Evidence metadata updated',
         })
@@ -1334,6 +1961,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         if (ev.status === 'missing' || !ev.hasFile) {
           throw new RuleError(409, 'file_missing', 'Upload an attachment file before verifying or rejecting evidence.')
         }
+        const curRev = Math.max(1, ev.currentRevision || 1)
         if (decision === 'verify') {
           await db.query(
             `UPDATE case_evidence
@@ -1341,6 +1969,13 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
                  rejected_by = NULL, rejected_by_id = NULL, rejected_at = NULL, rejection_reason = NULL
              WHERE id = $1`,
             [ev.id, actorLabel(user), user.id],
+          )
+          await db.query(
+            `UPDATE case_evidence_revisions
+             SET verification_status = 'verified', verified_by = $3, verified_at = now(),
+                 rejected_by = NULL, rejected_at = NULL, rejection_reason = NULL
+             WHERE evidence_id = $1 AND revision_number = $2`,
+            [ev.id, curRev, actorLabel(user)],
           )
           await audit(db, kase.id, user, 'evidence_verified', {
             field: 'Evidence', before: `${ev.title} (${ev.status})`, after: `${ev.title} (Verified)`, reason: reason || 'Evidence verified',
@@ -1352,6 +1987,13 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
                  verified_by = NULL, verified_by_id = NULL, verified_at = NULL
              WHERE id = $1`,
             [ev.id, actorLabel(user), user.id, reason],
+          )
+          await db.query(
+            `UPDATE case_evidence_revisions
+             SET verification_status = 'rejected', rejected_by = $3, rejected_at = now(), rejection_reason = $4,
+                 verified_by = NULL, verified_at = NULL
+             WHERE evidence_id = $1 AND revision_number = $2`,
+            [ev.id, curRev, actorLabel(user), reason],
           )
           if (ev.requiredForClosure && kase.stage === 'ready_for_closure') {
             await db.query("UPDATE cases SET stage = 'in_progress' WHERE id = $1", [kase.id])
@@ -1385,6 +2027,31 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       })
     },
 
+    reinstateEvidence(user, id, evidenceId, body) {
+      if (!UUID.test(evidenceId ?? '')) throw new RuleError(404, 'evidence_not_found', 'Evidence record not found.')
+      const reason = text(body?.reason, 'reason', 500)
+      return change(user, id, async (db, kase) => {
+        const ev = kase.evidence.find((x) => x.id === evidenceId && x.withdrawnAt)
+        if (!ev) throw new RuleError(404, 'evidence_not_found', 'Withdrawn evidence record not found.')
+        if ((ev.status === 'verified' || ev.requiredForClosure) && user.role !== 'manager') {
+          throw new RuleError(403, 'manager_only', 'Only a manager can reinstate verified or mandatory evidence.')
+        }
+        await db.query(
+          'UPDATE case_evidence SET withdrawn_at = NULL, withdrawn_by = NULL, withdraw_reason = NULL WHERE id = $1',
+          [ev.id],
+        )
+        if (ev.requiredForClosure && ev.status !== 'verified' && kase.stage === 'ready_for_closure') {
+          await db.query("UPDATE cases SET stage = 'in_progress' WHERE id = $1", [kase.id])
+          await recordCaseHistory(db, kase.id, user, 'stage_changed', {
+            field: 'stage', before: 'ready_for_closure', after: 'in_progress', reason: 'Mandatory unverified evidence reinstated',
+          })
+        }
+        await audit(db, kase.id, user, 'evidence_reinstated', {
+          field: 'Evidence', before: `${ev.title} (Withdrawn)`, after: `${ev.title} (${ev.status})`, reason,
+        })
+      })
+    },
+
     // ---- Notifications (persistent read state) ----
     async listNotifications(user, now = new Date()) {
       scopeOf(user)
@@ -1400,7 +2067,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       }
       const sevenDaysAgo = now.getTime() - 7 * 86_400_000
       for (const c of cases) {
-        if (caseStage(c) === 'closed') continue
+        if (caseStage(c) === 'closed' || caseStage(c) === 'cancelled') continue
         if (c.deadline) {
           const mins = Math.round((new Date(c.deadline) - now) / 60_000)
           if (mins < 0) {
@@ -1469,7 +2136,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
          FROM case_whatsapp_messages m
          JOIN cases c ON c.id = m.case_id
          LEFT JOIN case_contacts cc ON cc.id = m.contact_id
-         WHERE ${scopeSql} AND c.archived_at IS NULL
+         WHERE ${scopeSql} AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage <> 'cancelled'
            AND (
              (m.direction = 'inbound' AND m.match_status = 'matched' AND m.acknowledged_at IS NULL)
              OR (m.direction = 'outbound' AND m.match_status = 'matched' AND m.status IN ('failed', 'delivery_unknown'))
@@ -1499,7 +2166,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
          FROM case_whatsapp_messages m
          JOIN LATERAL unnest(m.candidate_case_ids) cid ON true
          JOIN cases c ON c.id = cid
-         WHERE m.match_status = 'unmatched' AND ${scopeSql} AND c.archived_at IS NULL
+         WHERE m.match_status = 'unmatched' AND ${scopeSql} AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage <> 'cancelled'
          ORDER BY m.id, c.deadline NULLS LAST
          LIMIT 5`,
         [user.id],
@@ -1567,13 +2234,16 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
             ? 'due_within_24h'
             : 'on_track'
 
+      const timelineEvents = kase.timeline.filter((t) => !t.withdrawnAt)
+      const commEvents = kase.communications.filter((c) => !c.withdrawnAt)
+      const inactiveStage = stage === 'closed' || stage === 'cancelled'
       const facts = [
         `Case ${kase.number} is in stage ${STAGE_LABEL[stage] ?? stage} with ${URGENCY_LABEL[kase.urgency] ?? kase.urgency} urgency.`,
         `Deadline status: ${deadlineStatus}.`,
         `${doneCheckpoints.length} of ${checkpoints.length} active checkpoints completed.`,
         `${verifiedEvidence.length} evidence items verified, ${pendingEvidence.length} awaiting review, ${missingEvidence.length} missing, ${rejectedEvidence.length} rejected.`,
         `${blockers.length} active blocker(s) recorded.`,
-        `${kase.timeline.length} timeline entry/entries and ${kase.communications.length} logged communication(s).`,
+        `${timelineEvents.length} timeline entry/entries and ${commEvents.length} logged communication(s).`,
       ]
       const calculatedFindings = []
       if (deadlineStatus === 'overdue') calculatedFindings.push('Response deadline has passed.')
@@ -1588,22 +2258,24 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         ...(kase.followUpDue ? [] : ['No follow-up deadline recorded on case.']),
       ]
 
-      const deterministicPriority = stage === 'closed'
-        ? { level: 'low', rationale: 'Case is already Closed & Audited; records remain preserved for audit traceability.' }
-        : (deadlineStatus === 'overdue' || kase.urgency === 'critical' || overdueBlockers.length > 0)
-          ? {
-            level: 'immediate',
-            rationale: `${deadlineStatus === 'overdue' ? 'SLA response deadline has passed' : `Urgency is ${URGENCY_LABEL[kase.urgency] ?? kase.urgency}`}${overdueBlockers.length ? ' and an active blocker is overdue' : ''}.`,
-          }
-          : (deadlineStatus === 'due_within_24h' || kase.urgency === 'high' || blockers.length > 0)
+      const deterministicPriority = stage === 'cancelled'
+        ? { level: 'low', rationale: 'Case is cancelled; historical records remain preserved for audit traceability.' }
+        : stage === 'closed'
+          ? { level: 'low', rationale: 'Case is already Closed & Audited; records remain preserved for audit traceability.' }
+          : (deadlineStatus === 'overdue' || kase.urgency === 'critical' || overdueBlockers.length > 0)
             ? {
-              level: 'high',
-              rationale: `${blockers.length ? `${blockers.length} active blocker(s)` : 'Elevated urgency/SLA window'} and ${gaps.length} closure prerequisite(s) require active follow-up.`,
+              level: 'immediate',
+              rationale: `${deadlineStatus === 'overdue' ? 'SLA response deadline has passed' : `Urgency is ${URGENCY_LABEL[kase.urgency] ?? kase.urgency}`}${overdueBlockers.length ? ' and an active blocker is overdue' : ''}.`,
             }
-            : { level: 'moderate', rationale: `Case is progressing on schedule with ${gaps.length} open item(s) before closure.` }
+            : (deadlineStatus === 'due_within_24h' || kase.urgency === 'high' || blockers.length > 0)
+              ? {
+                level: 'high',
+                rationale: `${blockers.length ? `${blockers.length} active blocker(s)` : 'Elevated urgency/SLA window'} and ${gaps.length} closure prerequisite(s) require active follow-up.`,
+              }
+              : { level: 'moderate', rationale: `Case is progressing on schedule with ${gaps.length} open item(s) before closure.` }
 
       const deterministicRisks = []
-      if (stage !== 'closed') {
+      if (!inactiveStage) {
         if (deadlineStatus === 'overdue') deterministicRisks.push(`Response SLA breached (${Math.abs(hoursToDeadline ?? 0)}h overdue) — escalation risk without documented action.`)
         else if (deadlineStatus === 'due_within_24h') deterministicRisks.push(`Response SLA cutoff is within ${Math.max(1, hoursToDeadline ?? 1)}h.`)
         if (blockers.length) deterministicRisks.push(`${blockers.length} unresolved blocker(s) prevent advancing beyond Blocked stage.`)
@@ -1612,7 +2284,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       }
 
       const recommendations = []
-      if (stage !== 'closed') {
+      if (!inactiveStage) {
         if (deadlineStatus === 'overdue') {
           recommendations.push({
             action: `Escalate overdue response for ${kase.number}`,
@@ -1693,7 +2365,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
           recommendations.push({
             action: 'Review timeline updates and confirm next operational step',
             why: 'No automated bottlenecks flagged; confirm inspection or communication progress.',
-            basedOn: `${kase.timeline.length} timeline event(s) · ${kase.communications.length} communication log(s)`,
+            basedOn: `${timelineEvents.length} timeline event(s) · ${commEvents.length} communication log(s)`,
             impact: 'Maintains SLA visibility until Closure Ready.',
             priority: 'normal',
             tab: 'timeline',
@@ -1705,7 +2377,8 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       const summaryParts = [
         `Case ${kase.number} (${kase.category || 'General'}) is currently ${STAGE_LABEL[stage] ?? stage} with ${URGENCY_LABEL[kase.urgency] ?? kase.urgency} urgency`,
       ]
-      if (deadlineStatus === 'overdue') summaryParts[0] += ' and has passed its response deadline.'
+      if (stage === 'cancelled') summaryParts[0] += ' (cancelled; historical audit records preserved).'
+      else if (deadlineStatus === 'overdue') summaryParts[0] += ' and has passed its response deadline.'
       else if (deadlineStatus === 'due_within_24h') summaryParts[0] += ' and is due within 24 hours.'
       else summaryParts[0] += '.'
       if (blockers.length) summaryParts.push(`Blocked on ${blockers.length} item(s): ${blockers.map((b) => b.title).join('; ')}.`)
@@ -1714,7 +2387,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       }
       if (openCheckpoints.length) {
         summaryParts.push(`${openCheckpoints.length} of ${checkpoints.length} checkpoints remain open.`)
-      } else if (gaps.length === 0 && stage !== 'closed') {
+      } else if (gaps.length === 0 && !inactiveStage) {
         summaryParts.push('All closure prerequisites are currently satisfied.')
       }
       const deterministicSummary = summaryParts.join(' ')
@@ -1730,6 +2403,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         hoursToDeadline,
         followUpStatus,
         archived: Boolean(kase.archivedAt),
+        cancelled: Boolean(kase.cancelledAt),
         pendingApprovalType: kase.pendingRequest?.type ?? null,
         counts: {
           activeBlockers: blockers.length,
@@ -1743,8 +2417,8 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
           evidenceMissing: missingEvidence.length,
           evidenceRejected: rejectedEvidence.length,
           mandatoryEvidenceUnverified: mandatoryUnverifiedEvidence.length,
-          timelineEvents: kase.timeline.length,
-          communications: kase.communications.length,
+          timelineEvents: timelineEvents.length,
+          communications: commEvents.length,
           closureGaps: gaps.length,
         },
         blockerProfiles: blockers.slice(0, 8).map((b, i) => ({

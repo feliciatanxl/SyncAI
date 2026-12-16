@@ -2,7 +2,8 @@
 // Ported from the prototype (prototype/js/cases.js, state.js) but driven only by fields on the case record,
 // so every explanation points at a real record instead of hard-coded example facts.
 
-export const STAGES = ['open', 'in_progress', 'pending_external', 'ready_for_closure', 'closed']
+export const WORKFLOW_STAGES = ['open', 'in_progress', 'pending_external', 'ready_for_closure', 'closed']
+export const STAGES = [...WORKFLOW_STAGES, 'cancelled']
 export const URGENCIES = ['critical', 'high', 'medium', 'low']
 
 const HOUR = 3_600_000
@@ -27,12 +28,15 @@ export const activeEvidence = (c) => (c.evidence ?? []).filter((e) => !e.withdra
 
 // Exactly one Kanban column per case. An active blocker wins over "in progress" so a case never shows twice.
 export function caseStage(c) {
+  if (c.cancelledAt || c.stage === 'cancelled') return 'cancelled'
   if (c.stage === 'closed') return 'closed'
   if (c.stage === 'ready_for_closure') return 'ready_for_closure'
   if (c.stage === 'pending_external' || activeBlockers(c).length) return 'pending_external'
   if (c.stage === 'in_progress') return 'in_progress'
   return 'open'
 }
+
+export const isActiveWorkflowCase = (c) => !c.archivedAt && !['closed', 'cancelled'].includes(caseStage(c))
 
 // Time left to a deadline. tone: overdue | soon (under 24 h) | ok | none.
 export function deadlineCountdown(due, now = new Date()) {
@@ -55,7 +59,7 @@ const cpRecord = (cp) => ({ type: 'checkpoint', id: cp.id, label: cp.title })
 // Follow-Up Radar: outstanding commitments found by fixed rules. Each finding names the rule, the record it
 // came from and what is missing. Rule-based, not a model: every finding needs a person to review it.
 export function detectFollowUps(c, now = new Date()) {
-  if (c.archivedAt || caseStage(c) === 'closed') return []
+  if (!isActiveWorkflowCase(c)) return []
   const out = []
   const add = (f) => out.push({ ...f, id: `${c.id}:${f.ruleId}:${f.record.id}`, caseId: c.id, caseNumber: c.number, caseTitle: c.title })
 
@@ -107,7 +111,7 @@ export function detectFollowUps(c, now = new Date()) {
       nextStep: 'Upload the document, then ask a manager to verify it.',
     })
   }
-  const last = [...(c.timeline ?? [])].sort((a, b) => new Date(b.at) - new Date(a.at))[0]
+  const last = [...(c.timeline ?? [])].filter((t) => !t.withdrawnAt).sort((a, b) => new Date(b.at) - new Date(a.at))[0]
   if (last && ['open', 'in_progress'].includes(caseStage(c)) && now - new Date(last.at) > STALE_HOURS * HOUR) {
     add({
       ruleId: 'stale_case', severity: 'warning', title: 'No update in 48 hours', due: c.deadline, record: { type: 'timeline', id: last.id, label: last.title },
@@ -146,10 +150,11 @@ export function closureReadiness(c) {
 export function checkTransition(c, target, me, managedOfficerIds = []) {
   if (!canUseCaseCentre(me)) return { allowed: false, message: 'Your account cannot change cases.' }
   if (c.archivedAt) return { allowed: false, message: 'Restore this archived case before changing its workflow stage.' }
+  if (caseStage(c) === 'cancelled') return { allowed: false, message: 'Reinstate this cancelled case before changing its workflow stage.' }
   const manager = me.role === 'manager'
   const inScope = manager ? c.ownerId === me.id || managedOfficerIds.includes(c.ownerId) : c.ownerId === me.id
   if (!inScope) return { allowed: false, message: manager ? 'This case is outside the teams you manage.' : 'You can only change cases assigned to you.' }
-  if (!STAGES.includes(target)) return { allowed: false, message: 'Unknown stage.' }
+  if (!WORKFLOW_STAGES.includes(target)) return { allowed: false, message: 'Unknown stage.' }
   const current = caseStage(c)
   if (current === target) return { allowed: false, message: 'The case is already in this stage.' }
   if (c.pendingRequest) return { allowed: false, message: 'A request on this case is waiting for a manager decision.' }
@@ -174,10 +179,46 @@ export function checkTransition(c, target, me, managedOfficerIds = []) {
   return { allowed: true, message: '' }
 }
 
+export function checkCancel(c, me) {
+  if (!canUseCaseCentre(me) || me.role !== 'manager') return { allowed: false, message: 'Only a manager can cancel or void cases.' }
+  if (c.archivedAt) return { allowed: false, message: 'Restore this archived case before cancelling it.' }
+  const stage = caseStage(c)
+  if (stage === 'cancelled') return { allowed: false, message: 'This case is already cancelled.' }
+  if (stage === 'closed') return { allowed: false, message: 'Closed cases cannot be cancelled. Archive the closed case instead.' }
+  if (c.pendingRequest) return { allowed: false, message: 'Decide or clear the pending approval request before cancelling.' }
+  const hasMandatoryInspection = activeCheckpoints(c).some(
+    (cp) => cp.requiredForClosure && (cp.kind === 'inspection' || cp.requiresManager) && !cp.completed,
+  )
+  if (hasMandatoryInspection) {
+    return { allowed: false, message: 'Cannot cancel a case with incomplete mandatory inspection or manager sign-off obligations.' }
+  }
+  const hasCriticalSafetyWork = c.urgency === 'critical' && (
+    stage !== 'open' ||
+    activeBlockers(c).length > 0 ||
+    activeCheckpoints(c).some((cp) => cp.requiredForClosure) ||
+    activeEvidence(c).some((e) => e.requiredForClosure || e.hasFile)
+  )
+  if (hasCriticalSafetyWork) {
+    return {
+      allowed: false,
+      message: 'Critical safety cases with active work or mandatory requirements cannot be cancelled; complete inspection and closure review instead.',
+    }
+  }
+  return { allowed: true, message: '' }
+}
+
+export function checkReinstate(c, me) {
+  if (!canUseCaseCentre(me) || me.role !== 'manager') return { allowed: false, message: 'Only a manager can reinstate cancelled cases.' }
+  if (c.archivedAt) return { allowed: false, message: 'Restore this archived case first.' }
+  if (caseStage(c) !== 'cancelled') return { allowed: false, message: 'Only cancelled cases can be reinstated.' }
+  return { allowed: true, message: '' }
+}
+
 // Whether `me` may archive this case (manager-only, post-closure, no unresolved safety/checklist/approvals).
 export function checkArchive(c, me) {
   if (!canUseCaseCentre(me) || me.role !== 'manager') return { allowed: false, message: 'Only a manager can archive cases.' }
   if (c.archivedAt) return { allowed: false, message: 'This case is already archived.' }
+  if (caseStage(c) === 'cancelled') return { allowed: false, message: 'Cancelled cases remain in the Cancelled view and cannot be archived as closed.' }
   if (c.pendingRequest) return { allowed: false, message: 'Decide or clear pending approval requests before archiving.' }
   const readiness = closureReadiness(c)
   if (!readiness.ready) return { allowed: false, message: `Resolve closure prerequisites first: ${readiness.items[0]}.` }
@@ -503,11 +544,13 @@ export function caseBrief(c, now = new Date()) {
   }
 }
 
-// The four summary-card counts, from the same rules the lists use (excludes archived cases).
+// Summary counts from the same rules the lists use (excludes archived & cancelled cases).
 export function caseSummary(cases, now = new Date()) {
-  const open = cases.filter((c) => !c.archivedAt && caseStage(c) !== 'closed')
+  const open = cases.filter((c) => isActiveWorkflowCase(c))
   return {
     open: open.length,
+    critical: open.filter((c) => c.urgency === 'critical').length,
+    overdue: open.filter((c) => deadlineCountdown(c.deadline, now).tone === 'overdue').length,
     followUps: open.reduce((n, c) => n + detectFollowUps(c, now).length, 0),
     blocked: open.filter((c) => caseStage(c) === 'pending_external').length,
     ready: open.filter((c) => caseStage(c) === 'ready_for_closure').length,
@@ -516,11 +559,12 @@ export function caseSummary(cases, now = new Date()) {
 
 const URGENCY_RANK = { critical: 0, high: 1, medium: 2, low: 3 }
 
-// Work order for a shift: overdue first, then due within 24 h, then by urgency, then soonest deadline. Closed last.
+// Work order for a shift: overdue first, then due within 24 h, then by urgency, then soonest deadline. Closed/cancelled last.
 export function byPriority(cases, now = new Date()) {
   const key = (c) => {
     const { tone } = deadlineCountdown(c.deadline, now)
-    return [caseStage(c) === 'closed' ? 1 : 0, { overdue: 0, soon: 1 }[tone] ?? 2, URGENCY_RANK[c.urgency] ?? 4, c.deadline ? new Date(c.deadline).getTime() : Infinity]
+    const inactive = ['closed', 'cancelled'].includes(caseStage(c)) ? 1 : 0
+    return [inactive, { overdue: 0, soon: 1 }[tone] ?? 2, URGENCY_RANK[c.urgency] ?? 4, c.deadline ? new Date(c.deadline).getTime() : Infinity]
   }
   return [...cases].sort((a, b) => {
     const ka = key(a), kb = key(b)
@@ -529,9 +573,9 @@ export function byPriority(cases, now = new Date()) {
   })
 }
 
-// Counts for the shift banner: open cases that are overdue, and due within the next 24 hours.
+// Counts for the shift banner: active open cases that are overdue, and due within the next 24 hours.
 export function shiftCounts(cases, now = new Date()) {
-  const open = cases.filter((c) => !c.archivedAt && caseStage(c) !== 'closed')
+  const open = cases.filter((c) => isActiveWorkflowCase(c))
   const tone = (c) => deadlineCountdown(c.deadline, now).tone
   return { overdue: open.filter((c) => tone(c) === 'overdue').length, dueSoon: open.filter((c) => tone(c) === 'soon').length }
 }
@@ -539,7 +583,7 @@ export function shiftCounts(cases, now = new Date()) {
 // Counts for Ask SyncAI's insights: numbers only (no titles, names, residents or notes), from the cases this person
 // can already see. The server rebuilds this from a fixed schema, so anything else added here is dropped there.
 export function caseInsights(cases, me, now = new Date()) {
-  const active = cases.filter((c) => !c.archivedAt)
+  const active = cases.filter((c) => !c.archivedAt && caseStage(c) !== 'cancelled')
   const open = active.filter((c) => caseStage(c) !== 'closed')
   const tally = (list, key) => list.reduce((acc, item) => ({ ...acc, [key(item)]: (acc[key(item)] ?? 0) + 1 }), {})
   const tone = (c) => deadlineCountdown(c.deadline, now).tone

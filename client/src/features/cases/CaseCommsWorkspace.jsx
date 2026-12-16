@@ -9,7 +9,7 @@ import {
 } from '@fluentui/react-components'
 import {
   Add16Regular, ArrowLeft16Regular, Chat16Regular, Checkmark12Regular, Checkmark16Regular, Copy16Regular,
-  Dismiss16Regular, Dismiss24Regular, Edit16Regular, Eye16Regular, EyeOff16Regular, History16Regular, Info16Regular,
+  Delete16Regular, Dismiss16Regular, Dismiss24Regular, Edit16Regular, Eye16Regular, EyeOff16Regular, History16Regular, Info16Regular,
   MoreHorizontal16Regular, Options16Regular, People16Regular, PersonAdd16Regular, Send16Regular, Settings16Regular,
   Shield16Regular, Sparkle16Regular, TextBulletListLtr16Regular, Translate16Regular, Warning12Regular,
 } from '@fluentui/react-icons'
@@ -22,6 +22,7 @@ const MAX_CONTEXT_MSGS = 5
 const COMM_CHANNELS = ['Phone', 'Email', 'SMS', 'In person', 'WhatsApp (manual)', 'Teams (manual)', 'Telegram (manual)']
 const COMM_OUTCOMES = ['', 'Connected', 'No answer', 'Left message', 'Confirmed', 'Pending reply', 'Escalated']
 const COUNTRY_CODES = ['+65', '+60', '+62', '+44', '+61', '+1']
+const PREFERRED_CHANNELS = ['whatsapp', 'phone', 'email', 'in_person']
 
 const STATUS_META = {
   needs_reply: { color: 'warning', badgeKey: 'cases.comm.status.needs_reply' },
@@ -132,12 +133,26 @@ const statusPriority = { sending_failed: 0, needs_reply: 1, followup_required: 2
 
 const channelKey = (ch) => String(ch || '').replace(/\s*\((simulated|manual)\)$/i, '')
 
+const classifyWaError = (msgOrStatus, t) => {
+  const code = String(msgOrStatus?.errorCode || msgOrStatus?.lastErrorCode || '').toLowerCase()
+  const raw = String(msgOrStatus?.errorMessage || '').toLowerCase()
+  if (code === 'whatsapp_not_configured' || code === 'not_configured') return t('cases.wa.errorNotConfigured')
+  if (code === 'auth_failed' || code === 'oauth_error' || /\b(190|token|unauthori|auth)\b/.test(raw)) return t('cases.wa.errorAuthFailed')
+  if (code === 'rate_limited' || /\b(rate limit|130429|131056|too many requests)\b/.test(raw)) return t('cases.wa.errorRateLimited')
+  if (code === 'provider_unavailable' || /\b(unavailable|503|502|504|timeout)\b/.test(raw)) return t('cases.wa.errorProviderUnavailable')
+  return msgOrStatus?.errorMessage || ''
+}
+
 function getAvailabilityInfo({ contact, waStatus, sendMode, hasTemplate, locked, draftText, t, locale }) {
   if (locked) {
     return { tone: 'neutral', text: t('cases.comm.availArchived'), canSend: false, disabledReason: t('cases.comm.availArchived') }
   }
   if (!contact) {
     return { tone: 'neutral', text: '', canSend: false, disabledReason: t('cases.comm.selectContactPrompt') }
+  }
+  if (contact.active === false) {
+    const reason = t('cases.comm.availInactive')
+    return { tone: 'danger', text: reason, canSend: false, disabledReason: reason }
   }
   if (contact.optedOutAt || contact.consentStatus === 'opted_out') {
     const reason = t('cases.comm.availOptedOut')
@@ -148,8 +163,12 @@ function getAvailabilityInfo({ contact, waStatus, sendMode, hasTemplate, locked,
     return { tone: 'warning', text: reason, canSend: false, disabledReason: reason }
   }
   if (!waStatus?.outboundConfigured) {
-    const reason = t('cases.comm.availUnavailable')
+    const reason = t('cases.wa.errorNotConfigured')
     return { tone: 'warning', text: reason, canSend: false, disabledReason: reason }
+  }
+  if (waStatus?.lastErrorCode === 'auth_failed') {
+    const reason = t('cases.wa.errorAuthFailed')
+    return { tone: 'danger', text: reason, canSend: false, disabledReason: reason }
   }
   const availText = contact.windowOpen
     ? (contact.windowOpenUntil ? t('cases.comm.availUntil', { time: fmtSgFull(contact.windowOpenUntil, locale) }) : t('cases.comm.availCanReply'))
@@ -179,10 +198,12 @@ export default function CaseCommsWorkspace(props) {
   return <CaseCommsInner key={`${kase.id}:${me?.id || 'anon'}`} {...props} />
 }
 
-function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, focusTarget }) {
+function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus, focusTarget }) {
   const t = useT()
   const locale = useLocale()
-  const locked = Boolean(kase.archivedAt)
+  const locked = Boolean(kase.archivedAt) || ['closed', 'cancelled'].includes(caseStage(kase))
+  const isManager = me?.role === 'manager'
+  const meName = me?.displayName || me?.email || ''
   const initialView = focusTarget?.ruleId === 'resident_callback' ? 'activity' : 'conversations'
 
   const [subtab, setSubtab] = useState(initialView)
@@ -198,19 +219,26 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
   const [revealedPhones, setRevealedPhones] = useState({})
   const [sidebarSearch, setSidebarSearch] = useState('')
   const [sidebarFilter, setSidebarFilter] = useState('all')
+  const [showInactiveContacts, setShowInactiveContacts] = useState(false)
 
   const [waMessages, setWaMessages] = useState([])
   const [waHasMore, setWaHasMore] = useState(false)
   const [waNextBefore, setWaNextBefore] = useState(null)
   const [waLoading, setWaLoading] = useState(false)
+  const [waRefreshing, setWaRefreshing] = useState(false)
   const [waError, setWaError] = useState(null)
   const [waLiveStatus, setWaLiveStatus] = useState(whatsappStatus ?? null)
   const [lastSyncedAt, setLastSyncedAt] = useState(null)
   const [templates, setTemplates] = useState([])
   const [templatesConfigured, setTemplatesConfigured] = useState(false)
+  const [threadSearch, setThreadSearch] = useState('')
+  const [threadFilter, setThreadFilter] = useState('all')
 
   // Per-contact isolated drafts, language preferences, summaries, translations & AI intelligence
   const [draftsByContact, setDraftsByContact] = useState({})
+  const [savedDraftMeta, setSavedDraftMeta] = useState({})
+  const [draftSaveBusy, setDraftSaveBusy] = useState(false)
+  const [discardDraftOpen, setDiscardDraftOpen] = useState(false)
   const [preferredLangByContact, setPreferredLangByContact] = useState({})
   const [summaryByContact, setSummaryByContact] = useState({})
   const [intelByContact, setIntelByContact] = useState({})
@@ -228,27 +256,40 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
   const [contextLimitHit, setContextLimitHit] = useState(false)
   const [showPreviewDialog, setShowPreviewDialog] = useState(false)
 
-  // Send confirmation, failure & reconciliation state
+  // Send confirmation, failure, retry & reconciliation state
   const [reviewOpen, setReviewOpen] = useState(false)
   const [sendBusy, setSendBusy] = useState(false)
   const [sendError, setSendError] = useState(null)
   const [sendNotice, setSendNotice] = useState(null)
+  const [retryTargetMsg, setRetryTargetMsg] = useState(null)
+  const [retryRequestId, setRetryRequestId] = useState('')
+  const [retryBusy, setRetryBusy] = useState(false)
+  const [retryError, setRetryError] = useState(null)
   const [reconcileId, setReconcileId] = useState(null)
   const [reconcileOutcome, setReconcileOutcome] = useState('confirmed_sent')
   const [reconcileNote, setReconcileNote] = useState('')
   const [ackId, setAckId] = useState(null)
   const [ackNote, setAckNote] = useState('')
 
-  // Contact Drawer / Detail / Settings / Log Communication Dialogs
+  // Contact Drawer / Detail / Status / Settings / Log Communication Dialogs
   const [contactDialogOpen, setContactDialogOpen] = useState(false)
   const [editingContactId, setEditingContactId] = useState(null)
   const [contactDetailId, setContactDetailId] = useState(null)
+  const [contactStatusTarget, setContactStatusTarget] = useState(null) // { contact, action: 'deactivate' | 'reactivate' }
+  const [contactStatusReason, setContactStatusReason] = useState('')
+  const [contactStatusBusy, setContactStatusBusy] = useState(false)
+  const [contactStatusError, setContactStatusError] = useState(null)
   const [sharedPhoneWarning, setSharedPhoneWarning] = useState(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
 
   const [logDialogOpen, setLogDialogOpen] = useState(focusTarget?.ruleId === 'resident_callback')
   const [logChannelFilter, setLogChannelFilter] = useState('all')
   const [logContactFilter, setLogContactFilter] = useState('all')
+  const [showVoidedComms, setShowVoidedComms] = useState(false)
+  const [commEditTarget, setCommEditTarget] = useState(null)
+  const [commVoidTarget, setCommVoidTarget] = useState(null)
+  const [commVoidReason, setCommVoidReason] = useState('')
+  const [commExpandedRevs, setCommExpandedRevs] = useState({})
   const [selectedLogIds, setSelectedLogIds] = useState([])
   const [taskDraft, setTaskDraft] = useState(null)
   const [logBusy, setLogBusy] = useState(false)
@@ -256,10 +297,13 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
 
   const threadRef = useRef(null)
   const threadSeqRef = useRef(0)
+  const contactsAbortRef = useRef(null)
+  const threadAbortRef = useRef(null)
   const pollInFlightRef = useRef(false)
   const selectedContactRef = useRef('')
   const forceScrollBottomRef = useRef(false)
   const prevMsgCountRef = useRef(0)
+  const lastSavedSigRef = useRef({})
 
   const selectedContact = contacts.find((c) => c.id === selectedContactId) ?? contacts[0] ?? null
   useEffect(() => {
@@ -315,31 +359,73 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
   const loadContactsAndTemplates = useCallback(async ({ silent = false } = {}) => {
     if (!actions?.listContacts) return
     if (!silent) {
+      contactsAbortRef.current?.abort()
+      contactsAbortRef.current = typeof AbortController === 'function' ? new AbortController() : null
       setContactsLoading(true)
       setContactsError(null)
     }
+    const signal = !silent ? contactsAbortRef.current?.signal : undefined
     try {
-      const res = await actions.listContacts(kase.id)
+      const res = await actions.listContacts(kase.id, signal ? { signal } : undefined)
+      if (signal?.aborted) return
       const list = res?.contacts ?? []
       setContacts(list)
       if (res?.whatsappStatus) setWaLiveStatus(res.whatsappStatus)
-      setSelectedContactId((prev) => (prev && list.some((c) => c.id === prev) ? prev : (list[0]?.id ?? '')))
+      setSelectedContactId((prev) => (prev && list.some((c) => c.id === prev)
+        ? prev
+        : (list.find((c) => c.active !== false)?.id ?? list[0]?.id ?? '')))
     } catch (err) {
+      if (err?.name === 'AbortError' || signal?.aborted) return
       if (!silent) setContactsError(err.message)
     } finally {
-      if (!silent) setContactsLoading(false)
+      if (!silent && !signal?.aborted) setContactsLoading(false)
     }
     if (!silent && actions?.listWhatsAppTemplates) {
-      actions.listWhatsAppTemplates(kase.id).then((res) => {
+      actions.listWhatsAppTemplates(kase.id, false, signal ? { signal } : undefined).then((res) => {
+        if (signal?.aborted) return
         setTemplatesConfigured(Boolean(res?.configured))
         const list = res?.templates ?? []
         setTemplates(list)
+      }).catch(() => {})
+    }
+    if (!silent && actions?.listWhatsAppDrafts) {
+      actions.listWhatsAppDrafts(kase.id, signal ? { signal } : undefined).then((res) => {
+        if (signal?.aborted) return
+        const rows = res?.drafts ?? []
+        if (!rows.length) return
+        setDraftsByContact((prev) => {
+          const next = { ...prev }
+          for (const d of rows) {
+            if (!d?.contactId || next[d.contactId]?.draft?.trim()) continue
+            const vars = Array.isArray(d.templateVariables) ? [...d.templateVariables, '', '', ''].slice(0, 3) : ['', '', '']
+            next[d.contactId] = {
+              ...EMPTY_DRAFT_STATE(),
+              sendMode: d.mode || 'freeform',
+              draft: d.body || '',
+              templateName: d.templateName || '',
+              templateVars: vars,
+              lang: d.templateLanguage || 'auto',
+            }
+            lastSavedSigRef.current[d.contactId] = JSON.stringify({ mode: d.mode || 'freeform', body: d.body || '', templateName: d.templateName || '', vars })
+          }
+          return next
+        })
+        setSavedDraftMeta((prev) => {
+          const next = { ...prev }
+          for (const d of rows) {
+            if (d?.contactId) next[d.contactId] = { updatedAt: d.updatedAt, restored: true }
+          }
+          return next
+        })
       }).catch(() => {})
     }
   }, [actions, kase.id])
 
   useEffect(() => {
     loadContactsAndTemplates()
+    return () => {
+      contactsAbortRef.current?.abort()
+    }
   }, [loadContactsAndTemplates])
 
   const loadThread = useCallback(async (contactId, { before = null, append = false, silent = false } = {}) => {
@@ -351,11 +437,18 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
       return
     }
     const seq = ++threadSeqRef.current
+    if (!silent) {
+      threadAbortRef.current?.abort()
+      threadAbortRef.current = typeof AbortController === 'function' ? new AbortController() : null
+    }
+    const signal = !silent ? threadAbortRef.current?.signal : undefined
     const el = threadRef.current
     const wasNearBottom = el ? (el.scrollHeight - el.scrollTop - el.clientHeight < 60) : true
     const prevScrollHeight = el?.scrollHeight ?? 0
 
-    if (!silent) {
+    if (silent) {
+      setWaRefreshing(true)
+    } else {
       setWaLoading(true)
       setWaError(null)
     }
@@ -365,8 +458,8 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
         limit: 20,
         markRead: !append,
         ...(before ? { before } : {}),
-      })
-      if (seq !== threadSeqRef.current) return
+      }, signal ? { signal } : undefined)
+      if (signal?.aborted || seq !== threadSeqRef.current) return
       const rows = res?.messages ?? []
       setWaMessages((prev) => (append ? [...rows, ...prev] : rows))
       setWaHasMore(Boolean(res?.hasMore))
@@ -386,9 +479,11 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
         })
       }
     } catch (err) {
+      if (err?.name === 'AbortError' || signal?.aborted) return
       if (!silent && seq === threadSeqRef.current) setWaError(err.message)
     } finally {
-      if (!silent && seq === threadSeqRef.current) setWaLoading(false)
+      if (silent) setWaRefreshing(false)
+      else if (seq === threadSeqRef.current && !signal?.aborted) setWaLoading(false)
     }
   }, [actions, kase.id])
 
@@ -396,10 +491,13 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
     if (selectedContact?.id) {
       forceScrollBottomRef.current = true
       loadThread(selectedContact.id)
-    } else {
-      setWaMessages([])
-      setWaHasMore(false)
+      return () => {
+        threadAbortRef.current?.abort()
+      }
     }
+    setWaMessages([])
+    setWaHasMore(false)
+    return undefined
   }, [kase.id, selectedContact?.id, loadThread])
 
   // Controlled live polling while Communications -> Conversations is visible, without touching drafts or resetting scroll.
@@ -442,10 +540,16 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
     prevMsgCountRef.current = waMessages.length
   }, [waMessages.length])
 
+  const inactiveContactsCount = useMemo(
+    () => contacts.filter((c) => c.active === false).length,
+    [contacts],
+  )
+
   const filteredContacts = useMemo(() => {
     const q = sidebarSearch.trim().toLowerCase()
     return contacts
       .filter((c) => {
+        if (!showInactiveContacts && c.active === false && c.id !== selectedContact?.id) return false
         if (sidebarFilter === 'needs_reply') {
           const st = derivedStatusOf(c)
           if (st !== 'needs_reply' && st !== 'sending_failed' && st !== 'followup_required') return false
@@ -453,15 +557,22 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
           return false
         } else if (sidebarFilter === 'contractor' && c.contactType !== 'contractor') {
           return false
+        } else if (sidebarFilter === 'agency' && c.contactType !== 'agency') {
+          return false
         }
         if (!q) return true
         return (
           c.name.toLowerCase().includes(q) ||
+          (c.email || '').toLowerCase().includes(q) ||
+          (c.roleLabel || '').toLowerCase().includes(q) ||
           (c.lastMessagePreview || '').toLowerCase().includes(q) ||
           roleLabel(c.contactType, t).toLowerCase().includes(q)
         )
       })
       .sort((a, b) => {
+        const aOff = a.active === false ? 1 : 0
+        const bOff = b.active === false ? 1 : 0
+        if (aOff !== bOff) return aOff - bOff
         const pa = statusPriority[derivedStatusOf(a)] ?? 9
         const pb = statusPriority[derivedStatusOf(b)] ?? 9
         if (pa !== pb) return pa - pb
@@ -469,7 +580,23 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
         const tb = new Date(b.lastMessageAt || b.createdAt || 0).getTime()
         return tb - ta
       })
-  }, [contacts, sidebarSearch, sidebarFilter, t])
+  }, [contacts, sidebarSearch, sidebarFilter, showInactiveContacts, selectedContact?.id, t])
+
+  const displayedWaMessages = useMemo(() => {
+    const q = threadSearch.trim().toLowerCase()
+    return waMessages.filter((m) => {
+      if (threadFilter === 'inbound' && m.direction !== 'inbound') return false
+      if (threadFilter === 'outbound' && m.direction !== 'outbound') return false
+      if (threadFilter === 'failed_or_unknown' && !['failed', 'delivery_unknown'].includes(m.status)) return false
+      if (!q) return true
+      return (
+        (m.body || '').toLowerCase().includes(q) ||
+        (m.templateName || '').toLowerCase().includes(q) ||
+        (m.senderLabel || '').toLowerCase().includes(q) ||
+        (m.errorMessage || '').toLowerCase().includes(q)
+      )
+    })
+  }, [waMessages, threadSearch, threadFilter])
 
   const totalUnread = contacts.reduce((sum, c) => sum + (c.unreadCount || 0), 0)
   const activeTemplate = templates.find((tp) => tp.name === (currentDraftState.templateName || templates[0]?.name)) ?? templates[0] ?? null
@@ -722,6 +849,12 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
         setSendError(res.message?.errorMessage || t(`cases.wa.status.${res.outcome}`))
       } else {
         setSendNotice(res?.deduplicated ? t('cases.wa.dedupNotice') : t('cases.wa.acceptedNotice'))
+        delete lastSavedSigRef.current[targetContactId]
+        setSavedDraftMeta((prev) => {
+          const next = { ...prev }
+          delete next[targetContactId]
+          return next
+        })
         updateContactDraft(targetContactId, {
           draft: ds.sendMode === 'freeform' ? '' : ds.draft,
           aiGenerated: false,
@@ -737,6 +870,132 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
       setSendError(err.message)
     } finally {
       setSendBusy(false)
+    }
+  }
+
+  const saveDraftForContact = useCallback(async (contactId, ds) => {
+    if (!actions?.saveWhatsAppDraft || !contactId || locked) return
+    const contact = contacts.find((c) => c.id === contactId)
+    if (contact?.active === false) return
+    const tpl = templates.find((tp) => tp.name === (ds.templateName || templates[0]?.name)) ?? templates[0]
+    const mode = ds.sendMode || 'freeform'
+    const body = ds.draft || ''
+    if (!body.trim() && !(mode === 'template' && tpl?.name)) return
+    const sig = JSON.stringify({ mode, body, templateName: tpl?.name || '', vars: ds.templateVars || [] })
+    if (lastSavedSigRef.current[contactId] === sig) return
+    setDraftSaveBusy(true)
+    try {
+      const res = await actions.saveWhatsAppDraft(kase.id, contactId, {
+        mode,
+        body,
+        ...(tpl?.name ? { templateName: tpl.name, templateLanguage: tpl.language || 'en', templateVariables: ds.templateVars || [] } : {}),
+      })
+      lastSavedSigRef.current[contactId] = sig
+      if (res?.draft) {
+        setSavedDraftMeta((prev) => ({ ...prev, [contactId]: { updatedAt: res.draft.updatedAt || new Date().toISOString(), restored: false } }))
+      }
+    } catch (err) {
+      setDraftError(err.message)
+    } finally {
+      setDraftSaveBusy(false)
+    }
+  }, [actions, contacts, kase.id, locked, templates])
+
+  const selectedContactActive = selectedContact?.active !== false
+  const selectedDraftText = currentDraftState.draft
+  const selectedDraftMode = currentDraftState.sendMode
+  const selectedDraftTpl = currentDraftState.templateName
+  const selectedDraftVarsSig = (currentDraftState.templateVars ?? []).join('|')
+
+  useEffect(() => {
+    if (!actions?.saveWhatsAppDraft || !selectedContact?.id || locked || !selectedContactActive) return undefined
+    if (!selectedDraftText.trim() && !(selectedDraftMode === 'template' && selectedDraftTpl)) return undefined
+    const contactId = selectedContact.id
+    const timer = setTimeout(() => {
+      const ds = draftsByContact[contactId]
+      if (ds) saveDraftForContact(contactId, ds)
+    }, 1200)
+    return () => clearTimeout(timer)
+  }, [
+    actions?.saveWhatsAppDraft,
+    selectedContact?.id,
+    selectedContactActive,
+    locked,
+    selectedDraftText,
+    selectedDraftMode,
+    selectedDraftTpl,
+    selectedDraftVarsSig,
+    draftsByContact,
+    saveDraftForContact,
+  ])
+
+  const discardCurrentDraft = async () => {
+    if (!selectedContact?.id) return
+    const contactId = selectedContact.id
+    setDraftSaveBusy(true)
+    try {
+      if (actions?.discardWhatsAppDraft) {
+        await actions.discardWhatsAppDraft(kase.id, contactId)
+      }
+      delete lastSavedSigRef.current[contactId]
+      setSavedDraftMeta((prev) => {
+        const next = { ...prev }
+        delete next[contactId]
+        return next
+      })
+      updateContactDraft(contactId, {
+        ...EMPTY_DRAFT_STATE(),
+        lang: preferredLangByContact[contactId] || 'auto',
+        templateName: templates[0]?.name || '',
+      })
+      setDiscardDraftOpen(false)
+    } catch (err) {
+      setDraftError(err.message)
+    } finally {
+      setDraftSaveBusy(false)
+    }
+  }
+
+  const submitRetryMessage = async () => {
+    if (!actions?.retryWhatsAppMessage || !retryTargetMsg?.id || !selectedContact?.id) return
+    setRetryBusy(true)
+    setRetryError(null)
+    try {
+      const res = await actions.retryWhatsAppMessage(kase.id, retryTargetMsg.id, {
+        confirmed: true,
+        requestId: retryRequestId || randomRequestId(),
+      })
+      if (res?.outcome === 'failed' || res?.outcome === 'delivery_unknown') {
+        setRetryError(res.message?.errorMessage || classifyWaError(res.message, t) || t(`cases.wa.status.${res.outcome}`))
+      } else {
+        setSendNotice(res?.deduplicated ? t('cases.wa.dedupNotice') : t('cases.wa.acceptedNotice'))
+        setRetryTargetMsg(null)
+        forceScrollBottomRef.current = true
+      }
+      await loadThread(selectedContact.id)
+    } catch (err) {
+      setRetryError(err.message)
+    } finally {
+      setRetryBusy(false)
+    }
+  }
+
+  const submitContactStatusChange = async () => {
+    if (!contactStatusTarget?.contact?.id || !contactStatusReason.trim()) return
+    const { contact, action } = contactStatusTarget
+    const fn = action === 'deactivate' ? actions?.deactivateContact : actions?.reactivateContact
+    if (!fn) return
+    setContactStatusBusy(true)
+    setContactStatusError(null)
+    try {
+      await fn(kase.id, contact.id, contactStatusReason.trim())
+      setContactStatusTarget(null)
+      setContactStatusReason('')
+      await loadContactsAndTemplates()
+    } catch (err) {
+      setContactStatusError(err.message)
+    } finally {
+      setContactStatusBusy(false)
     }
   }
 
@@ -769,8 +1028,10 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
     () => [...(kase.communications ?? [])].sort((a, b) => new Date(b.at) - new Date(a.at)),
     [kase.communications],
   )
+  const voidedCommsCount = useMemo(() => comms.filter((m) => Boolean(m.withdrawnAt)).length, [comms])
   const channels = useMemo(() => [...new Set(comms.map((m) => channelKey(m.channel)))], [comms])
   const filteredActivity = comms.filter((m) => {
+    if (!showVoidedComms && m.withdrawnAt) return false
     if (logChannelFilter !== 'all' && channelKey(m.channel) !== logChannelFilter) return false
     if (logContactFilter !== 'all' && (m.party || '').toLowerCase() !== logContactFilter.toLowerCase()) return false
     return true
@@ -823,6 +1084,9 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
           </Tab>
         </TabList>
         <div className="comm-top-actions">
+          {waRefreshing && (
+            <span className="small muted">{t('cases.comm.refreshing')}</span>
+          )}
           {lastSyncedAt && (
             <span className="comm-sync-chip small muted" title={fmtSgFull(lastSyncedAt.toISOString(), locale)}>
               <span className="comm-sync-dot" aria-hidden="true" />
@@ -865,7 +1129,18 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
         </div>
       </header>
 
-      {contactsError && <MessageBar intent="error" className="comm-banner"><MessageBarBody>{contactsError}</MessageBarBody></MessageBar>}
+      {contactsError && (
+        <MessageBar intent="error" className="comm-banner">
+          <MessageBarBody>
+            <div className="pt-row">
+              <span>{contactsError}</span>
+              <Button size="small" appearance="subtle" onClick={() => loadContactsAndTemplates()}>
+                {t('app.retry')}
+              </Button>
+            </div>
+          </MessageBarBody>
+        </MessageBar>
+      )}
 
       {/* VIEW 1: CONVERSATIONS (3-Pane Messaging Workspace) */}
       {subtab === 'conversations' && (
@@ -894,6 +1169,7 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
                   ['needs_reply', t('cases.comm.filterNeedsReply')],
                   ['resident', t('cases.comm.filterResidents')],
                   ['contractor', t('cases.comm.filterContractors')],
+                  ['agency', t('cases.comm.filterAgencies')],
                 ].map(([key, label]) => (
                   <button
                     key={key}
@@ -906,11 +1182,21 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
                   </button>
                 ))}
               </div>
+              {inactiveContactsCount > 0 && (
+                <label className="small muted pt-inline6">
+                  <input
+                    type="checkbox"
+                    checked={showInactiveContacts}
+                    onChange={(e) => setShowInactiveContacts(e.target.checked)}
+                  />
+                  {t('cases.comm.showInactiveContacts', { n: inactiveContactsCount })}
+                </label>
+              )}
             </div>
 
             <div className="comm-sidebar-list" role="tablist" aria-label={t('cases.wa.contacts')}>
               {contactsLoading && !contacts.length ? (
-                <div className="pt-center"><Spinner size="small" label={t('cases.loading')} /></div>
+                <div className="pt-center"><Spinner size="small" label={t('cases.comm.loadingContacts')} /></div>
               ) : contacts.length === 0 ? (
                 <div className="comm-empty-sidebar">
                   <People16Regular />
@@ -934,10 +1220,10 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
                       type="button"
                       role="tab"
                       aria-selected={active}
-                      className={`comm-conv-item${active ? ' is-active' : ''}`}
+                      className={`comm-conv-item${active ? ' is-active' : ''}${c.active === false ? ' is-inactive' : ''}`}
                       onClick={() => selectConversation(c.id)}
                     >
-                      <Avatar name={c.name} size={32} color="brand" className="comm-avatar" />
+                      <Avatar name={c.name} size={32} color={c.active === false ? 'neutral' : 'brand'} className="comm-avatar" />
                       <div className="comm-conv-main">
                         <div className="comm-conv-top">
                           <strong className="comm-conv-name">{c.name}</strong>
@@ -945,10 +1231,11 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
                         </div>
                         <div className="comm-conv-sub">
                           <span className="comm-conv-role">{roleLabel(c.contactType, t)}</span>
+                          {c.active === false && <Badge appearance="tint" color="subtle" size="small">{t('cases.comm.inactiveTag')}</Badge>}
                           {c.unreadCount > 0 && <span className="comm-unread-badge">{c.unreadCount}</span>}
                         </div>
                         <p className="comm-conv-preview">{c.lastMessagePreview || t('cases.comm.noMessagesYet')}</p>
-                        {st !== 'up_to_date' && (
+                        {st !== 'up_to_date' && c.active !== false && (
                           <span className={`comm-status-chip is-${st}`}>{t(meta.badgeKey)}</span>
                         )}
                       </div>
@@ -987,6 +1274,9 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
                     <div className="comm-conv-title-wrap">
                       <div className="comm-conv-title-line">
                         <strong>{selectedContact.name}</strong>
+                        {selectedContact.active === false && (
+                          <Badge appearance="tint" color="subtle" size="small">{t('cases.comm.inactiveTag')}</Badge>
+                        )}
                         <span className="small muted">
                           {roleLabel(selectedContact.contactType, t)} · {t('cases.comm.channelWhatsapp')} · {revealedPhones[selectedContact.id] || selectedContact.maskedPhone || t('cases.wa.noPhone')}
                         </span>
@@ -1033,6 +1323,16 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
                               </MenuItem>
                             </>
                           )}
+                          {!locked && selectedContact.active !== false && actions?.deactivateContact && (
+                            <MenuItem onClick={() => { setContactStatusTarget({ contact: selectedContact, action: 'deactivate' }); setContactStatusReason(''); setContactStatusError(null) }}>
+                              {t('cases.comm.deactivateContact')}
+                            </MenuItem>
+                          )}
+                          {!locked && selectedContact.active === false && actions?.reactivateContact && (
+                            <MenuItem onClick={() => { setContactStatusTarget({ contact: selectedContact, action: 'reactivate' }); setContactStatusReason(''); setContactStatusError(null) }}>
+                              {t('cases.comm.reactivateContact')}
+                            </MenuItem>
+                          )}
                           <MenuItem icon={<Sparkle16Regular />} onClick={runSummarize}>
                             {t('cases.comm.viewSummary')}
                           </MenuItem>
@@ -1052,9 +1352,44 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
                   </div>
                 </div>
 
+                {/* Thread Search & Filter Bar */}
+                {waMessages.length > 0 && (
+                  <div className="comm-thread-toolbar">
+                    <SearchBox
+                      size="small"
+                      value={threadSearch}
+                      onChange={(_e, d) => setThreadSearch(d.value)}
+                      placeholder={t('cases.comm.searchThreadPlaceholder')}
+                      aria-label={t('cases.comm.searchThreadPlaceholder')}
+                    />
+                    <Select
+                      size="small"
+                      value={threadFilter}
+                      onChange={(_e, d) => setThreadFilter(d.value)}
+                      aria-label={t('cases.comm.threadFilterAll')}
+                    >
+                      <option value="all">{t('cases.comm.threadFilterAll')}</option>
+                      <option value="inbound">{t('cases.comm.threadFilterInbound')}</option>
+                      <option value="outbound">{t('cases.comm.threadFilterOutbound')}</option>
+                      <option value="failed_or_unknown">{t('cases.comm.threadFilterFailed')}</option>
+                    </Select>
+                  </div>
+                )}
+
                 {/* Message Thread */}
                 <div className="comm-thread" ref={threadRef} role="log" aria-label={t('cases.wa.thread')}>
-                  {waError && <MessageBar intent="error"><MessageBarBody>{waError}</MessageBarBody></MessageBar>}
+                  {waError && (
+                    <MessageBar intent="error">
+                      <MessageBarBody>
+                        <div className="pt-row">
+                          <span>{waError || t('cases.comm.loadError')}</span>
+                          <Button size="small" appearance="subtle" onClick={() => loadThread(selectedContact.id)}>
+                            {t('app.retry')}
+                          </Button>
+                        </div>
+                      </MessageBarBody>
+                    </MessageBar>
+                  )}
                   {waHasMore && (
                     <div className="pt-center">
                       <Button size="small" appearance="subtle" disabled={waLoading} onClick={() => loadThread(selectedContact.id, { before: waNextBefore, append: true })}>
@@ -1063,12 +1398,14 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
                     </div>
                   )}
                   {waLoading && !waMessages.length ? (
-                    <div className="pt-center"><Spinner size="small" label={t('cases.loading')} /></div>
+                    <div className="pt-center"><Spinner size="small" label={t('cases.comm.loadingMessages')} /></div>
                   ) : waMessages.length === 0 ? (
                     <p className="muted small pt-center pt-m0">{t('cases.wa.noMessages')}</p>
+                  ) : displayedWaMessages.length === 0 ? (
+                    <p className="muted small pt-center pt-m0">{t('cases.comm.emptyFilter')}</p>
                   ) : (
-                    waMessages.map((m, i) => {
-                      const prev = i > 0 ? waMessages[i - 1] : null
+                    displayedWaMessages.map((m, i) => {
+                      const prev = i > 0 ? displayedWaMessages[i - 1] : null
                       const showDay = !prev || sgDayKey(prev.createdAt) !== sgDayKey(m.createdAt)
                       const st = MSG_STATUS_META[m.status] ?? { color: 'subtle', key: 'cases.wa.status.sent' }
                       const selectedForAi = currentDraftState.selectedWaIds.includes(m.id)
@@ -1105,7 +1442,9 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
                               </div>
                               <p className="pt-fs14 pt-m0 pt-wa-body">{m.body}</p>
                               {m.templateName && <span className="small muted comm-tpl-note">{t('cases.wa.templateTag', { name: m.templateName })}</span>}
-                              {m.errorMessage && <p className="small pt-bad pt-mt4 pt-m0">{m.errorMessage}</p>}
+                              {(m.errorMessage || m.errorCode) && (
+                                <p className="small pt-bad pt-mt4 pt-m0">{classifyWaError(m, t)}</p>
+                              )}
 
                               {translation && (
                                 <div className="comm-msg-translation">
@@ -1165,20 +1504,35 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
                                     )
                                   )}
                                   {m.direction === 'outbound' && m.status === 'failed' && !locked && (
-                                    <button
-                                      type="button"
-                                      className="pt-btn pt-secondary"
-                                      onClick={() => {
-                                        if (m.messageMode === 'template' && m.templateName) {
-                                          updateContactDraft(selectedContact.id, { sendMode: 'template', templateName: m.templateName, draft: m.body || '' })
-                                        } else {
-                                          updateContactDraft(selectedContact.id, { sendMode: 'freeform', draft: m.body || '', aiGenerated: false })
-                                        }
-                                        setReviewOpen(false)
-                                      }}
-                                    >
-                                      {t('cases.wa.retryDraft')}
-                                    </button>
+                                    <div className="pt-inline8">
+                                      <button
+                                        type="button"
+                                        className="pt-btn pt-secondary"
+                                        onClick={() => {
+                                          if (m.messageMode === 'template' && m.templateName) {
+                                            updateContactDraft(selectedContact.id, { sendMode: 'template', templateName: m.templateName, draft: m.body || '' })
+                                          } else {
+                                            updateContactDraft(selectedContact.id, { sendMode: 'freeform', draft: m.body || '', aiGenerated: false })
+                                          }
+                                          setReviewOpen(false)
+                                        }}
+                                      >
+                                        {t('cases.wa.retryDraft')}
+                                      </button>
+                                      {actions?.retryWhatsAppMessage && selectedContact?.active !== false && !m.retrySuperseded && (
+                                        <button
+                                          type="button"
+                                          className="pt-btn pt-secondary"
+                                          onClick={() => {
+                                            setRetryTargetMsg(m)
+                                            setRetryRequestId(randomRequestId())
+                                            setRetryError(null)
+                                          }}
+                                        >
+                                          {t('cases.wa.retrySendBtn')}
+                                        </button>
+                                      )}
+                                    </div>
                                   )}
                                   {m.direction === 'inbound' && !m.acknowledgedAt && !locked && (
                                     ackId === m.id ? (
@@ -1417,6 +1771,41 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
                       </p>
                     )}
 
+                    <div className="comm-draft-bar">
+                      <span className="small muted">
+                        {draftSaveBusy
+                          ? t('cases.comm.draftSaving')
+                          : savedDraftMeta[selectedContact.id]?.restored
+                            ? t('cases.comm.draftRestored')
+                            : savedDraftMeta[selectedContact.id]?.updatedAt
+                              ? t('cases.comm.draftSaved', { time: fmtSgTime(savedDraftMeta[selectedContact.id].updatedAt, locale) })
+                              : ''}
+                      </span>
+                      <div className="pt-inline8">
+                        {actions?.saveWhatsAppDraft && selectedContact.active !== false && (
+                          <Button
+                            size="small"
+                            appearance="subtle"
+                            disabled={draftSaveBusy || (!currentDraftState.draft.trim() && !(currentDraftState.sendMode === 'template' && activeTemplate))}
+                            onClick={() => saveDraftForContact(selectedContact.id, currentDraftState)}
+                          >
+                            {t('cases.comm.draftSaveBtn')}
+                          </Button>
+                        )}
+                        {(currentDraftState.draft.trim() || savedDraftMeta[selectedContact.id]) && (
+                          <Button
+                            size="small"
+                            appearance="subtle"
+                            icon={<Delete16Regular />}
+                            disabled={draftSaveBusy}
+                            onClick={() => setDiscardDraftOpen(true)}
+                          >
+                            {t('cases.comm.draftDiscardBtn')}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
                     <div className="comm-composer-foot">
                       <div className="pt-inline8">
                         <Select
@@ -1550,6 +1939,12 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
                   {contacts.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
                 </Select>
               )}
+              {voidedCommsCount > 0 && (
+                <label className="small muted pt-inline6">
+                  <input type="checkbox" checked={showVoidedComms} onChange={(e) => setShowVoidedComms(e.target.checked)} />
+                  {t('cases.tab.commShowVoided', { n: voidedCommsCount })}
+                </label>
+              )}
             </div>
             <div className="pt-inline8">
               {selectedLogIds.length > 0 && actions?.analyzeCommunications && (
@@ -1569,36 +1964,78 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
             {filteredActivity.length === 0 ? (
               <p className="muted small pt-center">{t('cases.noComms')}</p>
             ) : (
-              filteredActivity.map((m) => (
-                <div key={m.id} className="pt-comm">
-                  <div className="pt-row">
-                    <div className="pt-inline8">
-                      <input
-                        type="checkbox"
-                        checked={selectedLogIds.includes(String(m.id))}
-                        onChange={() => setSelectedLogIds((prev) => (prev.includes(String(m.id)) ? prev.filter((x) => x !== String(m.id)) : prev.length < MAX_CONTEXT_MSGS ? [...prev, String(m.id)] : prev))}
-                        aria-label={t('cases.wa.selectLog')}
-                      />
-                      <span className="pt-tag pt-tag-neutral pt-bold6">{m.channel}</span>
-                      <strong className="pt-fs13">{m.party}</strong>
-                      {m.outcome && <span className="pt-tag pt-tag-brand">{m.outcome}</span>}
+              filteredActivity.map((m) => {
+                const isVoided = Boolean(m.withdrawnAt)
+                const canMutateComm = !locked && !isVoided && (isManager || !m.actor || m.actor === meName)
+                const revList = m.revisions ?? []
+                const revsOpen = Boolean(commExpandedRevs[m.id])
+                return (
+                  <div key={m.id} className={`pt-comm${isVoided ? ' comm-card-voided' : ''}`}>
+                    <div className="pt-row">
+                      <div className="pt-inline8">
+                        <input
+                          type="checkbox"
+                          disabled={isVoided}
+                          checked={selectedLogIds.includes(String(m.id))}
+                          onChange={() => setSelectedLogIds((prev) => (prev.includes(String(m.id)) ? prev.filter((x) => x !== String(m.id)) : prev.length < MAX_CONTEXT_MSGS ? [...prev, String(m.id)] : prev))}
+                          aria-label={t('cases.wa.selectLog')}
+                        />
+                        <span className="pt-tag comm-manual-badge pt-bold6">{t('cases.tab.commManualBadge')}</span>
+                        <span className="pt-tag pt-tag-neutral pt-bold6">{m.channel}</span>
+                        <strong className="pt-fs13">{m.party}</strong>
+                        {m.outcome && <span className="pt-tag pt-tag-brand">{m.outcome}</span>}
+                        {isVoided && <Badge appearance="tint" color="subtle" size="small">{t('cases.tab.commVoidedTag')}</Badge>}
+                        {m.updatedAt && !isVoided && (
+                          <span className="small muted">{t('cases.tab.noteEditedTag', { time: fmtSgTime(m.updatedAt, locale) })}</span>
+                        )}
+                      </div>
+                      <span className="small muted pt-fs12">{fmtSgFull(m.at, locale)}</span>
                     </div>
-                    <span className="small muted pt-fs12">{fmtSgFull(m.at, locale)}</span>
-                  </div>
-                  <p className="pt-fs13 pt-m0">{m.summary}</p>
-                  {m.followUpCommitment && (
-                    <p className="small muted pt-m0"><strong>{t('cases.tab.commsCommitment')}:</strong> {m.followUpCommitment}{m.followUpDue ? ` (${fmtSgFull(m.followUpDue, locale)})` : ''}</p>
-                  )}
-                  <div className="pt-comm-foot muted">
-                    <span>{t('cases.comms.direction')}: <em>{m.direction === 'inbound' ? t('cases.comms.inbound') : t('cases.comms.outbound')}</em></span>
-                    {!locked && (
-                      <button type="button" className="pt-btn pt-ghost" onClick={() => setTaskDraft(extractTaskDraft(m.summary, kase, teams ?? []))}>
-                        <Sparkle16Regular /> {t('cases.tab.commsExtract')}
-                      </button>
+                    <p className="pt-fs13 pt-m0">{m.summary}</p>
+                    {m.followUpCommitment && (
+                      <p className="small muted pt-m0"><strong>{t('cases.tab.commsCommitment')}:</strong> {m.followUpCommitment}{m.followUpDue ? ` (${fmtSgFull(m.followUpDue, locale)})` : ''}</p>
                     )}
+                    {isVoided && m.withdrawReason && (
+                      <p className="small muted pt-m0"><em>{t('cases.common.reason')}: {m.withdrawReason}</em></p>
+                    )}
+                    {revsOpen && revList.length > 0 && (
+                      <div className="pt-revisions pt-mt6">
+                        {revList.map((r) => (
+                          <div key={r.revisionNumber || r.at} className="small muted">
+                            <strong>{t('cases.tab.evRevisionTag', { n: r.revisionNumber })}</strong> ({fmtSgFull(r.editedAt || r.at, locale)}{r.editedByLabel ? ` · ${r.editedByLabel}` : ''}): {r.channel} · {r.party} — {r.summary}
+                            {r.editReason ? ` (${r.editReason})` : ''}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="pt-comm-foot muted">
+                      <span>{t('cases.comms.direction')}: <em>{m.direction === 'inbound' ? t('cases.comms.inbound') : t('cases.comms.outbound')}</em></span>
+                      <div className="pt-inline8">
+                        {revList.length > 1 && (
+                          <button type="button" className="pt-btn pt-ghost" onClick={() => setCommExpandedRevs((p) => ({ ...p, [m.id]: !p[m.id] }))}>
+                            {revsOpen ? t('cases.tab.noteHideHistory') : `${t('cases.tab.noteViewHistory')} (${revList.length})`}
+                          </button>
+                        )}
+                        {!isVoided && !locked && (
+                          <button type="button" className="pt-btn pt-ghost" onClick={() => setTaskDraft(extractTaskDraft(m.summary, kase, teams ?? []))}>
+                            <Sparkle16Regular /> {t('cases.tab.commsExtract')}
+                          </button>
+                        )}
+                        {canMutateComm && actions?.updateCommunication && (
+                          <button type="button" className="pt-btn pt-ghost" onClick={() => { setCommEditTarget(m); setLogError(null) }}>
+                            <Edit16Regular /> {t('cases.ws.edit')}
+                          </button>
+                        )}
+                        {canMutateComm && actions?.voidCommunication && (
+                          <button type="button" className="pt-btn pt-ghost" onClick={() => { setCommVoidTarget(m); setCommVoidReason(''); setLogError(null) }}>
+                            {t('cases.tab.commVoid')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              ))
+                )
+              })
             )}
           </div>
 
@@ -1645,11 +2082,19 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
               <h4 className="pt-h4">{t('cases.wa.contacts')}</h4>
               <p className="small muted pt-m0">{t('cases.comm.contactsCount', { n: contacts.length })}</p>
             </div>
-            {!locked && actions?.createContact && (
-              <Button size="small" appearance="primary" icon={<PersonAdd16Regular />} onClick={() => openContactForm(null)}>
-                {t('cases.wa.addContact')}
-              </Button>
-            )}
+            <div className="pt-inline8">
+              {inactiveContactsCount > 0 && (
+                <label className="small muted pt-inline6">
+                  <input type="checkbox" checked={showInactiveContacts} onChange={(e) => setShowInactiveContacts(e.target.checked)} />
+                  {t('cases.comm.showInactiveContacts', { n: inactiveContactsCount })}
+                </label>
+              )}
+              {!locked && actions?.createContact && (
+                <Button size="small" appearance="primary" icon={<PersonAdd16Regular />} onClick={() => openContactForm(null)}>
+                  {t('cases.wa.addContact')}
+                </Button>
+              )}
+            </div>
           </div>
 
           {contacts.length === 0 ? (
@@ -1658,19 +2103,24 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
             </div>
           ) : (
             <div className="comm-contact-cards">
-              {contacts.map((c) => (
-                <article key={c.id} className="pt-box comm-contact-card">
+              {contacts.filter((c) => showInactiveContacts || c.active !== false).map((c) => (
+                <article key={c.id} className={`pt-box comm-contact-card${c.active === false ? ' comm-card-voided' : ''}`}>
                   <div className="pt-row">
                     <div className="pt-inline8">
-                      <Avatar name={c.name} size={32} color="brand" />
+                      <Avatar name={c.name} size={32} color={c.active === false ? 'neutral' : 'brand'} />
                       <div>
                         <strong>{c.name}</strong>
-                        <p className="small muted pt-m0">{roleLabel(c.contactType, t)}</p>
+                        <p className="small muted pt-m0">{roleLabel(c.contactType, t)}{c.roleLabel ? ` · ${c.roleLabel}` : ''}</p>
                       </div>
                     </div>
-                    <Badge appearance="tint" color={c.consentStatus === 'granted' ? 'success' : c.consentStatus === 'opted_out' ? 'danger' : 'warning'}>
-                      {t(`cases.wa.consent.${c.consentStatus || 'unknown'}`)}
-                    </Badge>
+                    <div className="pt-inline6">
+                      {c.active === false && (
+                        <Badge appearance="tint" color="subtle">{t('cases.comm.inactiveTag')}</Badge>
+                      )}
+                      <Badge appearance="tint" color={c.consentStatus === 'granted' ? 'success' : c.consentStatus === 'opted_out' ? 'danger' : 'warning'}>
+                        {t(`cases.wa.consent.${c.consentStatus || 'unknown'}`)}
+                      </Badge>
+                    </div>
                   </div>
                   <div className="pt-inline8 small">
                     <span>{revealedPhones[c.id] || c.maskedPhone || t('cases.wa.noPhone')}</span>
@@ -1680,8 +2130,14 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
                       </Button>
                     )}
                   </div>
+                  {c.email && <p className="small muted pt-m0">{c.email}</p>}
+                  {c.preferredChannel && (
+                    <p className="small muted pt-m0">{t('cases.comm.fieldPreferredChannel')}: {t(`cases.comm.channel.${c.preferredChannel}`)}</p>
+                  )}
                   <p className="small muted pt-m0">
-                    {c.windowOpen ? t('cases.wa.windowOpen') : t('cases.comm.availTemplateOnly')}
+                    {c.active === false
+                      ? t('cases.comm.availInactive')
+                      : (c.windowOpen ? t('cases.wa.windowOpen') : t('cases.comm.availTemplateOnly'))}
                   </p>
                   <div className="pt-actions-end">
                     <Button size="small" appearance="subtle" onClick={() => { selectConversation(c.id); setSubtab('conversations') }}>
@@ -1690,6 +2146,16 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
                     {!locked && actions?.updateContact && (
                       <Button size="small" appearance="secondary" icon={<Edit16Regular />} onClick={() => openContactForm(c)}>
                         {t('cases.ws.edit')}
+                      </Button>
+                    )}
+                    {!locked && c.active !== false && actions?.deactivateContact && (
+                      <Button size="small" appearance="subtle" onClick={() => { setContactStatusTarget({ contact: c, action: 'deactivate' }); setContactStatusReason(''); setContactStatusError(null) }}>
+                        {t('cases.comm.deactivateContact')}
+                      </Button>
+                    )}
+                    {!locked && c.active === false && actions?.reactivateContact && (
+                      <Button size="small" appearance="secondary" onClick={() => { setContactStatusTarget({ contact: c, action: 'reactivate' }); setContactStatusReason(''); setContactStatusError(null) }}>
+                        {t('cases.comm.reactivateContact')}
                       </Button>
                     )}
                   </div>
@@ -1772,15 +2238,33 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
         <DialogSurface className="comm-modal-sm">
           {viewingContact && (
             <DialogBody>
-              <DialogTitle>{viewingContact.name}</DialogTitle>
+              <DialogTitle>
+                <div className="pt-row">
+                  <span>{viewingContact.name}</span>
+                  {viewingContact.active === false && <Badge appearance="tint" color="subtle">{t('cases.comm.inactiveTag')}</Badge>}
+                </div>
+              </DialogTitle>
               <DialogContent className="pt-form">
-                <p className="pt-m0"><strong>{t('cases.comm.fieldRole')}:</strong> {roleLabel(viewingContact.contactType, t)}</p>
+                <p className="pt-m0"><strong>{t('cases.comm.fieldRole')}:</strong> {roleLabel(viewingContact.contactType, t)}{viewingContact.roleLabel ? ` · ${viewingContact.roleLabel}` : ''}</p>
                 <p className="pt-m0"><strong>{t('cases.comm.fieldMobile')}:</strong> {revealedPhones[viewingContact.id] || viewingContact.maskedPhone || t('cases.wa.noPhone')}</p>
+                {viewingContact.email && <p className="pt-m0"><strong>{t('cases.comm.fieldEmail')}:</strong> {viewingContact.email}</p>}
+                {viewingContact.preferredChannel && <p className="pt-m0"><strong>{t('cases.comm.fieldPreferredChannel')}:</strong> {t(`cases.comm.channel.${viewingContact.preferredChannel}`)}</p>}
                 <p className="pt-m0"><strong>{t('cases.wa.consentLabel')}:</strong> {t(`cases.wa.consent.${viewingContact.consentStatus || 'unknown'}`)}</p>
+                {viewingContact.notes && <p className="small muted pt-m0">{viewingContact.notes}</p>}
                 {viewingContact.consentNote && <p className="small muted pt-m0">{viewingContact.consentNote}</p>}
               </DialogContent>
               <DialogActions>
                 <Button appearance="subtle" onClick={() => setContactDetailId(null)}>{t('cases.create.close')}</Button>
+                {!locked && viewingContact.active !== false && actions?.deactivateContact && (
+                  <Button appearance="subtle" onClick={() => { const c = viewingContact; setContactDetailId(null); setContactStatusTarget({ contact: c, action: 'deactivate' }); setContactStatusReason(''); setContactStatusError(null) }}>
+                    {t('cases.comm.deactivateContact')}
+                  </Button>
+                )}
+                {!locked && viewingContact.active === false && actions?.reactivateContact && (
+                  <Button appearance="secondary" onClick={() => { const c = viewingContact; setContactDetailId(null); setContactStatusTarget({ contact: c, action: 'reactivate' }); setContactStatusReason(''); setContactStatusError(null) }}>
+                    {t('cases.comm.reactivateContact')}
+                  </Button>
+                )}
                 {!locked && actions?.updateContact && (
                   <Button appearance="primary" onClick={() => { const c = viewingContact; setContactDetailId(null); openContactForm(c) }}>
                     {t('cases.ws.edit')}
@@ -1788,6 +2272,117 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
                 )}
               </DialogActions>
             </DialogBody>
+          )}
+        </DialogSurface>
+      </Dialog>
+
+      {/* Safe Retry Failed Message Confirmation Dialog */}
+      <Dialog open={Boolean(retryTargetMsg)} onOpenChange={(_e, d) => !d.open && !retryBusy && setRetryTargetMsg(null)}>
+        <DialogSurface className="comm-modal-sm">
+          {retryTargetMsg && (
+            <DialogBody>
+              <DialogTitle>{t('cases.wa.retryConfirmTitle')}</DialogTitle>
+              <DialogContent className="pt-form">
+                <p className="small muted pt-m0">{t('cases.wa.retryConfirmLead')}</p>
+                {classifyWaError(retryTargetMsg, t) && (
+                  <MessageBar intent="warning"><MessageBarBody>{classifyWaError(retryTargetMsg, t)}</MessageBarBody></MessageBar>
+                )}
+                <div className="pt-box small pt-wa-body">{retryTargetMsg.body}</div>
+                {retryError && <MessageBar intent="error"><MessageBarBody>{retryError}</MessageBarBody></MessageBar>}
+              </DialogContent>
+              <DialogActions>
+                <Button appearance="subtle" disabled={retryBusy} onClick={() => setRetryTargetMsg(null)}>{t('cases.common.cancel')}</Button>
+                <Button appearance="primary" icon={<Send16Regular />} disabled={retryBusy} onClick={submitRetryMessage}>
+                  {retryBusy ? t('cases.wa.sendingNow') : t('cases.wa.retrySendBtn')}
+                </Button>
+              </DialogActions>
+            </DialogBody>
+          )}
+        </DialogSurface>
+      </Dialog>
+
+      {/* Discard Draft Confirmation Dialog */}
+      <Dialog open={discardDraftOpen} onOpenChange={(_e, d) => !d.open && setDiscardDraftOpen(false)}>
+        <DialogSurface className="comm-modal-sm">
+          <DialogBody>
+            <DialogTitle>{t('cases.comm.draftDiscardBtn')}</DialogTitle>
+            <DialogContent className="pt-form">
+              <p className="small muted pt-m0">{t('cases.comm.discardDraftConfirmLead')}</p>
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="subtle" disabled={draftSaveBusy} onClick={() => setDiscardDraftOpen(false)}>{t('cases.common.cancel')}</Button>
+              <Button appearance="primary" disabled={draftSaveBusy} onClick={discardCurrentDraft}>{t('cases.comm.draftDiscardBtn')}</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+
+      {/* Contact Deactivate / Reactivate Dialog */}
+      <Dialog open={Boolean(contactStatusTarget)} onOpenChange={(_e, d) => !d.open && !contactStatusBusy && setContactStatusTarget(null)}>
+        <DialogSurface className="comm-modal-sm">
+          {contactStatusTarget && (
+            <form onSubmit={(e) => { e.preventDefault(); submitContactStatusChange() }}>
+              <DialogBody>
+                <DialogTitle>
+                  {contactStatusTarget.action === 'deactivate' ? t('cases.comm.deactivateContact') : t('cases.comm.reactivateContact')} — {contactStatusTarget.contact.name}
+                </DialogTitle>
+                <DialogContent className="pt-form">
+                  <p className="small muted pt-m0">
+                    {contactStatusTarget.action === 'deactivate' ? t('cases.comm.deactivateLead') : t('cases.comm.reactivateLead')}
+                  </p>
+                  {contactStatusError && <MessageBar intent="error"><MessageBarBody>{contactStatusError}</MessageBarBody></MessageBar>}
+                  <Field label={t('cases.common.reason')} required>
+                    <Input required value={contactStatusReason} onChange={(_e, d) => setContactStatusReason(d.value)} />
+                  </Field>
+                </DialogContent>
+                <DialogActions>
+                  <Button appearance="subtle" disabled={contactStatusBusy} onClick={() => setContactStatusTarget(null)}>{t('cases.common.cancel')}</Button>
+                  <Button type="submit" appearance="primary" disabled={contactStatusBusy || !contactStatusReason.trim()}>
+                    {contactStatusTarget.action === 'deactivate' ? t('cases.comm.deactivateContact') : t('cases.comm.reactivateContact')}
+                  </Button>
+                </DialogActions>
+              </DialogBody>
+            </form>
+          )}
+        </DialogSurface>
+      </Dialog>
+
+      {/* Void Manual Communication Dialog */}
+      <Dialog open={Boolean(commVoidTarget)} onOpenChange={(_e, d) => !d.open && !logBusy && setCommVoidTarget(null)}>
+        <DialogSurface className="comm-modal-sm">
+          {commVoidTarget && (
+            <form onSubmit={async (e) => {
+              e.preventDefault()
+              if (!actions?.voidCommunication || !commVoidReason.trim()) return
+              setLogBusy(true)
+              setLogError(null)
+              try {
+                await actions.voidCommunication(kase.id, commVoidTarget.id, commVoidReason.trim())
+                setCommVoidTarget(null)
+                setCommVoidReason('')
+              } catch (err) {
+                setLogError(err.message)
+              } finally {
+                setLogBusy(false)
+              }
+            }}>
+              <DialogBody>
+                <DialogTitle>{t('cases.tab.commVoid')} — {commVoidTarget.channel}</DialogTitle>
+                <DialogContent className="pt-form">
+                  {logError && <MessageBar intent="error"><MessageBarBody>{logError}</MessageBarBody></MessageBar>}
+                  <div className="pt-box small">{commVoidTarget.summary}</div>
+                  <Field label={t('cases.common.reason')} required>
+                    <Input required value={commVoidReason} onChange={(_e, d) => setCommVoidReason(d.value)} />
+                  </Field>
+                </DialogContent>
+                <DialogActions>
+                  <Button appearance="subtle" disabled={logBusy} onClick={() => setCommVoidTarget(null)}>{t('cases.common.cancel')}</Button>
+                  <Button type="submit" appearance="primary" disabled={logBusy || !commVoidReason.trim()}>
+                    {t('cases.tab.commVoid')}
+                  </Button>
+                </DialogActions>
+              </DialogBody>
+            </form>
           )}
         </DialogSurface>
       </Dialog>
@@ -1853,21 +2448,27 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
         </DialogSurface>
       </Dialog>
 
-      {/* Manual Log Communication Dialog */}
-      {logDialogOpen && (
+      {/* Manual Log Communication Dialog (Create or Edit/Correct) */}
+      {(logDialogOpen || commEditTarget) && (
         <LogCommunicationDialog
           kase={kase}
           selectedContact={selectedContact}
+          contacts={contacts}
+          initialComm={commEditTarget}
           actions={actions}
           busy={logBusy}
           error={logError}
           onSubmit={async (payload) => {
-            if (!actions?.logCommunication) return false
             setLogBusy(true)
             setLogError(null)
             try {
-              await actions.logCommunication(kase.id, payload)
-              setLogDialogOpen(false)
+              if (commEditTarget?.id && actions?.updateCommunication) {
+                await actions.updateCommunication(kase.id, commEditTarget.id, payload)
+                setCommEditTarget(null)
+              } else if (actions?.logCommunication) {
+                await actions.logCommunication(kase.id, payload)
+                setLogDialogOpen(false)
+              }
               return true
             } catch (err) {
               setLogError(err.message)
@@ -1876,7 +2477,7 @@ function CaseCommsInner({ kase, teams, actions, integrations, whatsappStatus, fo
               setLogBusy(false)
             }
           }}
-          onClose={() => setLogDialogOpen(false)}
+          onClose={() => { setLogDialogOpen(false); setCommEditTarget(null) }}
         />
       )}
 
@@ -2018,13 +2619,18 @@ function InsightsContent({
 
 function ContactFormDialog({ kaseId, contact, initialPreferredLang, actions, sharedWarningCount, onClose, onSaved }) {
   const t = useT()
+  const isInactive = contact?.active === false
   const [name, setName] = useState(contact?.name || '')
   const [contactType, setContactType] = useState(contact?.contactType || 'resident')
+  const [contactRoleLabel, setContactRoleLabel] = useState(contact?.roleLabel || '')
+  const [email, setEmail] = useState(contact?.email || '')
+  const [preferredChannel, setPreferredChannel] = useState(contact?.preferredChannel || 'whatsapp')
+  const [notes, setNotes] = useState(contact?.notes || '')
   const [countryCode, setCountryCode] = useState('+65')
   const [localPhone, setLocalPhone] = useState('')
-  const [preferredLang, setPreferredLang] = useState(initialPreferredLang || 'en')
+  const [preferredLang, setPreferredLang] = useState(contact?.preferredLanguage || initialPreferredLang || 'en')
   const [consentStatus, setConsentStatus] = useState(contact?.consentStatus || 'unknown')
-  const [permissionConfirmed, setPermissionConfirmed] = useState(Boolean(contact?.whatsappEligible && contact?.consentStatus === 'granted'))
+  const [permissionConfirmed, setPermissionConfirmed] = useState(Boolean(contact?.whatsappEligible && contact?.consentStatus === 'granted' && !isInactive))
   const [optOutReason, setOptOutReason] = useState(contact?.optOutReason || '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -2048,8 +2654,13 @@ function ContactFormDialog({ kaseId, contact, initialPreferredLang, actions, sha
       const payload = {
         name: name.trim(),
         contactType,
+        roleLabel: contactRoleLabel.trim(),
+        email: email.trim(),
+        preferredChannel,
+        preferredLanguage: preferredLang,
+        notes: notes.trim(),
         consentStatus: effectiveConsent,
-        whatsappEligible: Boolean(permissionConfirmed && effectiveConsent === 'granted'),
+        whatsappEligible: Boolean(!isInactive && permissionConfirmed && effectiveConsent === 'granted'),
         optOutReason: optOutReason.trim(),
         ...(trimmedPhone ? {
           phone: trimmedPhone,
@@ -2076,20 +2687,27 @@ function ContactFormDialog({ kaseId, contact, initialPreferredLang, actions, sha
             <DialogContent className="pt-form">
               <p className="small muted pt-m0">{t('cases.comm.contactDrawerSub')}</p>
               {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
+              {isInactive && <MessageBar intent="warning"><MessageBarBody>{t('cases.comm.availInactive')}</MessageBarBody></MessageBar>}
               {sharedWarningCount > 0 && (
                 <MessageBar intent="warning">
                   <MessageBarBody>{t('cases.comm.sharedPhoneNotice', { n: sharedWarningCount })}</MessageBarBody>
                 </MessageBar>
               )}
 
-              <Field label={t('cases.comm.fieldName')} required>
-                <Input required value={name} onChange={(_e, d) => setName(d.value)} placeholder="Mrs Tan" />
-              </Field>
+              <div className="pt-grid2">
+                <Field label={t('cases.comm.fieldName')} required>
+                  <Input required value={name} onChange={(_e, d) => setName(d.value)} placeholder="Mrs Tan" />
+                </Field>
+                <Field label={t('cases.comm.fieldRole')}>
+                  <Input value={contactRoleLabel} onChange={(_e, d) => setContactRoleLabel(d.value)} placeholder="Unit owner / Site supervisor" />
+                </Field>
+              </div>
 
               <div className="comm-role-pills" role="radiogroup" aria-label={t('cases.comm.fieldRole')}>
                 {[
                   ['resident', t('cases.wa.contactType.resident')],
                   ['contractor', t('cases.wa.contactType.contractor')],
+                  ['agency', t('cases.wa.contactType.agency')],
                   ['operational', t('cases.comm.staffRole')],
                 ].map(([val, lbl]) => (
                   <button
@@ -2121,6 +2739,19 @@ function ContactFormDialog({ kaseId, contact, initialPreferredLang, actions, sha
               </div>
 
               <div className="pt-grid2">
+                <Field label={t('cases.comm.fieldEmail')}>
+                  <Input type="email" value={email} onChange={(_e, d) => setEmail(d.value)} placeholder="contact@example.com" />
+                </Field>
+                <Field label={t('cases.comm.fieldPreferredChannel')}>
+                  <Select value={preferredChannel} onChange={(_e, d) => setPreferredChannel(d.value)}>
+                    {PREFERRED_CHANNELS.map((ch) => (
+                      <option key={ch} value={ch}>{t(`cases.comm.channel.${ch}`)}</option>
+                    ))}
+                  </Select>
+                </Field>
+              </div>
+
+              <div className="pt-grid2">
                 <Field label={t('cases.comm.fieldPreferredLang')} hint={t('cases.comm.preferredLangHint')}>
                   <Select value={preferredLang} onChange={(_e, d) => setPreferredLang(d.value)}>
                     <option value="en">English</option>
@@ -2132,6 +2763,7 @@ function ContactFormDialog({ kaseId, contact, initialPreferredLang, actions, sha
                 <Field label={t('cases.wa.consentLabel')}>
                   <Select
                     value={consentStatus}
+                    disabled={isInactive}
                     onChange={(_e, d) => {
                       setConsentStatus(d.value)
                       if (d.value !== 'granted') setPermissionConfirmed(false)
@@ -2152,11 +2784,15 @@ function ContactFormDialog({ kaseId, contact, initialPreferredLang, actions, sha
                 </Field>
               )}
 
+              <Field label={t('cases.comm.fieldNotes')}>
+                <Textarea rows={2} value={notes} onChange={(_e, d) => setNotes(d.value)} />
+              </Field>
+
               <label className="pt-check-card">
                 <input
                   type="checkbox"
                   checked={permissionConfirmed}
-                  disabled={consentStatus === 'opted_out' || consentStatus === 'declined'}
+                  disabled={isInactive || consentStatus === 'opted_out' || consentStatus === 'declined'}
                   onChange={(e) => {
                     const checked = e.target.checked
                     setPermissionConfirmed(checked)
@@ -2182,17 +2818,20 @@ function ContactFormDialog({ kaseId, contact, initialPreferredLang, actions, sha
   )
 }
 
-function LogCommunicationDialog({ kase, selectedContact, actions, busy, error, onSubmit, onClose }) {
+function LogCommunicationDialog({ kase, selectedContact, contacts = [], initialComm = null, actions, busy, error, onSubmit, onClose }) {
   const t = useT()
+  const isEditing = Boolean(initialComm?.id)
   const pendingCps = activeCheckpoints(kase).filter((cp) => !cp.completed && (cp.kind === 'resident' || cp.kind === 'appointment'))
   const [form, setForm] = useState({
-    channel: 'Phone',
-    direction: 'outbound',
-    party: selectedContact?.name || kase.resident?.name || '',
-    summary: '',
-    outcome: '',
-    followUpCommitment: '',
-    followUpDue: '',
+    channel: initialComm?.channel || 'Phone',
+    direction: initialComm?.direction || 'outbound',
+    party: initialComm?.party || selectedContact?.name || kase.resident?.name || '',
+    contactId: initialComm?.contactId || selectedContact?.id || '',
+    summary: initialComm?.summary || '',
+    outcome: initialComm?.outcome || '',
+    followUpCommitment: initialComm?.followUpCommitment || '',
+    followUpDue: initialComm?.followUpDue ? toLocalInput(initialComm.followUpDue) : '',
+    reason: '',
     createFollowUpCheckpoint: false,
     resolveCheckpointId: '',
   })
@@ -2204,22 +2843,28 @@ function LogCommunicationDialog({ kase, selectedContact, actions, busy, error, o
         <form
           onSubmit={async (e) => {
             e.preventDefault()
-            if (!actions?.logCommunication) return
+            if (!isEditing && !actions?.logCommunication) return
+            if (isEditing && !actions?.updateCommunication) return
             await onSubmit({
               channel: form.channel,
               direction: form.direction,
-              party: form.party,
-              summary: form.summary,
-              ...(form.outcome && { outcome: form.outcome }),
-              ...(form.followUpCommitment && { followUpCommitment: form.followUpCommitment }),
-              ...(form.followUpDue && { followUpDue: safeIsoOrNull(form.followUpDue) }),
-              ...(form.resolveCheckpointId && { resolveCheckpointId: form.resolveCheckpointId }),
-              ...(form.createFollowUpCheckpoint && { createFollowUpCheckpoint: true }),
+              party: form.party.trim(),
+              summary: form.summary.trim(),
+              outcome: form.outcome || null,
+              followUpCommitment: form.followUpCommitment.trim() || null,
+              followUpDue: form.followUpDue ? safeIsoOrNull(form.followUpDue) : null,
+              ...(isEditing
+                ? { reason: form.reason.trim() }
+                : {
+                  ...(form.contactId ? { contactId: form.contactId } : {}),
+                  ...(form.resolveCheckpointId ? { resolveCheckpointId: form.resolveCheckpointId } : {}),
+                  ...(form.createFollowUpCheckpoint ? { createFollowUpCheckpoint: true } : {}),
+                }),
             })
           }}
         >
           <DialogBody>
-            <DialogTitle>{t('cases.comms.log')}</DialogTitle>
+            <DialogTitle>{isEditing ? t('cases.tab.commEditTitle') : t('cases.comms.log')}</DialogTitle>
             <DialogContent className="pt-form">
               {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
               <div className="pt-grid2">
@@ -2245,6 +2890,23 @@ function LogCommunicationDialog({ kase, selectedContact, actions, busy, error, o
                   </select>
                 </label>
               </div>
+              {!isEditing && contacts.length > 0 && (
+                <label className="pt-field">
+                  <span className="small muted">{t('cases.tab.commLinkContact')}</span>
+                  <select
+                    className="pt-input"
+                    value={form.contactId}
+                    onChange={(e) => {
+                      const cid = e.target.value
+                      const matched = contacts.find((c) => c.id === cid)
+                      setForm((f) => ({ ...f, contactId: cid, ...(matched ? { party: matched.name } : {}) }))
+                    }}
+                  >
+                    <option value="">—</option>
+                    {contacts.map((c) => <option key={c.id} value={c.id}>{c.name} ({roleLabel(c.contactType, t)})</option>)}
+                  </select>
+                </label>
+              )}
               <label className="pt-field">
                 <span className="small muted">{t('cases.comms.summary')}</span>
                 <textarea className="pt-input" rows={3} required value={form.summary} onChange={set('summary')} />
@@ -2259,22 +2921,35 @@ function LogCommunicationDialog({ kase, selectedContact, actions, busy, error, o
                   <input type="datetime-local" className="pt-input" value={form.followUpDue} onChange={set('followUpDue')} />
                 </label>
               </div>
-              {form.followUpCommitment.trim() && (
-                <label className="small"><input type="checkbox" checked={form.createFollowUpCheckpoint} onChange={set('createFollowUpCheckpoint')} /> {t('cases.tab.commsAddCp')}</label>
-              )}
-              {pendingCps.length > 0 && (
+              {isEditing ? (
                 <label className="pt-field">
-                  <span className="small muted">{t('cases.tab.commsResolveCp')}</span>
-                  <select className="pt-input" value={form.resolveCheckpointId} onChange={set('resolveCheckpointId')}>
-                    <option value="">—</option>
-                    {pendingCps.map((cp) => <option key={cp.id} value={cp.id}>{cp.title}</option>)}
-                  </select>
+                  <span className="small muted">{t('cases.tab.commCorrReason')}</span>
+                  <input className="pt-input" required value={form.reason} onChange={set('reason')} maxLength={500} />
                 </label>
+              ) : (
+                <>
+                  {form.followUpCommitment.trim() && (
+                    <label className="small"><input type="checkbox" checked={form.createFollowUpCheckpoint} onChange={set('createFollowUpCheckpoint')} /> {t('cases.tab.commsAddCp')}</label>
+                  )}
+                  {pendingCps.length > 0 && (
+                    <label className="pt-field">
+                      <span className="small muted">{t('cases.tab.commsResolveCp')}</span>
+                      <select className="pt-input" value={form.resolveCheckpointId} onChange={set('resolveCheckpointId')}>
+                        <option value="">—</option>
+                        {pendingCps.map((cp) => <option key={cp.id} value={cp.id}>{cp.title}</option>)}
+                      </select>
+                    </label>
+                  )}
+                </>
               )}
             </DialogContent>
             <DialogActions>
               <Button appearance="subtle" onClick={onClose}>{t('cases.common.cancel')}</Button>
-              <Button type="submit" appearance="primary" disabled={busy || !form.party.trim() || !form.summary.trim()}>
+              <Button
+                type="submit"
+                appearance="primary"
+                disabled={busy || !form.party.trim() || !form.summary.trim() || (isEditing && !form.reason.trim())}
+              >
                 {t('cases.comms.save')}
               </Button>
             </DialogActions>

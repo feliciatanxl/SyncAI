@@ -17,7 +17,7 @@ import SettingsPanel from '../components/SettingsPanel.jsx'
 import { clearReturnSection, returnSection } from '../auth/msal.js'
 import { useLocale, useT } from '../lib/i18n.js'
 import { memberSections } from '../lib/sections.js'
-import { canUseCaseCentre, visibleCases } from '../features/cases/caseLogic.js'
+import { canUseCaseCentre, caseSummary, visibleCases } from '../features/cases/caseLogic.js'
 import { caseNotifications } from '../features/cases/caseNotifications.js'
 import { caseDataMode, createCaseService } from '../features/cases/caseService.js'
 import { greetingKey, greetingName, useNow } from '../lib/time.js'
@@ -34,7 +34,7 @@ const ICONS = {
 
 // Portal for team members and managers. Tasks, plans and team workload arrive with the planning engine,
 // so those pages explain what's coming instead of showing made-up data.
-export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSignOut, onSwitchAccount }) {
+export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSignOut, onSwitchAccount, topBanner }) {
   const t = useT()
   // Back from Microsoft's consent screen: reopen the section that asked (cleared once read).
   const [section, setSection] = useState(() => returnSection('overview'))
@@ -57,6 +57,7 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
   return (
     <PortalShell
       userId={me.id}
+      topBanner={topBanner}
       notifications={notifState.items}
       notificationProps={{
         onOpen: openFromNotification,
@@ -72,7 +73,7 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
       account={{ name, email: me.email, photo, tenantId, onSwitchAccount, onSignOut }}
     >
       {current === 'overview' ? (
-        <Overview me={me} name={name} goTo={setSection} />
+        <Overview me={me} name={name} goTo={setSection} getToken={getToken} casesVersion={casesVersion} />
       ) : current === 'cases' ? (
         <CaseActionCentre me={me} getToken={getToken} deepLink={caseLink} onCasesChanged={() => setCasesVersion((v) => v + 1)} />
       ) : current === 'tasks' ? (
@@ -84,7 +85,7 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
           <OutlookCalendar me={me} />
         </ComingSoon>
       ) : current === 'team' ? (
-        <MyTeam getToken={getToken} />
+        <MyTeam me={me} getToken={getToken} />
       ) : current === 'assistant' ? (
         <AssistantChat me={me} name={name} photo={photo} chat={chat} goTo={setSection} available={ids} getToken={getToken} />
       ) : (
@@ -94,12 +95,37 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
   )
 }
 
-function Overview({ me, name, goTo }) {
+function Overview({ me, name, goTo, getToken, casesVersion }) {
   const t = useT()
   const locale = useLocale()
   const now = useNow()
   const active = me.status === 'active'
-  const heroText = active ? t('member.hero.active') : me.status === 'pending' ? t('ws.pendingBody') : t('ws.disabledBody')
+  const isAdminAccount = me.role === 'admin'
+  const [liveSummary, setLiveSummary] = useState(null)
+  const mode = caseDataMode()
+
+  useEffect(() => {
+    if (!active || !canUseCaseCentre(me)) {
+      setLiveSummary(null)
+      return undefined
+    }
+    let live = true
+    createCaseService({ mode, me, getToken }).list().then(
+      (data) => {
+        if (!live) return
+        const mineOrTeam = visibleCases(data.cases ?? [], me, data.managedOfficerIds)
+        setLiveSummary(caseSummary(mineOrTeam, new Date()))
+      },
+      () => { if (live) setLiveSummary(null) },
+    )
+    return () => { live = false }
+  }, [active, me, getToken, mode, casesVersion])
+
+  const heroText = active
+    ? t('member.hero.active')
+    : me.status === 'pending'
+      ? t(isAdminAccount ? 'ws.pendingAdminBody' : 'ws.pendingBody')
+      : t(isAdminAccount ? 'ws.disabledAdminBody' : 'ws.disabledBody')
 
   return (
     <>
@@ -123,6 +149,41 @@ function Overview({ me, name, goTo }) {
 
       {active ? (
         <div className="member-grid">
+          {canUseCaseCentre(me) && liveSummary && (
+            <section className="panel member-today" aria-labelledby="cases-overview-h">
+              <div className="panel-head">
+                <h2 id="cases-overview-h">{t('member.cases.title')}</h2>
+                <Badge appearance="tint" color="brand">{t('nav.cases')}</Badge>
+              </div>
+              <p className="muted small">{t('member.cases.subtitle')}</p>
+              <div className="member-cases-summary">
+                <div className="member-cases-metric">
+                  <strong>{liveSummary.open}</strong>
+                  <span>{t('cases.card.open')}</span>
+                </div>
+                <div className={`member-cases-metric${liveSummary.critical > 0 ? ' is-critical' : ''}`}>
+                  <strong>{liveSummary.critical}</strong>
+                  <span>{t('cases.card.critical')}</span>
+                </div>
+                <div className={`member-cases-metric${liveSummary.overdue > 0 ? ' is-warn' : ''}`}>
+                  <strong>{liveSummary.overdue}</strong>
+                  <span>{t('cases.card.overdue')}</span>
+                </div>
+                <div className={`member-cases-metric${liveSummary.blocked > 0 ? ' is-warn' : ''}`}>
+                  <strong>{liveSummary.blocked}</strong>
+                  <span>{t('cases.card.blocked')}</span>
+                </div>
+                <div className="member-cases-metric">
+                  <strong>{liveSummary.ready}</strong>
+                  <span>{t('cases.card.ready')}</span>
+                </div>
+              </div>
+              <Button appearance="primary" icon={<ArrowRight16Regular />} iconPosition="after" onClick={() => goTo('cases')}>
+                {t('member.cases.openCentre')}
+              </Button>
+            </section>
+          )}
+
           <section className="panel member-today" aria-labelledby="today-h">
             <div className="panel-head">
               <h2 id="today-h">{t('member.today.title')}</h2>
@@ -156,7 +217,11 @@ function Overview({ me, name, goTo }) {
             <span className="card-icon">{me.status === 'pending' ? <PersonClock24Regular /> : <PersonProhibited24Regular />}</span>
             <div>
               <h2 id="status-h">{me.status === 'pending' ? t('ws.pendingTitle') : t('ws.disabledTitle')}</h2>
-              <p className="muted">{me.status === 'pending' ? t('member.pending.next') : t('ws.disabledBody')}</p>
+              <p className="muted">
+                {me.status === 'pending'
+                  ? t(isAdminAccount ? 'ws.pendingAdminBody' : 'member.pending.next')
+                  : t(isAdminAccount ? 'ws.disabledAdminBody' : 'ws.disabledBody')}
+              </p>
             </div>
           </section>
           <SetupCard me={me} wide />
@@ -170,14 +235,21 @@ function Overview({ me, name, goTo }) {
 function SetupCard({ me, wide }) {
   const t = useT()
   const approval = { active: 'done', pending: 'waiting', disabled: 'off' }[me.status]
+  const isAdminAccount = me.role === 'admin'
   const placed = (me.teams ?? []).some((team) => team.kind === (me.role === 'manager' ? 'manager' : 'member'))
-  const steps = [
-    { key: 'signedIn', state: 'done' },
-    { key: 'approved', state: approval },
-    { key: me.role === 'manager' ? 'teamManager' : 'team', state: placed ? 'done' : me.status === 'disabled' ? 'off' : 'waiting' },
-    { key: 'tasks', state: 'soon' },
-    { key: 'calendar', state: 'soon' },
-  ]
+  const steps = isAdminAccount
+    ? [
+      { key: 'signedIn', state: 'done' },
+      { key: 'approved', state: approval },
+      { key: 'adminAccess', state: approval },
+    ]
+    : [
+      { key: 'signedIn', state: 'done' },
+      { key: 'approved', state: approval },
+      { key: me.role === 'manager' ? 'teamManager' : 'team', state: placed ? 'done' : me.status === 'disabled' ? 'off' : 'waiting' },
+      { key: 'tasks', state: 'soon' },
+      { key: 'calendar', state: 'soon' },
+    ]
   const icon = { done: <CheckmarkCircle20Filled />, waiting: <Clock20Regular />, off: <DismissCircle20Regular />, soon: <Circle20Regular /> }
   const label = { done: t('member.setup.done'), waiting: t('member.setup.waiting'), off: t('member.setup.off'), soon: t('member.soon') }
 

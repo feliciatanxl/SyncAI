@@ -7,8 +7,11 @@ import { randomUUID } from 'node:crypto'
 import { after, before, beforeEach, describe, test } from 'node:test'
 import { createApp } from '../src/app.js'
 import { createAssistant } from '../src/assistant.js'
-import { createCaseStore } from '../src/cases.js'
-import { createPool, createUserStore, migrate, verifySchema } from '../src/db.js'
+import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4, createCaseStore } from '../src/cases.js'
+import {
+  CASE_EMAIL_INTAKE_FOUNDATION_SQL, PLANNING_DUTY_CASE_LINK_SQL,
+  createPool, createUserStore, getMigrationStatus, migrate, verifySchema,
+} from '../src/db.js'
 import { databaseHost } from '../src/dbTarget.js'
 
 const url = process.env.TEST_DATABASE_URL
@@ -86,7 +89,7 @@ describe('Case API (PostgreSQL)', { skip }, () => {
 
   beforeEach(async () => {
     sentToGroq = null
-    await pool.query('TRUNCATE user_notification_reads, whatsapp_webhook_events, case_whatsapp_messages, case_evidence_files, case_history, case_events, case_evidence, case_checkpoints, case_blockers, case_contacts, cases, team_memberships, teams, activity, users CASCADE')
+    await pool.query('TRUNCATE user_notification_reads, whatsapp_webhook_events, case_whatsapp_drafts, case_whatsapp_messages, case_evidence_revisions, case_evidence_files, case_event_revisions, case_history, case_events, case_evidence, case_checkpoints, case_blockers, case_contacts, cases, case_email_intake_audit, case_email_intake, team_memberships, teams, activity, users CASCADE')
     const user = async (name, role, status = 'active') => {
       ids[name] = (await q(`INSERT INTO users (tenant_id, object_id, email, display_name, role, status) VALUES ('t', $1, $2, $1, $3, $4) RETURNING id`, [name, `${name}@example.test`, role, status]))[0].id
     }
@@ -120,14 +123,52 @@ describe('Case API (PostgreSQL)', { skip }, () => {
   })
 
   test('migrations are recorded once and re-running them changes nothing', async () => {
-    await migrate(pool)
+    const res = await migrate(pool)
+    assert.deepEqual(res.applied, [])
+    assert.equal(res.skipped.length, 7)
     assert.deepEqual(await q('SELECT version, name FROM schema_migrations ORDER BY version'), [
       { version: 1, name: 'case_action_centre_v1' },
       { version: 2, name: 'activity_event_idempotency' },
       { version: 3, name: 'case_action_centre_v2_crud' },
       { version: 4, name: 'whatsapp_communication_intelligence' },
+      { version: 5, name: 'planning_duty_case_link' },
+      { version: 6, name: 'case_email_intake_foundation' },
+      { version: 7, name: 'case_action_centre_v3_complete_crud' },
     ])
     assert.equal((await q('SELECT count(*)::int AS n FROM users'))[0].n, 9)
+
+    // Verify all required V7 schema objects and V6 intake tables physically exist
+    const requiredObjs = await q(`
+      SELECT
+        to_regclass('public.case_evidence_revisions') IS NOT NULL AS ev_rev,
+        to_regclass('public.case_event_revisions') IS NOT NULL AS event_rev,
+        to_regclass('public.case_whatsapp_drafts') IS NOT NULL AS wa_drafts,
+        to_regclass('public.case_email_intake') IS NOT NULL AS email_intake,
+        to_regclass('public.case_email_intake_audit') IS NOT NULL AS email_audit
+    `)
+    assert.deepEqual(requiredObjs[0], { ev_rev: true, event_rev: true, wa_drafts: true, email_intake: true, email_audit: true })
+    const cols = await q(`
+      SELECT table_name || '.' || column_name AS col
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND (table_name, column_name) IN (
+          ('cases', 'cancelled_at'),
+          ('case_checkpoints', 'responsible_party'),
+          ('case_evidence', 'current_revision'),
+          ('case_events', 'withdrawn_at'),
+          ('case_contacts', 'active'),
+          ('case_whatsapp_messages', 'retry_of_message_id')
+        )
+      ORDER BY 1
+    `)
+    assert.deepEqual(cols.map((r) => r.col), [
+      'case_checkpoints.responsible_party',
+      'case_contacts.active',
+      'case_events.withdrawn_at',
+      'case_evidence.current_revision',
+      'case_whatsapp_messages.retry_of_message_id',
+      'cases.cancelled_at',
+    ])
   })
 
   test('concurrent sign-in retries register the account and write each event exactly once', async () => {
@@ -679,6 +720,208 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     assert.equal(emptyCases.status, 200)
     assert.deepEqual(emptyCases.body.cases, [])
     assert.equal((await call('mgrA', 'GET', '/notifications')).body.items.length, 0)
+  })
+
+  // ---- V5 CRUD Completion: Cancel/Reinstate, Revisions, Reopen/Reinstate, Contact Deactivate, Audit Immutability ----
+  test('cancel/void and reinstate preserve records, enforce safety gates, and exclude cancelled cases from active workload', async () => {
+    // Officer cannot cancel; critical safety case with active mandatory inspection cannot be cancelled
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/cancel`, { reason: 'Duplicate' })).status, 403)
+    const createdCrit = await call('mgrA', 'POST', '/cases', draft({
+      title: 'Critical gas smell report', urgency: 'critical', ownerId: ids.offA,
+    }))
+    assert.equal(createdCrit.status, 201)
+    const critId = createdCrit.body.id
+    await call('mgrA', 'POST', `/cases/${critId}/checkpoints`, {
+      kind: 'inspection', title: 'Safety site inspection', requiredForClosure: true, requiresManager: true,
+    })
+    assert.equal((await call('mgrA', 'POST', `/cases/${critId}/cancel`, { reason: 'Skip safety' })).status, 409)
+
+    // Regular open duplicate case CAN be cancelled with mandatory reason and preserves notes
+    await call('offA', 'POST', `/cases/${ids.A1}/notes`, { text: 'Duplicate report note preserved' })
+    assert.equal((await call('mgrA', 'POST', `/cases/${ids.A1}/cancel`, {})).status, 400)
+    const cancelled = await call('mgrA', 'POST', `/cases/${ids.A1}/cancel`, { reason: 'Duplicate report merged into CAS-2026-0002' })
+    assert.equal(cancelled.status, 200)
+    assert.equal(cancelled.body.stage, 'cancelled')
+    assert.ok(cancelled.body.cancelledAt)
+    assert.equal(cancelled.body.timeline.length, 2)
+
+    const activeList = (await call('mgrA', 'GET', '/cases')).body
+    assert.ok(!activeList.cases.some((c) => c.id === ids.A1))
+    assert.equal(activeList.cancelledCount, 1)
+    const cancelledList = (await call('mgrA', 'GET', '/cases?archived=cancelled')).body
+    assert.deepEqual(cancelledList.cases.map((c) => c.id), [ids.A1])
+
+    // Mutations rejected while cancelled; manager can reinstate
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/notes`, { text: 'Blocked' })).status, 409)
+    const reinstated = await call('mgrA', 'POST', `/cases/${ids.A1}/reinstate`, { reason: 'Resident confirmed separate location' })
+    assert.equal(reinstated.status, 200)
+    assert.equal(reinstated.body.stage, 'open')
+    assert.equal(reinstated.body.cancelledAt, null)
+  })
+
+  test('notes, manual comms, blockers, checkpoints, and verified evidence preserve full revision & audit history', async () => {
+    const nRes = await call('offA', 'POST', `/cases/${ids.A1}/notes`, { text: 'Initial inspection finding' })
+    const noteId = nRes.body.timeline.at(-1).id
+    // Another member cannot edit or withdraw offA note; manager correction requires reason
+    assert.equal((await call('offA2', 'PATCH', `/cases/${ids.A1}/notes/${noteId}`, { text: 'Tamper' })).status, 404)
+    assert.equal((await call('mgrA', 'PATCH', `/cases/${ids.A1}/notes/${noteId}`, { text: 'No reason correction' })).status, 400)
+    const nEdit = await call('mgrA', 'PATCH', `/cases/${ids.A1}/notes/${noteId}`, { text: 'Corrected finding: Level 4 corridor', reason: 'Corrected floor number' })
+    assert.equal(nEdit.status, 200)
+    assert.equal(nEdit.body.timeline.at(-1).revisionCount, 2)
+    assert.equal(nEdit.body.timeline.at(-1).revisions.length, 2)
+    const nWithdraw = await call('mgrA', 'POST', `/cases/${ids.A1}/notes/${noteId}/withdraw`, { reason: 'Posted under wrong block' })
+    assert.equal(nWithdraw.status, 200)
+    assert.ok(nWithdraw.body.timeline.at(-1).withdrawnAt)
+
+    // Manual communication log correction and void
+    const cAdd = await call('offA', 'POST', `/cases/${ids.A1}/communications`, {
+      channel: 'Phone', direction: 'inbound', party: 'Resident Mdm Lim', summary: 'Reported damp ceiling',
+    })
+    const commId = cAdd.body.communications.at(-1).id
+    const cEdit = await call('offA', 'PATCH', `/cases/${ids.A1}/communications/${commId}`, {
+      summary: 'Reported damp bathroom ceiling near stack 4', reason: 'Added exact stack location',
+    })
+    assert.equal(cEdit.status, 200)
+    assert.equal(cEdit.body.communications.at(-1).revisions.length, 2)
+    const cVoid = await call('mgrA', 'POST', `/cases/${ids.A1}/communications/${commId}/void`, { reason: 'Wrong case log' })
+    assert.equal(cVoid.status, 200)
+    assert.ok(cVoid.body.communications.at(-1).withdrawnAt)
+
+    // Blocker reopen & reinstate
+    const bAdd = await call('offA', 'POST', `/cases/${ids.A1}/blockers`, { title: 'Scaffold permit needed', partyType: 'agency', responsibleParty: 'LTA' })
+    const bId = bAdd.body.blockers.at(-1).id
+    await call('offA', 'POST', `/cases/${ids.A1}/blockers/${bId}/resolve`, { resolutionNote: 'Permit approved' })
+    const bReopen = await call('mgrA', 'POST', `/cases/${ids.A1}/blockers/${bId}/reopen`, { reason: 'Permit expired before crane arrival' })
+    assert.equal(bReopen.status, 200)
+    assert.equal(bReopen.body.blockers.find((b) => b.id === bId).resolved, false)
+    await call('mgrA', 'POST', `/cases/${ids.A1}/blockers/${bId}/withdraw`, { reason: 'Duplicate blocker' })
+    const bReinstate = await call('mgrA', 'POST', `/cases/${ids.A1}/blockers/${bId}/reinstate`, { reason: 'Still active' })
+    assert.equal(bReinstate.status, 200)
+    assert.equal(bReinstate.body.blockers.find((b) => b.id === bId).withdrawnAt, null)
+
+    // Evidence verified replacement creates Revision 2 and resets to pending_review
+    const png1 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03, 0x04])
+    const png2 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x05, 0x06, 0x07, 0x08])
+    const fd1 = new FormData()
+    fd1.append('title', 'Ceiling photo')
+    fd1.append('type', 'Photo')
+    fd1.append('requiredForClosure', 'true')
+    fd1.append('file', new Blob([png1], { type: 'image/png' }), 'rev1.png')
+    const ev1 = await call('offA', 'POST', `/cases/${ids.A1}/evidence`, fd1)
+    const evId = ev1.body.evidence[0].id
+    await call('mgrA', 'POST', `/cases/${ids.A1}/evidence/${evId}/verify`, { decision: 'verify' })
+    const fd2 = new FormData()
+    fd2.append('file', new Blob([png2], { type: 'image/png' }), 'rev2.png')
+    assert.equal((await call('offA', 'POST', `/cases/${ids.A1}/evidence/${evId}/file`, fd2)).status, 400)
+    fd2.append('reason', 'Higher-resolution daylight retake requested by supervisor')
+    const ev2 = await call('offA', 'POST', `/cases/${ids.A1}/evidence/${evId}/file`, fd2)
+    assert.equal(ev2.status, 200)
+    assert.equal(ev2.body.evidence[0].status, 'pending_review')
+    assert.equal(ev2.body.evidence[0].currentRevision, 2)
+    assert.equal(ev2.body.evidence[0].revisions.length, 2)
+    assert.deepEqual((await call('offA', 'GET', `/cases/${ids.A1}/evidence/${evId}/file?revision=1`)).buffer, png1)
+
+    // Contacts: agency, deactivate & reactivate never auto-grants consent, drafts save/discard
+    const agency = await call('offA', 'POST', `/cases/${ids.A1}/contacts`, {
+      name: 'PUB Officer', contactType: 'agency', roleLabel: 'Water Ops', phone: '+6598887777', consentStatus: 'granted', whatsappEligible: true,
+    })
+    assert.equal(agency.status, 201)
+    const cid = agency.body.contact.id
+    const deact = await call('offA', 'POST', `/cases/${ids.A1}/contacts/${cid}/deactivate`, { reason: 'Officer rotated' })
+    assert.equal(deact.status, 200)
+    assert.equal(deact.body.contact.active, false)
+    assert.equal(deact.body.contact.whatsappEligible, false)
+    const react = await call('offA', 'POST', `/cases/${ids.A1}/contacts/${cid}/reactivate`, { reason: 'Reassigned to sector' })
+    assert.equal(react.status, 200)
+    assert.equal(react.body.contact.active, true)
+    assert.equal(react.body.contact.whatsappEligible, false)
+
+    // Audit history cannot be edited or deleted via any route
+    assert.equal((await call('mgrA', 'DELETE', `/cases/${ids.A1}`)).status, 405)
+    assert.equal((await call('mgrA', 'DELETE', `/cases/${ids.A1}/history`)).status, 404)
+  })
+
+  test('upgrades an existing V6 PostgreSQL database cleanly to V7 preserving data and detects version-name collisions', async () => {
+    await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public')
+
+    // Recreate a simulated Railway V6 database state (baseline + duties + V1..V4 + V5 planning + V6 email intake + existing rows)
+    await pool.query(`
+      CREATE TABLE users (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id TEXT NOT NULL, object_id TEXT NOT NULL,
+        email TEXT, display_name TEXT, role TEXT NOT NULL DEFAULT 'member', status TEXT NOT NULL DEFAULT 'pending',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        last_active_at TIMESTAMPTZ, UNIQUE (tenant_id, object_id)
+      );
+      CREATE TABLE activity (
+        id BIGSERIAL PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        actor_id UUID REFERENCES users (id) ON DELETE SET NULL, action TEXT NOT NULL,
+        target_id UUID REFERENCES users (id) ON DELETE SET NULL, details JSONB NOT NULL DEFAULT '{}'
+      );
+      CREATE TABLE teams (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(), name TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(), created_by UUID REFERENCES users (id) ON DELETE SET NULL
+      );
+      CREATE TABLE team_memberships (
+        team_id UUID NOT NULL REFERENCES teams (id) ON DELETE CASCADE,
+        user_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('manager', 'member')),
+        added_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (team_id, user_id)
+      );
+      CREATE TABLE duties (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE TABLE schema_migrations (
+        version INT PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+    `)
+    await pool.query(CASE_SCHEMA)
+    await pool.query('ALTER TABLE activity ADD COLUMN IF NOT EXISTS event_id UUID; CREATE UNIQUE INDEX IF NOT EXISTS activity_event_once ON activity (actor_id, action, event_id)')
+    await pool.query(CASE_SCHEMA_V2)
+    await pool.query(CASE_SCHEMA_V4)
+    await pool.query(PLANNING_DUTY_CASE_LINK_SQL)
+    await pool.query(CASE_EMAIL_INTAKE_FOUNDATION_SQL)
+    await pool.query(`
+      INSERT INTO schema_migrations (version, name) VALUES
+        (1, 'case_action_centre_v1'),
+        (2, 'activity_event_idempotency'),
+        (3, 'case_action_centre_v2_crud'),
+        (4, 'whatsapp_communication_intelligence'),
+        (5, 'planning_duty_case_link'),
+        (6, 'case_email_intake_foundation')
+    `)
+
+    // Seed existing data before V7 upgrade
+    const uId = (await q(`INSERT INTO users (tenant_id, object_id, email, display_name, role, status) VALUES ('t', 'u', 'u@test', 'User', 'manager', 'active') RETURNING id`))[0].id
+    const tmId = (await q(`INSERT INTO teams (name) VALUES ('Planning Team') RETURNING id`))[0].id
+    const cId = (await q(`INSERT INTO cases (number, team_id, owner_id, title, urgency, stage) VALUES ('CAS-V6-1', $1, $2, 'Pre-V7 case', 'high', 'in_progress') RETURNING id`, [tmId, uId]))[0].id
+    await q(`INSERT INTO duties (title, case_id) VALUES ('Inspect lift', $1)`, [cId])
+    await q(`INSERT INTO case_email_intake (source_mailbox, message_id, subject, body_text, received_at, team_id, extraction) VALUES ('ops@tc.test', 'msg-1', 'Subj', 'Body', now(), $1, '{}'::jsonb)`, [tmId])
+    const evId = (await q(`INSERT INTO case_evidence (case_id, title, file_name, status, uploaded_by) VALUES ($1, 'Legacy Photo', 'legacy.png', 'verified', 'User') RETURNING id`, [cId]))[0].id
+    await q(`INSERT INTO case_evidence_files (evidence_id, content_type, size_bytes, sha256, data) VALUES ($1, 'image/png', 4, 'abcd', '\\x89504e47'::bytea)`, [evId])
+
+    // Verify status detects pending V7 with ZERO conflicts before migrating
+    const preStatus = await getMigrationStatus(pool)
+    assert.deepEqual(preStatus.conflicts, [])
+    assert.deepEqual(preStatus.pending, [{ version: 7, name: 'case_action_centre_v3_complete_crud' }])
+    await assert.rejects(verifySchema(pool), /Pending migrations: 7 case_action_centre_v3_complete_crud/)
+
+    // Apply upgrade: skips V1..V6, applies ONLY V7 cleanly
+    const res = await migrate(pool, { maxRetries: 1 })
+    assert.equal(res.skipped.length, 6)
+    assert.deepEqual(res.applied, [{ version: 7, name: 'case_action_centre_v3_complete_crud' }])
+    await verifySchema(pool)
+
+    // Existing records across planning, email intake & cases survive, and legacy evidence backfills to rev 1
+    assert.equal((await q(`SELECT case_id FROM duties WHERE case_id = $1`, [cId])).length, 1)
+    assert.equal((await q(`SELECT message_id FROM case_email_intake`))[0].message_id, 'msg-1')
+    assert.equal((await q(`SELECT count(*)::int AS n FROM case_evidence_revisions WHERE evidence_id = $1`, [evId]))[0].n, 1)
+
+    // Version conflict detection: corrupt V5 name in ledger -> both verifySchema & migrate fail explicitly without skipping!
+    await pool.query(`UPDATE schema_migrations SET name = 'wrong_migration_name' WHERE version = 5`)
+    await assert.rejects(verifySchema(pool), /Migration conflicts: version 5 is recorded in schema_migrations as "wrong_migration_name" but code registers "planning_duty_case_link"/)
+    await assert.rejects(migrate(pool, { maxRetries: 1 }), /Migration version conflict detected: version 5/)
+    await pool.query(`UPDATE schema_migrations SET name = 'planning_duty_case_link' WHERE version = 5`)
+    await verifySchema(pool)
   })
 })
 

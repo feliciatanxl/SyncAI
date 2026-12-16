@@ -4,16 +4,16 @@ import {
   MessageBar, MessageBarBody, MessageBarTitle, SearchBox, Select, Spinner, Tab, TabList,
 } from '@fluentui/react-components'
 import {
-  Add20Regular, Alert24Regular, Board20Regular, BriefcaseSearch24Regular,
-  Chat16Regular, CheckmarkCircle24Regular, Dismiss16Regular, Folder24Regular, PauseCircle24Regular,
-  TextBulletListLtr20Regular,
+  Add20Regular, Board20Regular, BriefcaseSearch24Regular,
+  Chat16Regular, CheckmarkCircle24Regular, Clock24Regular, Dismiss16Regular, Folder24Regular, PauseCircle24Regular,
+  TextBulletListLtr20Regular, Warning24Regular,
 } from '@fluentui/react-icons'
 import PageHeader, { HeroStat } from '../../components/PageHeader.jsx'
 import { useLocale, useT } from '../../lib/i18n.js'
 import { SINGAPORE, useNow } from '../../lib/time.js'
 import {
   byPriority, canUseCaseCentre, caseStage, caseSummary, checkTransition,
-  deadlineCountdown, detectFollowUps, shiftCounts, STAGES, URGENCIES, visibleCases,
+  deadlineCountdown, detectFollowUps, isActiveWorkflowCase, shiftCounts, STAGES, URGENCIES, visibleCases,
 } from './caseLogic.js'
 import { caseDataMode, createCaseService } from './caseService.js'
 import ArchiveCaseDialog from './ArchiveCaseDialog.jsx'
@@ -27,13 +27,20 @@ import FollowUpRadar from './FollowUpRadar.jsx'
 import NextUp from './NextUp.jsx'
 import './cases.css'
 
-const CARDS = ['open', 'followUps', 'blocked', 'ready']
-const CARD_ICONS = { open: <Folder24Regular />, followUps: <Alert24Regular />, blocked: <PauseCircle24Regular />, ready: <CheckmarkCircle24Regular /> }
+const CARDS = ['open', 'critical', 'overdue', 'blocked', 'ready']
+const CARD_ICONS = {
+  open: <Folder24Regular />,
+  critical: <Warning24Regular />,
+  overdue: <Clock24Regular />,
+  blocked: <PauseCircle24Regular />,
+  ready: <CheckmarkCircle24Regular />,
+}
 const CARD_FILTER = {
-  open: (c) => !c.archivedAt && caseStage(c) !== 'closed',
-  followUps: (c, now) => !c.archivedAt && detectFollowUps(c, now).length > 0,
-  blocked: (c) => !c.archivedAt && caseStage(c) === 'pending_external',
-  ready: (c) => !c.archivedAt && caseStage(c) === 'ready_for_closure',
+  open: (c) => isActiveWorkflowCase(c),
+  critical: (c) => isActiveWorkflowCase(c) && c.urgency === 'critical',
+  overdue: (c, now) => isActiveWorkflowCase(c) && deadlineCountdown(c.deadline, now).tone === 'overdue',
+  blocked: (c) => isActiveWorkflowCase(c) && caseStage(c) === 'pending_external',
+  ready: (c) => isActiveWorkflowCase(c) && caseStage(c) === 'ready_for_closure',
 }
 const URGENCY_RANK = { critical: 0, high: 1, medium: 2, low: 3 }
 const QUICK_FILTERS = ['all', 'mine', 'overdue', 'dueSoon', 'blocked', 'ready', 'unreadComms']
@@ -77,6 +84,8 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
   const detailSeqRef = useRef(0)
   const listInFlightRef = useRef(false)
   const openIdRef = useRef(null)
+  const archiveModeRef = useRef(archiveMode)
+  archiveModeRef.current = archiveMode
   const lastFingerprintRef = useRef(null)
   const onCasesChangedRef = useRef(onCasesChanged)
   useEffect(() => { onCasesChangedRef.current = onCasesChanged }, [onCasesChanged])
@@ -86,21 +95,26 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
     return [
       mode,
       res?.archivedCount ?? 0,
+      res?.cancelledCount ?? 0,
       res?.unmatchedWhatsappCount ?? 0,
       ...list.map((c) => [
         c.id, c.stage, c.ownerId ?? '', c.urgency ?? '',
-        c.deadline ?? '', c.updatedAt ?? '', c.archivedAt ?? '',
-        c.unreadWhatsappCount ?? 0,
+        c.deadline ?? '', c.updatedAt ?? '', c.archivedAt ?? '', c.cancelledAt ?? '',
+        c.version ?? 1, c.whatsappUnreadCount ?? 0, c.whatsappAlertCount ?? 0, c.whatsappUnackedCount ?? 0,
       ].join(':')),
     ].join('|')
   }
 
-  const load = useCallback((mode = archiveMode, { background = false } = {}) => {
+  const load = useCallback((mode = archiveModeRef.current, { background = false } = {}) => {
     if (background && listInFlightRef.current) return Promise.resolve(null)
     const seq = ++loadSeqRef.current
     listInFlightRef.current = true
     if (!background) setError(null)
-    const params = mode === 'archived' ? { archived: 'archived', summary: '1' } : { summary: '1' }
+    const params = mode === 'archived'
+      ? { archived: 'archived', summary: '1' }
+      : mode === 'cancelled'
+        ? { archived: 'cancelled', summary: '1' }
+        : { summary: '1' }
     return service.list(params).then(
       (res) => {
         if (seq !== loadSeqRef.current) return null
@@ -108,7 +122,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
         setData(res)
         setLastRefreshedAt(new Date())
         if (mode === 'active') {
-          setActiveCasesCache((res.cases ?? []).filter((c) => !c.archivedAt))
+          setActiveCasesCache((res.cases ?? []).filter((c) => !c.archivedAt && caseStage(c) !== 'cancelled'))
         }
         const prevFp = lastFingerprintRef.current
         const nextFp = casesFingerprint(mode, res)
@@ -129,7 +143,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
     ).finally(() => {
       if (seq === loadSeqRef.current) listInFlightRef.current = false
     })
-  }, [service, archiveMode])
+  }, [service])
 
   const hydrateCase = useCallback((id, { silent = false } = {}) => {
     if (!id || typeof service.get !== 'function') return
@@ -145,6 +159,11 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
       if (!silent && seq === detailSeqRef.current) setDetailLoadingId(null)
     })
   }, [service])
+
+  const loadRef = useRef(load)
+  loadRef.current = load
+  const hydrateCaseRef = useRef(hydrateCase)
+  hydrateCaseRef.current = hydrateCase
 
   // A new service means a new account or role: invalidate all in-flight sequences and drop prior state cleanly.
   useEffect(() => {
@@ -205,96 +224,118 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
     hydrateCase(deepLink.caseId)
   }, [deepLink, hydrateCase])
 
+  // Stable action bindings: identity depends ONLY on `service` so 15s clock ticks or parent state never trigger child refetch loops.
+  const actions = useMemo(() => {
+    const act = (fn, { refreshActive = false, closeIfModeMoved = false } = {}) => (fn
+      ? (...args) => fn(...args).then(async (r) => {
+        if (closeIfModeMoved) {
+          setOpenId(null)
+          setFocusTarget(null)
+        } else if (r && r.id && Array.isArray(r.history)) {
+          setHydratedById((prev) => ({ ...prev, [r.id]: r }))
+        } else if (openIdRef.current) {
+          hydrateCaseRef.current(openIdRef.current, { silent: true })
+        }
+        const curMode = archiveModeRef.current
+        await loadRef.current(curMode, { silent: true })
+        if (refreshActive && curMode !== 'active') {
+          service.list({ summary: '1' })
+            .then((res) => setActiveCasesCache((res.cases ?? []).filter((c) => !c.archivedAt && caseStage(c) !== 'cancelled')))
+            .catch(() => {})
+        }
+        onCasesChangedRef.current?.()
+        return r
+      })
+      : undefined)
+
+    const refreshAfterComms = async () => {
+      if (openIdRef.current) hydrateCaseRef.current(openIdRef.current, { silent: true })
+      await loadRef.current(archiveModeRef.current, { silent: true })
+      onCasesChangedRef.current?.()
+    }
+
+    const wrapCommsRefresh = (fn) => (fn
+      ? async (...args) => {
+        const res = await fn(...args)
+        await refreshAfterComms()
+        return res
+      }
+      : undefined)
+
+    return {
+      addNote: act(service.addNote),
+      updateNote: act(service.updateNote),
+      withdrawNote: act(service.withdrawNote),
+      logCommunication: act(service.logCommunication),
+      updateCommunication: act(service.updateCommunication),
+      voidCommunication: act(service.voidCommunication),
+      decideRequest: act(service.decideRequest),
+      requestReassignment: act(service.requestReassignment),
+      moveStage: act(service.moveStage),
+      update: act(service.update),
+      changeAssignee: act(service.changeAssignee),
+      archive: act(service.archive, { closeIfModeMoved: true }),
+      restore: act(service.restore, { refreshActive: true, closeIfModeMoved: true }),
+      cancel: act(service.cancel, { closeIfModeMoved: true }),
+      reinstate: act(service.reinstate, { refreshActive: true, closeIfModeMoved: true }),
+      addBlocker: act(service.addBlocker),
+      updateBlocker: act(service.updateBlocker),
+      resolveBlocker: act(service.resolveBlocker),
+      reopenBlocker: act(service.reopenBlocker),
+      withdrawBlocker: act(service.withdrawBlocker),
+      reinstateBlocker: act(service.reinstateBlocker),
+      addCheckpoint: act(service.addCheckpoint),
+      updateCheckpoint: act(service.updateCheckpoint),
+      completeCheckpoint: act(service.completeCheckpoint),
+      withdrawCheckpoint: act(service.withdrawCheckpoint),
+      reinstateCheckpoint: act(service.reinstateCheckpoint),
+      addEvidence: act(service.addEvidence),
+      uploadEvidenceFile: act(service.uploadEvidenceFile),
+      downloadEvidenceFile: service.downloadEvidenceFile,
+      updateEvidence: act(service.updateEvidence),
+      verifyEvidence: act(service.verifyEvidence),
+      withdrawEvidence: act(service.withdrawEvidence),
+      reinstateEvidence: act(service.reinstateEvidence),
+      generateBrief: service.generateBrief,
+      listContacts: service.listContacts,
+      createContact: service.createContact,
+      updateContact: service.updateContact,
+      deactivateContact: service.deactivateContact,
+      reactivateContact: service.reactivateContact,
+      revealContactPhone: service.revealContactPhone,
+      listWhatsAppMessages: service.listWhatsAppMessages,
+      listWhatsAppDrafts: service.listWhatsAppDrafts,
+      saveWhatsAppDraft: service.saveWhatsAppDraft,
+      discardWhatsAppDraft: service.discardWhatsAppDraft,
+      listWhatsAppTemplates: service.listWhatsAppTemplates,
+      getWhatsAppDraftContext: service.getWhatsAppDraftContext,
+      draftWhatsAppReply: service.draftWhatsAppReply,
+      summarizeConversation: service.summarizeConversation,
+      translateMessage: service.translateMessage,
+      sendWhatsAppMessage: wrapCommsRefresh(service.sendWhatsAppMessage),
+      retryWhatsAppMessage: wrapCommsRefresh(service.retryWhatsAppMessage),
+      reconcileWhatsAppMessage: wrapCommsRefresh(service.reconcileWhatsAppMessage),
+      acknowledgeWhatsAppMessage: wrapCommsRefresh(service.acknowledgeWhatsAppMessage),
+      analyzeCommunications: service.analyzeCommunications,
+      createCommunicationAction: act(service.createCommunicationAction),
+      ...(service.create && { create: act(service.create) }),
+    }
+  }, [service])
+
+  const refreshAfterComms = useCallback(async () => {
+    if (openIdRef.current) hydrateCaseRef.current(openIdRef.current, { silent: true })
+    await loadRef.current(archiveModeRef.current, { silent: true })
+    onCasesChangedRef.current?.()
+  }, [])
+
   if (!canUseCaseCentre(me)) return null
-
-  // Every mutating write updates any open full-detail cache and re-reads the list so dashboard counts stay exact.
-  const act = (fn, { refreshActive = false } = {}) => fn
-    ? (...args) => fn(...args).then(async (r) => {
-      if (r && r.id && Array.isArray(r.history)) {
-        setHydratedById((prev) => ({ ...prev, [r.id]: r }))
-      } else if (openId) {
-        hydrateCase(openId)
-      }
-      await load(archiveMode, { silent: true })
-      if (refreshActive && archiveMode === 'archived') {
-        service.list({ summary: '1' }).then((res) => setActiveCasesCache((res.cases ?? []).filter((c) => !c.archivedAt))).catch(() => {})
-      }
-      onCasesChanged?.()
-      return r
-    })
-    : undefined
-
-  const refreshAfterComms = async () => {
-    if (openId) hydrateCase(openId)
-    await load(archiveMode, { silent: true })
-    onCasesChanged?.()
-  }
-
-  const actions = {
-    addNote: act(service.addNote),
-    logCommunication: act(service.logCommunication),
-    decideRequest: act(service.decideRequest),
-    requestReassignment: act(service.requestReassignment),
-    moveStage: act(service.moveStage),
-    update: act(service.update),
-    changeAssignee: act(service.changeAssignee),
-    archive: act(service.archive),
-    restore: act(service.restore, { refreshActive: true }),
-    addBlocker: act(service.addBlocker),
-    updateBlocker: act(service.updateBlocker),
-    resolveBlocker: act(service.resolveBlocker),
-    withdrawBlocker: act(service.withdrawBlocker),
-    addCheckpoint: act(service.addCheckpoint),
-    updateCheckpoint: act(service.updateCheckpoint),
-    completeCheckpoint: act(service.completeCheckpoint),
-    withdrawCheckpoint: act(service.withdrawCheckpoint),
-    addEvidence: act(service.addEvidence),
-    uploadEvidenceFile: act(service.uploadEvidenceFile),
-    downloadEvidenceFile: service.downloadEvidenceFile,
-    updateEvidence: act(service.updateEvidence),
-    verifyEvidence: act(service.verifyEvidence),
-    withdrawEvidence: act(service.withdrawEvidence),
-    generateBrief: service.generateBrief,
-    listContacts: service.listContacts,
-    createContact: service.createContact,
-    updateContact: service.updateContact,
-    revealContactPhone: service.revealContactPhone,
-    listWhatsAppMessages: service.listWhatsAppMessages,
-    listWhatsAppTemplates: service.listWhatsAppTemplates,
-    getWhatsAppDraftContext: service.getWhatsAppDraftContext,
-    draftWhatsAppReply: service.draftWhatsAppReply,
-    summarizeConversation: service.summarizeConversation,
-    translateMessage: service.translateMessage,
-    sendWhatsAppMessage: service.sendWhatsAppMessage
-      ? async (...args) => {
-        const res = await service.sendWhatsAppMessage(...args)
-        await refreshAfterComms()
-        return res
-      }
-      : undefined,
-    reconcileWhatsAppMessage: service.reconcileWhatsAppMessage
-      ? async (...args) => {
-        const res = await service.reconcileWhatsAppMessage(...args)
-        await refreshAfterComms()
-        return res
-      }
-      : undefined,
-    acknowledgeWhatsAppMessage: service.acknowledgeWhatsAppMessage
-      ? async (...args) => {
-        const res = await service.acknowledgeWhatsAppMessage(...args)
-        await refreshAfterComms()
-        return res
-      }
-      : undefined,
-    analyzeCommunications: service.analyzeCommunications,
-    createCommunicationAction: act(service.createCommunicationAction),
-    ...(service.create && { create: act(service.create) }),
-  }
 
   const scoped = data ? visibleCases(data.cases, me, data.managedOfficerIds) : []
   const cases = archiveMode === 'archived'
     ? scoped.filter((c) => Boolean(c.archivedAt))
-    : scoped.filter((c) => !c.archivedAt)
+    : archiveMode === 'cancelled'
+      ? scoped.filter((c) => !c.archivedAt && caseStage(c) === 'cancelled')
+      : scoped.filter((c) => !c.archivedAt && caseStage(c) !== 'cancelled')
   const activeSource = archiveMode === 'active'
     ? cases
     : (activeCasesCache ? visibleCases(activeCasesCache, me, data?.managedOfficerIds) : [])
@@ -350,14 +391,15 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
   const estates = [...new Set(cases.map((c) => c.estate).filter(Boolean))].sort()
   const blocks = [...new Set(cases.filter((c) => !filters.estate || c.estate === filters.estate).map((c) => c.block).filter(Boolean))].sort()
   const archivedCount = data.archivedCount ?? scoped.filter((c) => c.archivedAt).length
+  const cancelledCount = data.cancelledCount ?? scoped.filter((c) => !c.archivedAt && caseStage(c) === 'cancelled').length
 
   const matchesQuick = (c) => {
     if (!filters.quick || filters.quick === 'all') return true
     if (filters.quick === 'mine') return c.ownerId === me.id
-    if (filters.quick === 'overdue') return !c.archivedAt && caseStage(c) !== 'closed' && deadlineCountdown(c.deadline, now).tone === 'overdue'
-    if (filters.quick === 'dueSoon') return !c.archivedAt && caseStage(c) !== 'closed' && deadlineCountdown(c.deadline, now).tone === 'soon'
-    if (filters.quick === 'blocked') return !c.archivedAt && caseStage(c) === 'pending_external'
-    if (filters.quick === 'ready') return !c.archivedAt && caseStage(c) === 'ready_for_closure'
+    if (filters.quick === 'overdue') return isActiveWorkflowCase(c) && deadlineCountdown(c.deadline, now).tone === 'overdue'
+    if (filters.quick === 'dueSoon') return isActiveWorkflowCase(c) && deadlineCountdown(c.deadline, now).tone === 'soon'
+    if (filters.quick === 'blocked') return isActiveWorkflowCase(c) && caseStage(c) === 'pending_external'
+    if (filters.quick === 'ready') return isActiveWorkflowCase(c) && caseStage(c) === 'ready_for_closure'
     if (filters.quick === 'unreadComms') {
       return (c.whatsappUnreadCount || 0) > 0 || (c.whatsappAlertCount || 0) > 0 || (c.whatsappUnackedCount || 0) > 0
     }
@@ -505,177 +547,203 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
   return (
     <>
       {header}
-      <div className="case-summary" role="group" aria-label={t('cases.summary')}>
-        {CARDS.map((id) => (
-          <button
-            key={id}
-            type="button"
-            className={`case-stat case-stat-${id}`}
-            aria-pressed={archiveMode === 'active' && filters.card === id}
-            onClick={() => {
-              setArchiveMode('active')
-              setFilters((f) => ({ ...f, quick: 'all', card: archiveMode === 'archived' || f.card !== id ? id : '' }))
-            }}
-          >
-            <span className="case-stat-icon" aria-hidden="true">{CARD_ICONS[id]}</span>
-            <span className="case-stat-text">
-              <strong>{summary[id]}</strong>
-              <span>{t(`cases.card.${id}`)}</span>
-            </span>
-          </button>
-        ))}
-      </div>
+      {opened ? (
+        <CaseDetails
+          kase={opened}
+          detailLoading={detailLoadingId === openId}
+          tab={tab}
+          onTab={(nextTab) => { setFocusTarget(null); setTab(nextTab) }}
+          onClose={() => { setOpenId(null); setFocusTarget(null) }}
+          me={me}
+          now={now}
+          officers={data.officers}
+          reassignableOfficers={data.reassignableOfficers}
+          teams={data.teams ?? []}
+          categories={data.categories ?? []}
+          integrations={data.integrations}
+          whatsappStatus={data.whatsappStatus}
+          officerName={officerName}
+          actions={actions}
+          onMove={startMove}
+          onEdit={actions.update ? (c) => setEditId(c.id) : undefined}
+          onArchive={actions.archive ? (c) => setArchivePrompt({ kase: c, mode: 'archive' }) : undefined}
+          onRestore={actions.restore ? (c) => setArchivePrompt({ kase: c, mode: 'restore' }) : undefined}
+          onCancel={actions.cancel ? (c) => setArchivePrompt({ kase: c, mode: 'cancel' }) : undefined}
+          onReinstate={actions.reinstate ? (c) => setArchivePrompt({ kase: c, mode: 'reinstate' }) : undefined}
+          focusTarget={focusTarget}
+          onClearFocus={() => setFocusTarget(null)}
+        />
+      ) : (
+        <>
+          <div className="case-summary" role="group" aria-label={t('cases.summary')}>
+            {CARDS.map((id) => (
+              <button
+                key={id}
+                type="button"
+                className={`case-stat case-stat-${id}`}
+                aria-pressed={archiveMode === 'active' && filters.card === id}
+                onClick={() => {
+                  setArchiveMode('active')
+                  setFilters((f) => ({ ...f, quick: 'all', card: archiveMode !== 'active' || f.card !== id ? id : '' }))
+                }}
+              >
+                <span className="case-stat-icon" aria-hidden="true">{CARD_ICONS[id]}</span>
+                <span className="case-stat-text">
+                  <strong>{summary[id] ?? 0}</strong>
+                  <span>{t(`cases.card.${id}`)}</span>
+                </span>
+              </button>
+            ))}
+          </div>
 
-      {unmatchedCount > 0 && (
-        <MessageBar intent="warning" className="case-unmatched-bar">
-          <MessageBarBody>
-            <MessageBarTitle>{t('cases.wa.unmatchedTitle', { n: unmatchedCount })}</MessageBarTitle>
-            {t('cases.wa.unmatchedLead')}
-          </MessageBarBody>
-          <Button size="small" appearance="primary" icon={<Chat16Regular />} onClick={openUnmatchedDrawer}>
-            {t('cases.wa.unmatchedReview')}
-          </Button>
-        </MessageBar>
+          {unmatchedCount > 0 && (
+            <MessageBar intent="warning" className="case-unmatched-bar">
+              <MessageBarBody>
+                <MessageBarTitle>{t('cases.wa.unmatchedTitle', { n: unmatchedCount })}</MessageBarTitle>
+                {t('cases.wa.unmatchedLead')}
+              </MessageBarBody>
+              <Button size="small" appearance="primary" icon={<Chat16Regular />} onClick={openUnmatchedDrawer}>
+                {t('cases.wa.unmatchedReview')}
+              </Button>
+            </MessageBar>
+          )}
+
+          <div className="case-attention-grid">
+            <NextUp cases={byPriority(activeSource, now)} now={now} officerName={officerName} onStart={openCase} />
+            <FollowUpRadar findings={findings} now={now} onOpen={(id) => openCase(id)} onAct={actOnFinding} />
+          </div>
+
+          <section id="operational" className="panel case-list-panel" aria-labelledby="cases-h">
+            <div className="panel-head">
+              <div>
+                <h2 id="cases-h">{t('cases.list.title')}</h2>
+                <p className="muted small case-count" aria-live="polite">
+                  <span className="case-live-dot" aria-hidden="true" />
+                  {t('cases.showing', { n: shown.length, total: cases.length })}
+                  {lastRefreshedAt && ` · ${t('cases.lastRefreshed', {
+                    time: lastRefreshedAt.toLocaleTimeString(locale, { timeZone: SINGAPORE, hour: '2-digit', minute: '2-digit' }),
+                  })}`}
+                </p>
+              </div>
+              <div className="case-view-controls">
+                <TabList
+                  selectedValue={archiveMode}
+                  onTabSelect={(_e, d) => { setFilters(EMPTY_FILTERS); setOpenId(null); setFocusTarget(null); setArchiveMode(d.value) }}
+                  appearance="subtle"
+                  size="small"
+                  aria-label={t('cases.viewActive')}
+                >
+                  <Tab value="active">{t('cases.viewActive')}</Tab>
+                  <Tab value="cancelled">{t('cases.viewCancelled', { n: cancelledCount })}</Tab>
+                  <Tab value="archived">{t('cases.viewArchived', { n: archivedCount })}</Tab>
+                </TabList>
+                <span className="case-controls-sep" aria-hidden="true" />
+                {archiveMode === 'active' && (
+                  <TabList
+                    selectedValue={view}
+                    onTabSelect={(_e, d) => setView(d.value)}
+                    appearance="subtle"
+                    size="small"
+                    className="case-view-switch"
+                    aria-label={t('cases.viewMode')}
+                  >
+                    <Tab value="list" icon={<TextBulletListLtr20Regular />}>{t('cases.viewList')}</Tab>
+                    <Tab value="board" icon={<Board20Regular />}>{t('cases.viewBoard')}</Tab>
+                  </TabList>
+                )}
+                {createButton && <><span className="case-controls-sep" aria-hidden="true" />{createButton}</>}
+              </div>
+            </div>
+
+            <div className="case-filters case-toolbar">
+              <SearchBox value={filters.q} onChange={setFilter('q')} placeholder={t('cases.search')} aria-label={t('cases.search')} />
+              <Select value={filters.estate} onChange={setFilter('estate')} aria-label={t('cases.estate')}>
+                <option value="">{t('cases.allEstates')}</option>
+                {estates.map((e) => <option key={e} value={e}>{e}</option>)}
+              </Select>
+              <Select value={filters.block} onChange={setFilter('block')} aria-label={t('cases.create.f.block')} disabled={blocks.length === 0}>
+                <option value="">{t('cases.allBlocks')}</option>
+                {blocks.map((b) => <option key={b} value={b}>{b}</option>)}
+              </Select>
+              {(data.teams?.length ?? 0) > 1 && (
+                <Select value={filters.teamId} onChange={setFilter('teamId')} aria-label={t('cases.filter.team')}>
+                  <option value="">{t('cases.allTeams')}</option>
+                  {data.teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+                </Select>
+              )}
+              {me.role === 'manager' && (data.officers?.length ?? 0) > 1 && (
+                <Select value={filters.ownerId} onChange={setFilter('ownerId')} aria-label={t('cases.filter.officer')}>
+                  <option value="">{t('cases.allOfficers')}</option>
+                  {data.officers.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                </Select>
+              )}
+              <Select value={filters.urgency} onChange={setFilter('urgency')} aria-label={t('cases.col.urgency')}>
+                <option value="">{t('cases.allUrgencies')}</option>
+                {URGENCIES.map((u) => <option key={u} value={u}>{t(`cases.urgency.${u}`)}</option>)}
+              </Select>
+              {archiveMode === 'active' && (
+                <Select value={filters.stage} onChange={setFilter('stage')} aria-label={t('cases.col.stage')}>
+                  <option value="">{t('cases.allStages')}</option>
+                  {STAGES.filter((s) => s !== 'cancelled').map((s) => <option key={s} value={s}>{t(`cases.stage.${s}`)}</option>)}
+                </Select>
+              )}
+              <Select
+                value={filters.card ? 'all' : filters.quick}
+                onChange={(_e, d) => applyQuick(d.value)}
+                aria-label={t('cases.quick.label')}
+              >
+                {QUICK_FILTERS.map((qk) => {
+                  const countTag = qk === 'overdue' ? shift.overdue
+                    : qk === 'dueSoon' ? shift.dueSoon
+                      : qk === 'blocked' ? summary.blocked
+                        : qk === 'ready' ? summary.ready
+                          : qk === 'unreadComms' ? unreadCommsCount
+                            : null
+                  const label = qk === 'all' ? t('cases.quick.label') : t(`cases.quick.${qk}`)
+                  return (
+                    <option key={qk} value={qk}>
+                      {countTag !== null ? `${label} (${countTag})` : label}
+                    </option>
+                  )
+                })}
+              </Select>
+              <Select
+                value={sortBy}
+                onChange={(_e, d) => { setSortBy(d.value); setSortDir(d.value === 'followUps' ? 'desc' : 'asc') }}
+                aria-label={t('cases.sortByLabel')}
+              >
+                <option value="priority">{t('cases.sort.priority')}</option>
+                <option value="deadline">{t('cases.sort.deadline')}</option>
+                <option value="urgency">{t('cases.sort.urgency')}</option>
+                <option value="followUps">{t('cases.sort.followUps')}</option>
+                <option value="number">{t('cases.sort.number')}</option>
+              </Select>
+              {filtered && (
+                <Button appearance="subtle" icon={<Dismiss16Regular />} onClick={() => { setFilters(EMPTY_FILTERS); setSortBy('priority') }}>
+                  {t('cases.clear')}
+                </Button>
+              )}
+            </div>
+
+            {dropError && (
+              <MessageBar intent="error" className="case-stage-check">
+                <MessageBarBody>{dropError}</MessageBarBody>
+              </MessageBar>
+            )}
+            {cases.length === 0 ? (
+              <p className="empty">
+                {archiveMode === 'archived'
+                  ? t('cases.archivedEmpty')
+                  : archiveMode === 'cancelled'
+                    ? t('cases.cancelledEmpty')
+                    : `${t('cases.empty')} ${!canCreate && actions.create ? t('cases.create.noTeams') : ''}`.trim()}
+              </p>
+            )
+              : shown.length === 0 ? <p className="empty">{t('cases.noMatch')}</p>
+                : (archiveMode !== 'active' || view === 'list') ? <CaseTable {...viewProps} /> : <CaseBoard {...viewProps} />}
+          </section>
+        </>
       )}
-
-      <div className="case-attention-grid">
-        <NextUp cases={byPriority(activeSource, now)} now={now} officerName={officerName} onStart={openCase} />
-        <FollowUpRadar findings={findings} now={now} onOpen={(id) => openCase(id)} onAct={actOnFinding} />
-      </div>
-
-      <section id="operational" className="panel case-list-panel" aria-labelledby="cases-h">
-        <div className="panel-head">
-          <div>
-            <h2 id="cases-h">{t('cases.list.title')}</h2>
-            <p className="muted small case-count" aria-live="polite">
-              <span className="case-live-dot" aria-hidden="true" />
-              {t('cases.showing', { n: shown.length, total: cases.length })}
-              {lastRefreshedAt && ` · ${t('cases.lastRefreshed', {
-                time: lastRefreshedAt.toLocaleTimeString(locale, { timeZone: SINGAPORE, hour: '2-digit', minute: '2-digit' }),
-              })}`}
-            </p>
-          </div>
-          <div className="case-view-controls">
-            <TabList
-              selectedValue={archiveMode}
-              onTabSelect={(_e, d) => { setFilters(EMPTY_FILTERS); setArchiveMode(d.value) }}
-              appearance="subtle"
-              size="small"
-              aria-label={t('cases.viewActive')}
-            >
-              <Tab value="active">{t('cases.viewActive')}</Tab>
-              <Tab value="archived">{t('cases.viewArchived', { n: archivedCount })}</Tab>
-            </TabList>
-            <span className="case-controls-sep" aria-hidden="true" />
-            <TabList
-              selectedValue={view}
-              onTabSelect={(_e, d) => setView(d.value)}
-              appearance="subtle"
-              size="small"
-              className="case-view-switch"
-              aria-label={t('cases.viewMode')}
-            >
-              <Tab value="list" icon={<TextBulletListLtr20Regular />}>{t('cases.viewList')}</Tab>
-              <Tab value="board" icon={<Board20Regular />}>{t('cases.viewBoard')}</Tab>
-            </TabList>
-            {createButton && <><span className="case-controls-sep" aria-hidden="true" />{createButton}</>}
-          </div>
-        </div>
-
-        <div className="case-filters case-toolbar">
-          <SearchBox value={filters.q} onChange={setFilter('q')} placeholder={t('cases.search')} aria-label={t('cases.search')} />
-          <Select value={filters.estate} onChange={setFilter('estate')} aria-label={t('cases.estate')}>
-            <option value="">{t('cases.allEstates')}</option>
-            {estates.map((e) => <option key={e} value={e}>{e}</option>)}
-          </Select>
-          <Select value={filters.block} onChange={setFilter('block')} aria-label={t('cases.create.f.block')} disabled={blocks.length === 0}>
-            <option value="">{t('cases.allBlocks')}</option>
-            {blocks.map((b) => <option key={b} value={b}>{b}</option>)}
-          </Select>
-          {(data.teams?.length ?? 0) > 1 && (
-            <Select value={filters.teamId} onChange={setFilter('teamId')} aria-label={t('cases.filter.team')}>
-              <option value="">{t('cases.allTeams')}</option>
-              {data.teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
-            </Select>
-          )}
-          {me.role === 'manager' && (data.officers?.length ?? 0) > 1 && (
-            <Select value={filters.ownerId} onChange={setFilter('ownerId')} aria-label={t('cases.filter.officer')}>
-              <option value="">{t('cases.allOfficers')}</option>
-              {data.officers.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-            </Select>
-          )}
-          <Select value={filters.urgency} onChange={setFilter('urgency')} aria-label={t('cases.col.urgency')}>
-            <option value="">{t('cases.allUrgencies')}</option>
-            {URGENCIES.map((u) => <option key={u} value={u}>{t(`cases.urgency.${u}`)}</option>)}
-          </Select>
-          <Select value={filters.stage} onChange={setFilter('stage')} aria-label={t('cases.col.stage')}>
-            <option value="">{t('cases.allStages')}</option>
-            {STAGES.map((s) => <option key={s} value={s}>{t(`cases.stage.${s}`)}</option>)}
-          </Select>
-          <Select
-            value={filters.card ? 'all' : filters.quick}
-            onChange={(_e, d) => applyQuick(d.value)}
-            aria-label={t('cases.quick.label')}
-          >
-            {QUICK_FILTERS.map((qk) => {
-              const countTag = qk === 'overdue' ? shift.overdue
-                : qk === 'dueSoon' ? shift.dueSoon
-                  : qk === 'blocked' ? summary.blocked
-                    : qk === 'ready' ? summary.ready
-                      : qk === 'unreadComms' ? unreadCommsCount
-                        : null
-              const label = qk === 'all' ? t('cases.quick.label') : t(`cases.quick.${qk}`)
-              return (
-                <option key={qk} value={qk}>
-                  {countTag !== null ? `${label} (${countTag})` : label}
-                </option>
-              )
-            })}
-          </Select>
-          {filtered && (
-            <Button appearance="subtle" icon={<Dismiss16Regular />} onClick={() => { setFilters(EMPTY_FILTERS); setSortBy('priority') }}>
-              {t('cases.clear')}
-            </Button>
-          )}
-        </div>
-
-        {dropError && (
-          <MessageBar intent="error" className="case-stage-check">
-            <MessageBarBody>{dropError}</MessageBarBody>
-          </MessageBar>
-        )}
-        {cases.length === 0 ? (
-          <p className="empty">
-            {archiveMode === 'archived' ? t('cases.archivedEmpty') : `${t('cases.empty')} ${!canCreate && actions.create ? t('cases.create.noTeams') : ''}`.trim()}
-          </p>
-        )
-          : shown.length === 0 ? <p className="empty">{t('cases.noMatch')}</p>
-            : view === 'list' ? <CaseTable {...viewProps} /> : <CaseBoard {...viewProps} />}
-      </section>
-
-      <CaseDetails
-        kase={opened}
-        detailLoading={detailLoadingId === openId}
-        tab={tab}
-        onTab={(nextTab) => { setFocusTarget(null); setTab(nextTab) }}
-        onClose={() => { setOpenId(null); setFocusTarget(null) }}
-        me={me}
-        now={now}
-        officers={data.officers}
-        reassignableOfficers={data.reassignableOfficers}
-        teams={data.teams ?? []}
-        categories={data.categories ?? []}
-        integrations={data.integrations}
-        whatsappStatus={data.whatsappStatus}
-        officerName={officerName}
-        actions={actions}
-        onMove={startMove}
-        onEdit={actions.update ? (c) => setEditId(c.id) : undefined}
-        onArchive={actions.archive ? (c) => setArchivePrompt({ kase: c, mode: 'archive' }) : undefined}
-        onRestore={actions.restore ? (c) => setArchivePrompt({ kase: c, mode: 'restore' }) : undefined}
-        focusTarget={focusTarget}
-        onClearFocus={() => setFocusTarget(null)}
-      />
       {canCreate && (
         <CreateCaseDialog
           open={creating} teams={data.teams} categories={data.categories ?? []} onCreate={actions.create}
@@ -702,7 +770,12 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
           kase={archivePrompt.kase}
           mode={archivePrompt.mode}
           onClose={() => setArchivePrompt(null)}
-          onConfirm={archivePrompt.mode === 'restore' ? actions.restore : actions.archive}
+          onConfirm={{
+            restore: actions.restore,
+            cancel: actions.cancel,
+            reinstate: actions.reinstate,
+            archive: actions.archive,
+          }[archivePrompt.mode]}
         />
       )}
       <CaseStageDialog

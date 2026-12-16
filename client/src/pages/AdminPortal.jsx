@@ -42,7 +42,7 @@ function updatedLabel(t, locale, updatedAt, now) {
   return t('updated.ago', { when: new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(-minutes, 'minute') })
 }
 
-export default function AdminPortal({ me, photo, chat, tenantId, getToken, onSignOut, onSwitchAccount }) {
+export default function AdminPortal({ me, photo, chat, tenantId, getToken, onSignOut, onSwitchAccount, topBanner }) {
   const t = useT()
   const [section, setSection] = useState(() => {
     const saved = returnSection('overview')
@@ -132,6 +132,7 @@ export default function AdminPortal({ me, photo, chat, tenantId, getToken, onSig
   return (
     <PortalShell
       userId={me.id}
+      topBanner={topBanner}
       notifications={pending.map((u) => ({ id: `pending:${u.id}`, title: t('notif.pending', { name: nameOf(u) }), detail: u.email, section: 'people', tone: 'warn', tag: t('notif.tag.pending'), action: t('notif.review') }))}
       tag={t('tag.admin')}
       sections={SECTIONS}
@@ -350,7 +351,7 @@ function PeopleSection({ me, users, busyId, actions, nameOf, now }) {
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase()
     return (users ?? []).filter(
-      (u) => (filter === 'all' || u.status === filter) && (!q || nameOf(u).toLowerCase().includes(q) || (u.email || '').includes(q)),
+      (u) => (filter === 'all' || u.status === filter) && (!q || nameOf(u).toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q)),
     )
   }, [users, query, filter, nameOf])
 
