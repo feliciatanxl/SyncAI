@@ -1,7 +1,9 @@
 import pg from 'pg'
 import { eventsForChange } from './activity.js'
+import { DUTY_SCHEMA } from './dutySchema.js'
 import { RuleError, checkPlacement, staleKinds } from './teams.js'
 import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4 } from './cases.js'
+import { EMAIL_INTAKE_SCHEMA } from './emailIntake.js'
 export { DEFAULT_DB_RETRY, isTransientConnectionError, retryTransientDbOperation, runTransactionBeforeBeginRetry } from './dbRetry.js'
 
 const SCHEMA = `
@@ -50,6 +52,8 @@ CREATE TABLE IF NOT EXISTS team_memberships (
   PRIMARY KEY (team_id, user_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_team_per_member ON team_memberships (user_id) WHERE kind = 'member';
+
+${DUTY_SCHEMA}
 `
 
 const COLUMNS = 'id, email, display_name AS "displayName", role, status, created_at AS "createdAt", last_active_at AS "lastActiveAt"'
@@ -85,7 +89,23 @@ export const MIGRATIONS = [
   ` },
   { version: 3, name: 'case_action_centre_v2_crud', sql: CASE_SCHEMA_V2 },
   { version: 4, name: 'whatsapp_communication_intelligence', sql: CASE_SCHEMA_V4 },
+  { version: 5, name: 'planning_duty_case_link', sql: `
+    ALTER TABLE duties ADD COLUMN IF NOT EXISTS case_id UUID REFERENCES cases (id) ON DELETE SET NULL;
+    CREATE INDEX IF NOT EXISTS duties_case_id ON duties (case_id) WHERE case_id IS NOT NULL;
+  ` },
+  { version: 6, name: 'case_email_intake_foundation', sql: EMAIL_INTAKE_SCHEMA },
 ]
+
+async function readMigrationLedger(db) {
+  const { rows } = await db.query('SELECT version, name FROM schema_migrations')
+  const applied = new Map(rows.map(({ version, name }) => [version, name]))
+  for (const { version, name } of MIGRATIONS) {
+    if (applied.has(version) && applied.get(version) !== name) {
+      throw new Error(`Migration ${version} is recorded as ${applied.get(version)}. This checkout expects ${name}.`)
+    }
+  }
+  return applied
+}
 
 async function applyMigrations(pool) {
   const client = await pool.connect()
@@ -96,7 +116,7 @@ async function applyMigrations(pool) {
       applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )`)
     await client.query('SELECT pg_advisory_lock(727001)')
-    const done = new Set((await client.query('SELECT version FROM schema_migrations')).rows.map((r) => r.version))
+    const done = await readMigrationLedger(client)
     for (const m of MIGRATIONS.filter((x) => !done.has(x.version))) {
       try {
         await client.query('BEGIN')
@@ -134,9 +154,11 @@ export async function migrate(pool, { maxRetries = 4, retryDelayMs = 1200 } = {}
 // Tables (and later-added columns) the API needs. Checked read-only when the server won't migrate the database itself.
 const REQUIRED_TABLES = ['users', 'activity', 'teams', 'team_memberships', 'schema_migrations',
   'cases', 'case_contacts', 'case_blockers', 'case_checkpoints', 'case_evidence', 'case_evidence_files',
-  'case_events', 'case_history', 'user_notification_reads', 'case_whatsapp_messages', 'whatsapp_webhook_events']
+  'case_events', 'case_history', 'user_notification_reads', 'case_whatsapp_messages', 'whatsapp_webhook_events',
+  'case_email_intake', 'case_email_intake_audit']
 const REQUIRED_COLUMNS = [
   ['users', 'last_active_at'],
+  ['duties', 'case_id'],
   ['cases', 'follow_up_due'],
   ['cases', 'version'],
   ['cases', 'created_by'],
@@ -167,8 +189,8 @@ export async function verifySchema(pool) {
     [REQUIRED_COLUMNS.map((x) => x[0]), REQUIRED_COLUMNS.map((x) => x[1])],
   )).rows.map((r) => r.col)
   const applied = !tables.includes('schema_migrations')
-    ? new Set((await pool.query('SELECT version FROM schema_migrations')).rows.map((r) => r.version))
-    : new Set()
+    ? await readMigrationLedger(pool)
+    : new Map()
   const pending = MIGRATIONS.filter((m) => !applied.has(m.version)).map((m) => `${m.version} ${m.name}`)
   const missing = [...tables, ...columns]
   if (missing.length || pending.length) {

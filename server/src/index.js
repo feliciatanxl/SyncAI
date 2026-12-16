@@ -4,6 +4,9 @@ import { createAssistant } from './assistant.js'
 import { createPool, createUserStore, migrate, verifySchema } from './db.js'
 import { createCaseStore } from './cases.js'
 import { databaseHost } from './dbTarget.js'
+import { createDutyStore } from './dutyStore.js'
+import { createEmailIntake, emailIntakeConfig } from './emailIntake.js'
+import { createPlanningOutlook } from './planningOutlook.js'
 import { createWhatsAppService } from './whatsapp.js'
 
 const env = process.env
@@ -16,9 +19,10 @@ for (const name of ['DATABASE_URL', 'ENTRA_CLIENT_ID']) {
   }
 }
 
-let target
+let target, intakeConfig
 try {
   target = databaseHost(env.DATABASE_URL)
+  intakeConfig = emailIntakeConfig(env)
 } catch (err) {
   console.error(err.message)
   process.exit(1)
@@ -64,7 +68,11 @@ const whatsapp = createWhatsAppService({
 const app = createApp({
   verifyToken: createTokenVerifier({ clientId: env.ENTRA_CLIENT_ID, allowedTenants }),
   users,
+  duties: createDutyStore(pool, { readOutlook: createPlanningOutlook({
+    clientId: env.ENTRA_CLIENT_ID, clientSecret: env.ENTRA_PLANNING_CLIENT_SECRET,
+  }) }),
   cases: createCaseStore(pool, { whatsapp }),
+  emailIntake: intakeConfig && createEmailIntake(pool, intakeConfig),
   trustProxy: Number(env.TRUST_PROXY) || 0,
   assistant: createAssistant({ apiKey: env.GROQ_API_KEY }),
   whatsapp,
@@ -74,6 +82,9 @@ const app = createApp({
 console.log(`Activity retention: ${retentionDays} days (explicit maintenance)`)
 
 if (!env.GROQ_API_KEY) console.warn('GROQ_API_KEY is not set: Ask SyncAI will answer from its built-in help guide only.')
+if (!env.ENTRA_PLANNING_CLIENT_SECRET?.trim()) {
+  console.warn('ENTRA_PLANNING_CLIENT_SECRET is not set. My Plan cannot verify Outlook availability for schedule generation or acceptance.')
+}
 
 const port = Number(env.PORT) || 3000
 app.listen(port, () => console.log(`SyncAI API on http://localhost:${port}/api`))
