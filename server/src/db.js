@@ -1,6 +1,8 @@
 import pg from 'pg'
 import { eventsForChange } from './activity.js'
 import { RuleError, checkPlacement, staleKinds } from './teams.js'
+import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4 } from './cases.js'
+export { DEFAULT_DB_RETRY, isTransientConnectionError, retryTransientDbOperation, runTransactionBeforeBeginRetry } from './dbRetry.js'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -51,10 +53,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_team_per_member ON team_memberships (user_
 `
 
 const COLUMNS = 'id, email, display_name AS "displayName", role, status, created_at AS "createdAt", last_active_at AS "lastActiveAt"'
-// last_active_at is only rewritten when it is this stale, so ordinary requests don't each write to the database.
-const STALE = "now() - interval '5 minutes'"
-// Start of today in Singapore, for "opened SyncAI" being logged at most once a day.
+// Start of the Singapore day for activity summary counts.
 const TODAY_SG = "date_trunc('day', now() AT TIME ZONE 'Asia/Singapore') AT TIME ZONE 'Asia/Singapore'"
+// Keep the throttle except on the first authenticated request of a new Singapore day.
+const STALE = `GREATEST(now() - interval '5 minutes', ${TODAY_SG})`
 
 export function createPool(connectionString) {
   const pool = new pg.Pool({
@@ -72,11 +74,53 @@ export function createPool(connectionString) {
   return pool
 }
 
+// Versioned, additive migrations applied after the baseline SCHEMA above. Each runs once, in its own transaction,
+// and is recorded in schema_migrations; an advisory lock stops two server instances applying one twice.
+// Only ever append: never edit or remove an applied entry, and never DROP or TRUNCATE existing data.
+export const MIGRATIONS = [
+  { version: 1, name: 'case_action_centre_v1', sql: CASE_SCHEMA },
+  { version: 2, name: 'activity_event_idempotency', sql: `
+    ALTER TABLE activity ADD COLUMN IF NOT EXISTS event_id UUID;
+    CREATE UNIQUE INDEX IF NOT EXISTS activity_event_once ON activity (actor_id, action, event_id);
+  ` },
+  { version: 3, name: 'case_action_centre_v2_crud', sql: CASE_SCHEMA_V2 },
+  { version: 4, name: 'whatsapp_communication_intelligence', sql: CASE_SCHEMA_V4 },
+]
+
+async function applyMigrations(pool) {
+  const client = await pool.connect()
+  try {
+    await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
+      version    INT PRIMARY KEY,
+      name       TEXT NOT NULL,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`)
+    await client.query('SELECT pg_advisory_lock(727001)')
+    const done = new Set((await client.query('SELECT version FROM schema_migrations')).rows.map((r) => r.version))
+    for (const m of MIGRATIONS.filter((x) => !done.has(x.version))) {
+      try {
+        await client.query('BEGIN')
+        await client.query(m.sql)
+        await client.query('INSERT INTO schema_migrations (version, name) VALUES ($1, $2)', [m.version, m.name])
+        await client.query('COMMIT')
+        console.log(`Applied migration ${m.version} ${m.name}`)
+      } catch (err) {
+        await client.query('ROLLBACK')
+        throw err
+      }
+    }
+  } finally {
+    await client.query('SELECT pg_advisory_unlock(727001)').catch(() => {})
+    client.release()
+  }
+}
+
 export async function migrate(pool, { maxRetries = 4, retryDelayMs = 1200 } = {}) {
   let attempt = 0
   while (true) {
     try {
       await pool.query(SCHEMA)
+      await applyMigrations(pool)
       return
     } catch (err) {
       attempt++
@@ -84,6 +128,55 @@ export async function migrate(pool, { maxRetries = 4, retryDelayMs = 1200 } = {}
       console.warn(`Database migration attempt ${attempt}/${maxRetries} failed (${err.code || err.message}). Retrying in ${retryDelayMs}ms...`)
       await new Promise((r) => setTimeout(r, retryDelayMs))
     }
+  }
+}
+
+// Tables (and later-added columns) the API needs. Checked read-only when the server won't migrate the database itself.
+const REQUIRED_TABLES = ['users', 'activity', 'teams', 'team_memberships', 'schema_migrations',
+  'cases', 'case_contacts', 'case_blockers', 'case_checkpoints', 'case_evidence', 'case_evidence_files',
+  'case_events', 'case_history', 'user_notification_reads', 'case_whatsapp_messages', 'whatsapp_webhook_events']
+const REQUIRED_COLUMNS = [
+  ['users', 'last_active_at'],
+  ['cases', 'follow_up_due'],
+  ['cases', 'version'],
+  ['cases', 'created_by'],
+  ['cases', 'client_request_id'],
+  ['cases', 'archived_at'],
+  ['case_blockers', 'withdrawn_at'],
+  ['case_checkpoints', 'depends_on_id'],
+  ['case_checkpoints', 'withdrawn_at'],
+  ['case_evidence', 'withdrawn_at'],
+  ['case_events', 'outcome'],
+  ['case_contacts', 'id'],
+  ['case_contacts', 'phone_e164'],
+  ['case_contacts', 'whatsapp_eligible'],
+  ['case_contacts', 'consent_status'],
+  ['case_events', 'acknowledged_at'],
+]
+
+// Read-only start-up check for a database this server doesn't migrate: only SELECTs, no locks, no writes.
+// Throws a clear error when tables are missing or a versioned migration hasn't been applied yet.
+export async function verifySchema(pool) {
+  const tables = (await pool.query(
+    `SELECT t FROM unnest($1::text[]) AS t WHERE to_regclass('public.' || t) IS NULL`, [REQUIRED_TABLES],
+  )).rows.map((r) => r.t)
+  const columns = (await pool.query(
+    `SELECT r.t || '.' || r.c AS col FROM unnest($1::text[], $2::text[]) AS r(t, c)
+     WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns
+                       WHERE table_schema = 'public' AND table_name = r.t AND column_name = r.c)`,
+    [REQUIRED_COLUMNS.map((x) => x[0]), REQUIRED_COLUMNS.map((x) => x[1])],
+  )).rows.map((r) => r.col)
+  const applied = !tables.includes('schema_migrations')
+    ? new Set((await pool.query('SELECT version FROM schema_migrations')).rows.map((r) => r.version))
+    : new Set()
+  const pending = MIGRATIONS.filter((m) => !applied.has(m.version)).map((m) => `${m.version} ${m.name}`)
+  const missing = [...tables, ...columns]
+  if (missing.length || pending.length) {
+    throw new Error(
+      'The database schema is missing or out of date, and this server does not migrate remote databases. ' +
+      `${missing.length ? `Missing: ${missing.join(', ')}. ` : ''}${pending.length ? `Pending migrations: ${pending.join(', ')}. ` : ''}` +
+      'Back up the database, then run scripts/migrate.js deliberately (see server/README.md).',
+    )
   }
 }
 
@@ -127,15 +220,13 @@ export function createUserStore(pool, { adminEmails = [] } = {}) {
     },
 
     // Finds the signed-in person, creating them as pending on first sign-in, and notes when they were last active.
-    // Also returns `created` and `firstVisitToday` so the caller can log the visit.
+    // Records registration in the same statement that creates the account.
     // Emails can be renamed or reassigned, so ADMIN_EMAILS only creates the first admin: once any admin row
     // exists, a matching email gets no special treatment and roles change only through an admin.
     async upsertFromToken({ tenantId, objectId, email, displayName }) {
       const bootstrap = Boolean(email && adminEmails.includes(email.toLowerCase()))
       const { rows } = await pool.query(
-        `WITH prev AS (
-           SELECT last_active_at FROM users WHERE tenant_id = $1 AND object_id = $2
-         ), first_admin AS (
+        `WITH first_admin AS (
            SELECT $5::boolean AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin') AS yes
          ), up AS (
            INSERT INTO users (tenant_id, object_id, email, display_name, role, status, last_active_at)
@@ -153,15 +244,22 @@ export function createUserStore(pool, { adminEmails = [] } = {}) {
               OR users.display_name IS DISTINCT FROM EXCLUDED.display_name
               OR users.last_active_at IS NULL OR users.last_active_at < ${STALE}
            RETURNING ${COLUMNS}, (xmax = 0) AS created
+         ), registration AS (
+           INSERT INTO activity (actor_id, action, target_id, details)
+           SELECT id, 'signed_up', id, jsonb_build_object('role', role, 'status', status) FROM up WHERE created
          ), me AS (
            SELECT * FROM up
            UNION ALL
            SELECT ${COLUMNS}, false FROM users WHERE tenant_id = $1 AND object_id = $2 AND NOT EXISTS (SELECT 1 FROM up)
          )
-         SELECT me.*, COALESCE((SELECT last_active_at FROM prev) < ${TODAY_SG}, true) AS "firstVisitToday" FROM me`,
+         SELECT * FROM me`,
         [tenantId, objectId, email, displayName, bootstrap],
       )
-      return rows[0]
+      // A concurrent first registration may commit after the upsert snapshot.
+      const { created: _created, ...user } = rows[0] ?? (await pool.query(
+        `SELECT ${COLUMNS} FROM users WHERE tenant_id = $1 AND object_id = $2`, [tenantId, objectId],
+      )).rows[0]
+      return user
     },
 
     async list() {
@@ -237,7 +335,7 @@ export function createUserStore(pool, { adminEmails = [] } = {}) {
       const { rows } = await pool.query(
         `SELECT t.id, t.name,
                 COALESCE(json_agg(json_build_object(
-                  'id', u.id, 'displayName', u.display_name, 'email', u.email, 'status', u.status, 'lastActiveAt', u.last_active_at
+                  'id', u.id, 'displayName', u.display_name, 'email', u.email, 'status', u.status, 'role', u.role, 'lastActiveAt', u.last_active_at
                 ) ORDER BY lower(coalesce(u.display_name, u.email))) FILTER (WHERE u.id IS NOT NULL), '[]') AS members
          FROM teams t
          JOIN team_memberships lead ON lead.team_id = t.id AND lead.user_id = $1 AND lead.kind = 'manager'
@@ -279,7 +377,12 @@ export function createUserStore(pool, { adminEmails = [] } = {}) {
         if (!team) throw new RuleError(404, 'team_not_found', 'Team not found.')
         const people = (await db.query('SELECT count(*)::int AS n FROM team_memberships WHERE team_id = $1', [id])).rows[0].n
         if (people) throw new RuleError(409, 'team_not_empty', 'Remove everyone from the team before deleting it.')
-        await db.query('DELETE FROM teams WHERE id = $1', [id])
+        await db
+          .query('DELETE FROM teams WHERE id = $1', [id])
+          .catch((err) => {
+            if (err.constraint === 'cases_team_id_fkey' && ['23503', '23001'].includes(err.code)) throw new RuleError(409, 'team_has_cases', 'This team still has cases, so it can’t be deleted.')
+            throw err
+          })
         await insertEvent(db, actorId, 'team_deleted', null, { team: team.name })
       })
     },
@@ -319,20 +422,46 @@ export function createUserStore(pool, { adminEmails = [] } = {}) {
       return insertEvent(pool, actorId, action, targetId, details)
     },
 
+    async recordSessionEvent(userId, action, eventId, switched = false) {
+      await pool.query(
+        `INSERT INTO activity (actor_id, action, target_id, event_id)
+         SELECT $1, event.action, $1, $2 FROM unnest($3::text[]) AS event(action)
+         ON CONFLICT (actor_id, action, event_id) DO NOTHING`,
+        [userId, eventId, switched ? [action, 'account_switched'] : [action]],
+      )
+    },
+
+    async activitySummary() {
+      const { rows } = await pool.query(
+        `SELECT count(*)::int AS total,
+                count(*) FILTER (WHERE action = 'signed_in')::int AS "signIns",
+                count(DISTINCT actor_id) FILTER (WHERE action = 'signed_in')::int AS "signedInUsers"
+         FROM activity WHERE at >= ${TODAY_SG} AND at < ${TODAY_SG} + INTERVAL '24 hours'`,
+      )
+      return rows[0]
+    },
+
     // Newest first. `person` matches either who did it or who it was done to. `before` is the last id seen, for paging.
     async listActivity({ limit, before, person, action, date }) {
       const { rows } = await pool.query(
         `SELECT a.id::text AS id, a.at, a.action, a.details,
+                CASE a.action
+                  WHEN 'assistant_blocked' THEN 'blocked'
+                  WHEN 'assistant_masked' THEN 'masked'
+                  WHEN 'assistant_helpful' THEN 'helpful'
+                  WHEN 'assistant_not_helpful' THEN 'not_helpful'
+                  ELSE 'success'
+                END AS outcome,
                 a.actor_id AS "actorId", actor.display_name AS "actorName", actor.email AS "actorEmail",
                 a.target_id AS "targetId", target.display_name AS "targetName", target.email AS "targetEmail"
          FROM activity a
          LEFT JOIN users actor ON actor.id = a.actor_id
          LEFT JOIN users target ON target.id = a.target_id
-         WHERE ($1::bigint IS NULL OR a.id < $1)
+         WHERE ($1::bigint IS NULL OR (a.at, a.id) < (SELECT cursor.at, cursor.id FROM activity cursor WHERE cursor.id = $1))
            AND ($2::uuid IS NULL OR a.actor_id = $2 OR a.target_id = $2)
            AND ($3::text IS NULL OR a.action = $3)
-           AND ($4::text IS NULL OR (a.at >= ($4 || ' 00:00:00+08')::timestamptz AND a.at < ($4 || ' 00:00:00+08')::timestamptz + INTERVAL '1 day'))
-         ORDER BY a.id DESC
+           AND ($4::text IS NULL OR (a.at >= ($4 || ' 00:00:00+08')::timestamptz AND a.at < ($4 || ' 00:00:00+08')::timestamptz + INTERVAL '24 hours'))
+         ORDER BY a.at DESC, a.id DESC
          LIMIT $5`,
         [before ?? null, person ?? null, action ?? null, date ?? null, limit],
       )

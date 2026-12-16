@@ -1,14 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Badge, Button } from '@fluentui/react-components'
 import {
-  ArrowRight16Regular, BrainCircuit24Regular, ChatSparkle20Regular, CalendarLtr20Regular, CalendarLtr24Regular, Grid20Regular, PeopleTeam20Regular,
-  PersonClock24Regular, PersonProhibited24Regular, Settings20Regular, Sparkle20Regular,
+  ArrowRight16Regular, BrainCircuit24Regular, BriefcaseSearch20Regular, ChatSparkle20Regular, CalendarLtr20Regular, CalendarLtr24Regular, Grid20Regular, PeopleTeam20Regular,
+  PersonClock24Regular, PersonProhibited24Regular, Settings20Regular,
   TaskListLtr20Regular, TaskListLtr24Regular, CheckmarkCircle20Filled, Circle20Regular, Clock20Regular, DismissCircle20Regular,
 } from '@fluentui/react-icons'
 import AssistantChat from '../components/AssistantChat.jsx'
-import HowItDecides from '../components/HowItDecides.jsx'
+import CaseActionCentre from '../features/cases/CaseActionCentre.jsx'
 import MicrosoftToDo from '../components/MicrosoftToDo.jsx'
 import MyTeam from '../components/MyTeam.jsx'
+import RoleOverviewCard from '../components/RoleOverviewCard.jsx'
 import OutlookCalendar from '../components/OutlookCalendar.jsx'
 import PageHeader from '../components/PageHeader.jsx'
 import PortalShell from '../components/PortalShell.jsx'
@@ -16,18 +17,20 @@ import SettingsPanel from '../components/SettingsPanel.jsx'
 import { clearReturnSection, returnSection } from '../auth/msal.js'
 import { useLocale, useT } from '../lib/i18n.js'
 import { memberSections } from '../lib/sections.js'
+import { canUseCaseCentre, visibleCases } from '../features/cases/caseLogic.js'
+import { caseNotifications } from '../features/cases/caseNotifications.js'
+import { caseDataMode, createCaseService } from '../features/cases/caseService.js'
 import { greetingKey, greetingName, useNow } from '../lib/time.js'
 
 const ICONS = {
   overview: <Grid20Regular />,
   assistant: <ChatSparkle20Regular />,
+  cases: <BriefcaseSearch20Regular />,
   tasks: <TaskListLtr20Regular />,
   plan: <CalendarLtr20Regular />,
   team: <PeopleTeam20Regular />,
-  decides: <Sparkle20Regular />,
   settings: <Settings20Regular />,
 }
-const FACTOR_NUMBERS = [1, 2, 3, 4]
 
 // Portal for team members and managers. Tasks, plans and team workload arrive with the planning engine,
 // so those pages explain what's coming instead of showing made-up data.
@@ -40,9 +43,28 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
   const current = ids.includes(section) ? section : 'overview'
   const active = me.status === 'active'
   const name = me.displayName || me.email || t('app.unnamed')
+  const [casesVersion, setCasesVersion] = useState(0)
+  const [caseLink, setCaseLink] = useState(null)
+  const notifState = useCaseNotifications(me, getToken, current, casesVersion)
+
+  const openFromNotification = (nextSection, notif) => {
+    setSection(nextSection)
+    if (notif?.caseId) {
+      setCaseLink({ caseId: notif.caseId, tab: notif.tab || 'timeline', seq: Date.now() + Math.random() })
+    }
+  }
 
   return (
     <PortalShell
+      userId={me.id}
+      notifications={notifState.items}
+      notificationProps={{
+        onOpen: openFromNotification,
+        onMarkRead: notifState.markRead,
+        loading: notifState.loading,
+        error: notifState.error,
+        onRetry: notifState.retry,
+      }}
       tag={active ? t(`role.${me.role}`) : t(`status.${me.status}`)}
       sections={ids.map((id) => ({ id, icon: ICONS[id] }))}
       section={current}
@@ -51,20 +73,20 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
     >
       {current === 'overview' ? (
         <Overview me={me} name={name} goTo={setSection} />
+      ) : current === 'cases' ? (
+        <CaseActionCentre me={me} getToken={getToken} deepLink={caseLink} onCasesChanged={() => setCasesVersion((v) => v + 1)} />
       ) : current === 'tasks' ? (
-        <ComingSoon icon={<TaskListLtr24Regular />} title={t('nav.tasks')} heading={t('member.tasks.heading')} text={t('member.tasks.text')} goTo={setSection}>
+        <ComingSoon icon={<TaskListLtr24Regular />} title={t('nav.tasks')} heading={t('member.tasks.heading')} text={t('member.tasks.text')}>
           <MicrosoftToDo me={me} />
         </ComingSoon>
       ) : current === 'plan' ? (
-        <ComingSoon icon={<CalendarLtr24Regular />} title={t('nav.plan')} heading={t('member.plan.heading')} text={t('member.plan.text')} goTo={setSection}>
+        <ComingSoon icon={<CalendarLtr24Regular />} title={t('nav.plan')} heading={t('member.plan.heading')} text={t('member.plan.text')}>
           <OutlookCalendar me={me} />
         </ComingSoon>
       ) : current === 'team' ? (
         <MyTeam getToken={getToken} />
       ) : current === 'assistant' ? (
-        <AssistantChat me={me} name={name} chat={chat} goTo={setSection} available={ids} />
-      ) : current === 'decides' ? (
-        <HowItDecides />
+        <AssistantChat me={me} name={name} photo={photo} chat={chat} goTo={setSection} available={ids} getToken={getToken} />
       ) : (
         <SettingsPanel />
       )}
@@ -123,36 +145,10 @@ function Overview({ me, name, goTo }) {
             <Button icon={<ArrowRight16Regular />} iconPosition="after" onClick={() => goTo('plan')}>{t('nav.plan')}</Button>
           </section>
 
-          <section className="panel member-side" aria-labelledby="role-h">
-            <div className="panel-head">
-              <h2 id="role-h">{t('member.role.title')}</h2>
-              <Badge appearance="tint" size="large">{t(`role.${me.role}`)}</Badge>
-            </div>
-            <p className="muted">{t(`role.${me.role}.text`)}</p>
-            <TeamLines me={me} />
-          </section>
+          <RoleOverviewCard me={me} onViewTeam={() => goTo('team')} />
 
           <SetupCard me={me} />
 
-          <section className="panel panel-usp" aria-labelledby="usp-h">
-            <div className="usp-intro">
-              <p className="eyebrow">{t('usp.eyebrow')}</p>
-              <h2 id="usp-h">{t('member.usp.title')}</h2>
-              <p className="muted">{t('usp.lead')}</p>
-              <Button appearance="primary" icon={<ArrowRight16Regular />} iconPosition="after" onClick={() => goTo('decides')}>
-                {t('usp.cta')}
-              </Button>
-            </div>
-            <ol className="usp-factors" aria-label={t('usp.factors')}>
-              {FACTOR_NUMBERS.map((n) => (
-                <li key={n}>
-                  <span className="usp-n" aria-hidden="true">{n}</span>
-                  <strong>{t(`factor${n}.title`)}</strong>
-                  <span>{t(`factor${n}.text`)}</span>
-                </li>
-              ))}
-            </ol>
-          </section>
         </div>
       ) : (
         <div className="member-grid">
@@ -204,26 +200,7 @@ function SetupCard({ me, wide }) {
   )
 }
 
-// Which team the person is in and who manages it, or which teams a manager leads.
-function TeamLines({ me }) {
-  const t = useT()
-  const teams = me.teams ?? []
-  const name = (u) => u.displayName || u.email
-  if (me.role === 'manager') {
-    const led = teams.filter((team) => team.kind === 'manager')
-    return <p className="team-lines">{led.length ? t('member.managesLine', { teams: led.map((team) => team.name).join(', ') }) : t('member.noTeamManager')}</p>
-  }
-  const team = teams.find((x) => x.kind === 'member')
-  if (!team) return <p className="team-lines muted">{t('member.noTeam')}</p>
-  return (
-    <p className="team-lines">
-      {t('member.teamLine', { team: team.name })}
-      {team.managers.length > 0 && <><br />{t('member.managerLine', { names: team.managers.map(name).join(', ') })}</>}
-    </p>
-  )
-}
-
-function ComingSoon({ icon, title, heading, text, goTo, children }) {
+function ComingSoon({ icon, title, heading, text, children }) {
   const t = useT()
   return (
     <>
@@ -232,8 +209,72 @@ function ComingSoon({ icon, title, heading, text, goTo, children }) {
       <section className="panel coming-soon">
         <span className="coming-icon" aria-hidden="true">{icon}</span>
         <p className="muted">{text}</p>
-        <Button appearance="primary" icon={<ArrowRight16Regular />} iconPosition="after" onClick={() => goTo('decides')}>{t('usp.cta')}</Button>
       </section>
     </>
   )
+}
+
+// Actionable in-app notifications backed by Express/PostgreSQL `/api/notifications` + `/api/notifications/read`.
+// People without the Case Action Centre get an empty list. Errors are surfaced honestly in the bell popover.
+function useCaseNotifications(me, getToken, section, casesVersion) {
+  const t = useT()
+  const [raw, setRaw] = useState([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState(null)
+  const [reloadTick, setReloadTick] = useState(0)
+  const mode = caseDataMode()
+
+  useEffect(() => {
+    setRaw([])
+    setError(null)
+    if (!canUseCaseCentre(me)) return
+    let live = true
+    setLoading(true)
+    const service = createCaseService({ mode, me, getToken })
+    const promise = mode === 'api' && service.listNotifications
+      ? service.listNotifications().then((res) => res.items ?? [])
+      : service.list().then((data) => caseNotifications(visibleCases(data.cases, me, data.managedOfficerIds), me))
+    promise.then(
+      (list) => {
+        if (!live) return
+        setRaw(list)
+        setLoading(false)
+      },
+      (err) => {
+        if (!live) return
+        setRaw([])
+        setError(err)
+        setLoading(false)
+      },
+    )
+    return () => { live = false }
+  }, [me, getToken, section, casesVersion, reloadTick, mode])
+
+  const markRead = useCallback((ids) => {
+    if (mode !== 'api' || !canUseCaseCentre(me)) return
+    const idSet = new Set(ids)
+    setRaw((prev) => prev.map((n) => (idSet.has(n.id) ? { ...n, read: true } : n)))
+    createCaseService({ mode, me, getToken }).markNotificationsRead(ids).catch(() => {})
+  }, [mode, me, getToken])
+
+  const items = raw.map((n) => ({
+    id: n.id,
+    title: t(n.key, n.vars),
+    detail: n.caseTitle,
+    section: 'cases',
+    caseId: n.caseId,
+    tab: n.tab || 'timeline',
+    tone: n.tone,
+    tag: t(n.tagKey || n.key.replace('notif.case.', 'notif.tag.')),
+    action: t('notif.viewCase'),
+    ...(typeof n.read === 'boolean' && { read: n.read }),
+  }))
+
+  return {
+    items,
+    loading,
+    error,
+    markRead: mode === 'api' ? markRead : undefined,
+    retry: () => setReloadTick((x) => x + 1),
+  }
 }

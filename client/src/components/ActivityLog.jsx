@@ -1,23 +1,65 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button, Input, MessageBar, MessageBarBody, MessageBarTitle, Select, Spinner } from '@fluentui/react-components'
 import {
-  ArrowClockwise20Regular, ArrowEnterLeft20Regular, Calendar20Regular, History24Regular, Checkmark20Regular, DismissCircle20Regular, History20Regular, LockClosed20Regular,
-  LockOpen20Regular, Open20Regular, PeopleTeam20Regular, PeopleTeamAdd20Regular, PersonAdd20Regular, PersonDelete20Regular, PersonEdit20Regular, ShieldTask20Regular, SignOut20Regular,
+  Add20Regular, Chat20Regular, Document20Regular, ArrowClockwise20Regular, ArrowEnterLeft20Regular, Calendar20Regular, History24Regular, Checkmark20Regular, DismissCircle20Regular, History20Regular, LockClosed20Regular,
+  LockOpen20Regular, Open20Regular, PeopleTeam20Regular, PeopleTeamAdd20Regular, PersonAdd20Regular, PersonDelete20Regular, PersonEdit20Regular, ShieldTask20Regular, SignOut20Regular, ThumbDislike20Regular, ThumbLike20Regular,
 } from '@fluentui/react-icons'
 import { apiRequest } from '../lib/api.js'
 import PageHeader, { HeroStat } from './PageHeader.jsx'
 import { useLocale, useT } from '../lib/i18n.js'
-import { useNow } from '../lib/time.js'
+import { SINGAPORE, singaporeDayKey, useNow } from '../lib/time.js'
 
-const ACTIONS = [
-  'signed_up', 'signed_in', 'opened', 'signed_out', 'approved', 'declined', 'role_changed', 'access_off', 'access_on', 'status_changed',
-  'team_created', 'team_renamed', 'team_deleted', 'team_member_added', 'team_member_removed',
-]
+const CATEGORIES = {
+  auth: ['signed_up', 'signed_in', 'opened', 'signed_out', 'account_switched'],
+  people: ['approved', 'declined', 'role_changed', 'access_off', 'access_on', 'status_changed'],
+  teams: ['team_created', 'team_renamed', 'team_deleted', 'team_member_added', 'team_member_removed'],
+  cases: [
+    'case_created', 'case_updated', 'case_assignee_changed', 'case_archived', 'case_restored',
+    'case_note_added', 'case_communication_logged', 'case_stage_changed',
+    'case_blocker_added', 'case_blocker_updated', 'case_blocker_resolved', 'case_blocker_withdrawn',
+    'case_checkpoint_added', 'case_checkpoint_updated', 'case_checkpoint_completed', 'case_checkpoint_reopened', 'case_checkpoint_withdrawn',
+    'case_evidence_added', 'case_evidence_updated', 'case_evidence_verified', 'case_evidence_rejected', 'case_evidence_withdrawn',
+    'case_contact_saved', 'case_whatsapp_submitted', 'case_whatsapp_failed', 'case_whatsapp_uncertain',
+    'case_whatsapp_reconciled', 'case_whatsapp_acknowledged', 'case_whatsapp_unmatched_assigned', 'case_communication_action_created',
+  ],
+  ai: ['assistant_helpful', 'assistant_not_helpful', 'assistant_blocked', 'assistant_masked'],
+}
 const ICON = {
   signed_up: <PersonAdd20Regular />,
   signed_in: <ArrowEnterLeft20Regular />,
   opened: <Open20Regular />,
   signed_out: <SignOut20Regular />,
+  account_switched: <PersonEdit20Regular />,
+  case_created: <Add20Regular />,
+  case_updated: <Document20Regular />,
+  case_assignee_changed: <PersonEdit20Regular />,
+  case_archived: <LockClosed20Regular />,
+  case_restored: <LockOpen20Regular />,
+  case_note_added: <Document20Regular />,
+  case_communication_logged: <Chat20Regular />,
+  case_stage_changed: <Checkmark20Regular />,
+  case_blocker_added: <ShieldTask20Regular />,
+  case_blocker_updated: <Document20Regular />,
+  case_blocker_resolved: <Checkmark20Regular />,
+  case_blocker_withdrawn: <DismissCircle20Regular />,
+  case_checkpoint_added: <Add20Regular />,
+  case_checkpoint_updated: <Document20Regular />,
+  case_checkpoint_completed: <Checkmark20Regular />,
+  case_checkpoint_reopened: <ArrowClockwise20Regular />,
+  case_checkpoint_withdrawn: <DismissCircle20Regular />,
+  case_evidence_added: <Add20Regular />,
+  case_evidence_updated: <Document20Regular />,
+  case_evidence_verified: <Checkmark20Regular />,
+  case_evidence_rejected: <DismissCircle20Regular />,
+  case_evidence_withdrawn: <DismissCircle20Regular />,
+  case_contact_saved: <Chat20Regular />,
+  case_whatsapp_submitted: <Chat20Regular />,
+  case_whatsapp_failed: <DismissCircle20Regular />,
+  case_whatsapp_uncertain: <DismissCircle20Regular />,
+  case_whatsapp_reconciled: <Checkmark20Regular />,
+  case_whatsapp_acknowledged: <Checkmark20Regular />,
+  case_whatsapp_unmatched_assigned: <Chat20Regular />,
+  case_communication_action_created: <Add20Regular />,
   approved: <Checkmark20Regular />,
   declined: <DismissCircle20Regular />,
   role_changed: <PersonEdit20Regular />,
@@ -29,11 +71,25 @@ const ICON = {
   team_deleted: <PeopleTeam20Regular />,
   team_member_added: <PersonAdd20Regular />,
   team_member_removed: <PersonDelete20Regular />,
+  assistant_helpful: <ThumbLike20Regular />,
+  assistant_not_helpful: <ThumbDislike20Regular />,
+  assistant_blocked: <ShieldTask20Regular />,
+  assistant_masked: <LockClosed20Regular />,
 }
-const TONE = { approved: 'tone-good', access_on: 'tone-good', declined: 'tone-bad', access_off: 'tone-bad', role_changed: 'tone-info', status_changed: 'tone-info', team_created: 'tone-info', team_member_added: 'tone-good', team_member_removed: 'tone-bad', team_deleted: 'tone-bad' }
+const TONE = {
+  approved: 'tone-good', access_on: 'tone-good', declined: 'tone-bad', access_off: 'tone-bad',
+  role_changed: 'tone-info', status_changed: 'tone-info', team_created: 'tone-info',
+  team_member_added: 'tone-good', team_member_removed: 'tone-bad', team_deleted: 'tone-bad',
+  case_created: 'tone-info', case_updated: 'tone-info', case_assignee_changed: 'tone-info',
+  case_archived: 'tone-bad', case_restored: 'tone-good', case_stage_changed: 'tone-info',
+  case_blocker_resolved: 'tone-good', case_checkpoint_completed: 'tone-good',
+  case_evidence_verified: 'tone-good', case_evidence_rejected: 'tone-bad',
+  case_contact_saved: 'tone-info', case_whatsapp_submitted: 'tone-good',
+  case_whatsapp_failed: 'tone-bad', case_whatsapp_uncertain: 'tone-bad',
+  case_whatsapp_reconciled: 'tone-info', case_whatsapp_acknowledged: 'tone-good',
+  case_whatsapp_unmatched_assigned: 'tone-info', case_communication_action_created: 'tone-info',
+}
 const PAGE = 50
-
-const dayKey = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
 
 // The audit trail for admins: who signed in and who changed whose access, newest first, grouped by day.
 export default function ActivityLog({ getToken, people, nameOf }) {
@@ -42,11 +98,12 @@ export default function ActivityLog({ getToken, people, nameOf }) {
   const [person, setPerson] = useState('')
   const [action, setAction] = useState('')
   const [date, setDate] = useState('')
-  const [items, setItems] = useState(null)
-  const [nextBefore, setNextBefore] = useState(null)
-  const [error, setError] = useState(null)
+  const [result, setResult] = useState(null)
+  const [moreError, setMoreError] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [reload, setReload] = useState(0)
   const now = useNow()
+  const day = singaporeDayKey(now)
 
   const fetchPage = useCallback((before, signal) => {
     const query = new URLSearchParams({ limit: String(PAGE) })
@@ -57,32 +114,38 @@ export default function ActivityLog({ getToken, people, nameOf }) {
     return apiRequest(`/activity?${query}`, { getToken, signal })
   }, [getToken, person, action, date])
 
-  // Reloads from the top whenever the filters change.
+  // Key results to the request so an older response never displays under new filters.
+  const key = JSON.stringify([person, action, date, day, reload])
+  const current = result?.key === key ? result : null
+  const { items, nextBefore, summary, error } = current ?? {}
   useEffect(() => {
     const controller = new AbortController()
     fetchPage(null, controller.signal).then(
-      (page) => { setItems(page.items); setNextBefore(page.nextBefore); setError(null) },
-      (err) => err.name !== 'AbortError' && setError(err),
+      (page) => { if (!controller.signal.aborted) setResult({ ...page, key }) },
+      (err) => { if (!controller.signal.aborted) setResult({ key, error: err }) },
     )
     return () => controller.abort()
-  }, [fetchPage])
+  }, [fetchPage, key])
 
-  async function more(reset) {
+  function changeFilter(setter, value) {
+    setter(value)
+    setReload((n) => n + 1)
+  }
+
+  async function more() {
     setLoading(true)
+    setMoreError(null)
     try {
-      const page = await fetchPage(reset ? null : nextBefore)
-      setItems((list) => (reset ? page.items : [...list, ...page.items]))
-      setNextBefore(page.nextBefore)
-      setError(null)
+      const page = await fetchPage(nextBefore)
+      setResult((previous) => previous?.key === key
+        ? { ...page, key, items: [...previous.items, ...page.items] }
+        : previous)
     } catch (err) {
-      setError(err)
+      setMoreError({ key, error: err })
     } finally {
       setLoading(false)
     }
   }
-
-  // Summary for the header, from the entries loaded below.
-  const today = (items ?? []).filter((e) => dayKey(new Date(e.at)) === dayKey(now))
 
   const who = useCallback((e, side) => e[`${side}Name`] || e[`${side}Email`] || t('activity.unknown'), [t])
   const sentence = (e) =>
@@ -99,68 +162,68 @@ export default function ActivityLog({ getToken, people, nameOf }) {
 
   // Day headings: "Today", "Yesterday", then the full date.
   const groups = useMemo(() => {
-    const today = now
-    const yesterday = new Date(today)
-    yesterday.setDate(today.getDate() - 1)
+    const yesterday = singaporeDayKey(now.getTime() - 86_400_000)
     const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
     const capital = (s) => s.charAt(0).toLocaleUpperCase(locale) + s.slice(1)
     const label = (d) =>
-      dayKey(d) === dayKey(today) ? capital(rtf.format(0, 'day'))
-        : dayKey(d) === dayKey(yesterday) ? capital(rtf.format(-1, 'day'))
-          : d.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+      singaporeDayKey(d) === day ? capital(rtf.format(0, 'day'))
+        : singaporeDayKey(d) === yesterday ? capital(rtf.format(-1, 'day'))
+          : d.toLocaleDateString(locale, { timeZone: SINGAPORE, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
     const out = []
     for (const e of items ?? []) {
       const d = new Date(e.at)
-      if (out.at(-1)?.key !== dayKey(d)) out.push({ key: dayKey(d), label: label(d), entries: [] })
+      if (out.at(-1)?.key !== singaporeDayKey(d)) out.push({ key: singaporeDayKey(d), label: label(d), entries: [] })
       out.at(-1).entries.push(e)
     }
     return out
-  }, [items, locale, now])
+  }, [items, locale, now, day])
 
   return (
     <>
       <PageHeader icon={<History24Regular />} title={t('nav.activity')} description={t('activity.lead')}>
-        <HeroStat value={items ? today.length : '–'} label={t('activity.stat.today')} />
-        <HeroStat value={items ? new Set(today.map((e) => e.actorId)).size : '–'} label={t('activity.stat.people')} />
+        <HeroStat value={summary?.total ?? '–'} label={t('activity.stat.today')} />
+        <HeroStat value={summary?.signIns ?? '–'} label={t('activity.stat.signIns')} />
+        <HeroStat value={summary?.signedInUsers ?? '–'} label={t('activity.stat.people')} />
       </PageHeader>
 
+      <p className="muted small">{t('activity.summaryScope')}</p>
       <div className="activity-tools">
         <label className="activity-filter">
           <span>{t('activity.filterPerson')}</span>
-          <Select value={person} onChange={(_e, d) => setPerson(d.value)}>
+          <Select value={person} onChange={(_e, d) => changeFilter(setPerson, d.value)}>
             <option value="">{t('activity.allPeople')}</option>
             {(people ?? []).map((u) => <option key={u.id} value={u.id}>{nameOf(u)}</option>)}
           </Select>
         </label>
         <label className="activity-filter">
           <span>{t('activity.filterType')}</span>
-          <Select value={action} onChange={(_e, d) => setAction(d.value)}>
+          <Select value={action} onChange={(_e, d) => changeFilter(setAction, d.value)}>
             <option value="">{t('activity.allTypes')}</option>
-            {ACTIONS.map((a) => <option key={a} value={a}>{t(`activity.type.${a}`)}</option>)}
+            {Object.entries(CATEGORIES).map(([category, actions]) => (
+              <optgroup key={category} label={t(`activity.category.${category}`)}>
+                {actions.map((a) => <option key={a} value={a}>{t(`activity.type.${a}`)}</option>)}
+              </optgroup>
+            ))}
           </Select>
         </label>
         <label className="activity-filter">
-          <div className="activity-filter-header">
-            <span>{t('activity.filterDate')}</span>
-            {date && (
-              <button type="button" className="activity-clear-btn" onClick={() => setDate('')}>
-                {t('activity.clearDate')}
-              </button>
-            )}
-          </div>
+          <span>{t('activity.filterDate')}</span>
           <Input
             type="date"
             value={date}
-            onChange={(_e, d) => setDate(d.value)}
+            onChange={(_e, d) => changeFilter(setDate, d.value)}
             contentBefore={<Calendar20Regular />}
           />
         </label>
-        <Button icon={<ArrowClockwise20Regular />} disabled={loading} onClick={() => more(true)}>{t('btn.refresh')}</Button>
+        <div className="activity-tool-actions">
+          <Button disabled={!person && !action && !date} onClick={() => { setPerson(''); setAction(''); changeFilter(setDate, '') }}>{t('activity.clearFilters')}</Button>
+          <Button icon={<ArrowClockwise20Regular />} onClick={() => setReload((n) => n + 1)}>{t('btn.refresh')}</Button>
+        </div>
       </div>
 
-      {error && (
+      {(error || moreError?.key === key) && (
         <MessageBar intent="error" className="portal-error">
-          <MessageBarBody><MessageBarTitle>{t('err.loadActivity')}</MessageBarTitle>{error.message}</MessageBarBody>
+          <MessageBarBody><MessageBarTitle>{t('err.loadActivity')}</MessageBarTitle>{t('activity.retryError')}</MessageBarBody>
         </MessageBar>
       )}
 
@@ -181,9 +244,16 @@ export default function ActivityLog({ getToken, people, nameOf }) {
                 return (
                   <li key={e.id} className={`activity-item ${TONE[e.action] ?? ''}`}>
                     <span className="activity-icon" aria-hidden="true">{ICON[e.action] ?? <History20Regular />}</span>
-                    <span className="activity-text">{sentence(e)}</span>
-                    <time dateTime={at.toISOString()} title={at.toLocaleString(locale)}>
-                      {at.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' })}
+                    <span className="activity-text">
+                      {sentence(e)}
+                      {typeof e.details?.caseId === 'string' && (
+                        <small className="activity-case-reference muted" title={e.details.caseId}>
+                          {t('activity.caseReference', { reference: e.details.caseId.slice(0, 8) })}
+                        </small>
+                      )}
+                    </span>
+                    <time dateTime={at.toISOString()} title={at.toLocaleString(locale, { timeZone: SINGAPORE, timeZoneName: 'short' })}>
+                      {at.toLocaleTimeString(locale, { timeZone: SINGAPORE, hour: 'numeric', minute: '2-digit', second: '2-digit' })}
                     </time>
                   </li>
                 )
@@ -195,7 +265,7 @@ export default function ActivityLog({ getToken, people, nameOf }) {
 
       {nextBefore && (
         <div className="activity-more">
-          <Button disabled={loading} onClick={() => more(false)}>{t('activity.loadMore')}</Button>
+          <Button disabled={loading} onClick={more}>{t(loading ? 'app.loading' : 'activity.loadMore')}</Button>
         </div>
       )}
     </>

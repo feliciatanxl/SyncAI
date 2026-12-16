@@ -1,6 +1,10 @@
 import { createApp } from './app.js'
 import { createTokenVerifier } from './auth.js'
-import { createPool, createUserStore, migrate } from './db.js'
+import { createAssistant } from './assistant.js'
+import { createPool, createUserStore, migrate, verifySchema } from './db.js'
+import { createCaseStore } from './cases.js'
+import { databaseHost } from './dbTarget.js'
+import { createWhatsAppService } from './whatsapp.js'
 
 const env = process.env
 const list = (value) => (value || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
@@ -12,27 +16,64 @@ for (const name of ['DATABASE_URL', 'ENTRA_CLIENT_ID']) {
   }
 }
 
+let target
+try {
+  target = databaseHost(env.DATABASE_URL)
+} catch (err) {
+  console.error(err.message)
+  process.exit(1)
+}
+
 const retentionDays = Number(env.ACTIVITY_RETENTION_DAYS) || 365
 const pool = createPool(env.DATABASE_URL)
-await migrate(pool)
+// Only a local database is migrated automatically. A remote one (the shared Railway database) is checked read-only;
+// if its schema is missing or out of date the server stops, and scripts/migrate.js is run deliberately instead.
+if (target.local) {
+  await migrate(pool)
+  console.log(`Database: local (${target.host}), migrated`)
+} else {
+  try {
+    await verifySchema(pool)
+  } catch (err) {
+    console.error(err.message)
+    process.exit(1)
+  }
+  console.log(`Database: remote (${target.host}), schema verified read-only, not migrated`)
+}
 
-const users = createUserStore(pool, { adminEmails: list(env.ADMIN_EMAILS) })
+// Email claims aren't verified for accounts from other tenants, so anyone could put an admin's email on their own
+// account. ADMIN_EMAILS therefore only works when sign-in is limited to known tenants.
+const allowedTenants = list(env.ALLOWED_TENANT_IDS)
+const adminEmails = allowedTenants.length ? list(env.ADMIN_EMAILS) : []
+if (list(env.ADMIN_EMAILS).length && !allowedTenants.length) {
+  console.warn('ADMIN_EMAILS is ignored: set ALLOWED_TENANT_IDS so the first admin can only come from your own tenant.')
+}
+const users = createUserStore(pool, { adminEmails })
+const whatsapp = createWhatsAppService({
+  enabled: env.WHATSAPP_ENABLED === 'true',
+  apiVersion: env.WHATSAPP_API_VERSION || 'v21.0',
+  accessToken: env.WHATSAPP_ACCESS_TOKEN || '',
+  phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID || '',
+  businessAccountId: env.WHATSAPP_BUSINESS_ACCOUNT_ID || '',
+  verifyToken: env.WHATSAPP_VERIFY_TOKEN || '',
+  appSecret: env.WHATSAPP_APP_SECRET || '',
+  testAllowlist: env.WHATSAPP_TEST_RECIPIENT_ALLOWLIST || '',
+  webhookPublicUrl: env.WHATSAPP_WEBHOOK_PUBLIC_URL || '',
+  retentionDays: Number(env.WHATSAPP_RETENTION_DAYS) || 180,
+})
 const app = createApp({
-  verifyToken: createTokenVerifier({ clientId: env.ENTRA_CLIENT_ID, allowedTenants: list(env.ALLOWED_TENANT_IDS) }),
+  verifyToken: createTokenVerifier({ clientId: env.ENTRA_CLIENT_ID, allowedTenants }),
   users,
+  cases: createCaseStore(pool, { whatsapp }),
+  trustProxy: Number(env.TRUST_PROXY) || 0,
+  assistant: createAssistant({ apiKey: env.GROQ_API_KEY }),
+  whatsapp,
 })
 
-// PDPA: keep activity records only as long as needed. Runs at start-up and then daily.
-async function purge() {
-  try {
-    const removed = await users.purgeActivity(retentionDays)
-    if (removed) console.log(`Deleted ${removed} activity records older than ${retentionDays} days`)
-  } catch (err) {
-    console.error('Activity retention job failed', err)
-  }
-}
-await purge()
-setInterval(purge, 24 * 60 * 60 * 1000).unref()
+// Retention is applied deliberately through scripts/purge-activity.js.
+console.log(`Activity retention: ${retentionDays} days (explicit maintenance)`)
+
+if (!env.GROQ_API_KEY) console.warn('GROQ_API_KEY is not set: Ask SyncAI will answer from its built-in help guide only.')
 
 const port = Number(env.PORT) || 3000
 app.listen(port, () => console.log(`SyncAI API on http://localhost:${port}/api`))
