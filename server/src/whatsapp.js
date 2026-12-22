@@ -8,6 +8,16 @@ import { RuleError } from './teams.js'
 const E164 = /^\+[1-9]\d{7,14}$/
 const API_VERSION = /^v\d{2}\.\d$/
 
+export function normalizeWebhookPhone(raw) {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null
+  let trimmed = String(raw).trim()
+  if (!trimmed) return null
+  if (trimmed.startsWith('00')) trimmed = `+${trimmed.slice(2)}`
+  else if (!trimmed.startsWith('+')) trimmed = `+${trimmed}`
+  const compact = `+${trimmed.slice(1).replace(/[\s\-().]/g, '')}`
+  return E164.test(compact) ? compact : null
+}
+
 export function normalizeE164(raw) {
   if (typeof raw !== 'string') throw new RuleError(400, 'invalid_phone', 'Phone number must use international E.164 format (e.g. +6591234567).')
   const trimmed = raw.trim()
@@ -36,9 +46,18 @@ export function safeEqualStr(a, b) {
   return timingSafeEqual(ha, hb)
 }
 
+const sanitizeMetaDetail = (raw) => String(raw || '')
+  .replace(/\+?\d[\d\s\-()]{6,}\d/g, '[number]')
+  .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
+  .replace(/\s+/g, ' ')
+  .trim()
+  .slice(0, 220)
+
 export function safeMetaError(status, payload) {
   const err = payload?.error ?? {}
   const code = err.code != null ? String(err.code) : String(status || 'unknown')
+  const rawDetail = sanitizeMetaDetail(err.error_user_msg || err.error_data?.details || err.message || '')
+  const lowerDetail = rawDetail.toLowerCase()
   if (status === 401 || code === '190') {
     return {
       code: 'whatsapp_auth_expired',
@@ -46,10 +65,24 @@ export function safeMetaError(status, payload) {
       uncertain: false,
     }
   }
+  if (code === '131042' || /\b(payment|billing)\b/.test(lowerDetail)) {
+    return {
+      code: 'whatsapp_payment_required',
+      message: 'Meta WhatsApp Business payment or billing setup is required before messages can be delivered (Meta 131042). Add or verify a payment method in Meta Business Suite / WhatsApp Manager.',
+      uncertain: false,
+    }
+  }
+  if (code === '131031' || code === '131009' || code === '368' || /\b(eligib|locked|suspended|restricted|disabled)\b/.test(lowerDetail)) {
+    return {
+      code: 'whatsapp_business_ineligible',
+      message: `Meta WhatsApp Business eligibility or policy restriction prevented delivery (Meta ${code}). Check WhatsApp Manager business verification and account status.`,
+      uncertain: false,
+    }
+  }
   if (code === '131047') {
     return {
       code: 'window_closed',
-      message: 'More than 24 hours have elapsed since this contact last replied. Use an approved WhatsApp template instead.',
+      message: 'More than 24 hours have elapsed since this contact last replied. Wait for the contact to send a new WhatsApp message before replying free-form.',
       uncertain: false,
     }
   }
@@ -83,9 +116,7 @@ export function safeMetaError(status, payload) {
   }
   return {
     code: `meta_${code}`,
-    message: typeof err.error_user_msg === 'string' && err.error_user_msg.trim()
-      ? err.error_user_msg.trim().slice(0, 220)
-      : 'WhatsApp rejected this message submission. Check recipient eligibility and template settings.',
+    message: `WhatsApp rejected this message submission (Meta ${code}). Verify connected Phone Number ID, recipient phone number, business status, and WhatsApp permissions.`,
     uncertain: false,
   }
 }
@@ -179,6 +210,8 @@ export function createWhatsAppService({
         for (const change of entry?.changes ?? []) {
           const val = change?.value ?? {}
           const metaPhoneId = val?.metadata?.phone_number_id ? String(val.metadata.phone_number_id) : null
+          const businessPhoneE164 = normalizeWebhookPhone(val?.metadata?.display_phone_number)
+          const canonicalBizPhoneId = metaPhoneId || phoneNumberId || 'default'
           const hasWebhookItems = (Array.isArray(val.messages) && val.messages.length > 0) || (Array.isArray(val.statuses) && val.statuses.length > 0)
           if (phoneNumberId && ((metaPhoneId && metaPhoneId !== phoneNumberId) || (!metaPhoneId && hasWebhookItems))) {
             events.push({
@@ -186,14 +219,15 @@ export function createWhatsAppService({
               kind: 'other',
               ignoredReason: metaPhoneId ? 'phone_mismatch' : 'phone_missing',
               phoneNumberId: metaPhoneId,
+              businessPhoneE164,
               businessAccountId: entryWabaId,
             })
             continue
           }
           for (const msg of val.messages ?? []) {
-            if (!msg?.id || !msg?.from) continue
-            const rawFrom = String(msg.from).startsWith('+') ? String(msg.from) : `+${String(msg.from).replace(/^\+/, '')}`
-            if (!E164.test(rawFrom)) continue
+            if (!msg?.id) continue
+            const rawFrom = normalizeWebhookPhone(msg.from ?? val.contacts?.[0]?.wa_id)
+            if (!rawFrom) continue
             const ts = msg.timestamp && /^\d+$/.test(String(msg.timestamp)) ? new Date(Number(msg.timestamp) * 1000).toISOString() : new Date().toISOString()
             const textBody = msg.type === 'text'
               ? String(msg.text?.body ?? '').trim()
@@ -211,7 +245,8 @@ export function createWhatsAppService({
               messageType: String(msg.type || 'text'),
               body: summary.slice(0, 4096),
               timestamp: ts,
-              phoneNumberId: metaPhoneId,
+              phoneNumberId: canonicalBizPhoneId,
+              businessPhoneE164,
               businessAccountId: entryWabaId,
             })
           }
@@ -221,6 +256,13 @@ export function createWhatsAppService({
             if (!['sent', 'delivered', 'read', 'failed'].includes(rawStatus)) continue
             const ts = st.timestamp && /^\d+$/.test(String(st.timestamp)) ? new Date(Number(st.timestamp) * 1000).toISOString() : new Date().toISOString()
             const errObj = Array.isArray(st.errors) && st.errors[0] ? st.errors[0] : null
+            const webhookErrMsg = errObj
+              ? sanitizeMetaDetail(
+                [errObj.title, errObj.error_data?.details || errObj.message]
+                  .filter(Boolean)
+                  .join(' — '),
+              ) || null
+              : null
             events.push({
               dedupKey: `status:${st.id}:${rawStatus}:${st.timestamp ?? ''}`.slice(0, 220),
               kind: 'status',
@@ -228,8 +270,9 @@ export function createWhatsAppService({
               status: rawStatus,
               timestamp: ts,
               errorCode: errObj?.code != null ? String(errObj.code) : null,
-              errorMessage: errObj?.title ? String(errObj.title).slice(0, 220) : null,
-              phoneNumberId: metaPhoneId,
+              errorMessage: webhookErrMsg,
+              phoneNumberId: canonicalBizPhoneId,
+              businessPhoneE164,
               businessAccountId: entryWabaId,
             })
           }

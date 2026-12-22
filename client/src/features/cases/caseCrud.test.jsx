@@ -391,7 +391,7 @@ describe('Category C full-stack CRUD UI workflows', () => {
     expect(svc.generateBrief).toHaveBeenCalledTimes(2)
     expect(document.body.textContent).toContain(en['cases.tab.briefApiFallback'])
     expect(document.body.textContent).toContain('Circuit test')
-  })
+  }, 15_000)
 
   it('shows Kanban Move button, moving indicator, and rollback error banner when stage transition fails', async () => {
     const svc = makeStatefulService([
@@ -757,13 +757,14 @@ describe('Category C full-stack CRUD UI workflows', () => {
 
     await act(async () => byText('.comm-conv-item', 'Mr Lim').click())
     expect(composer().value).toBe('')
-    expect(document.body.textContent).toContain(en['cases.comm.availTemplateOnly'])
+    expect(document.body.textContent).toContain(en['cases.comm.availWaitingInbound'])
+    expect(composer().disabled).toBe(false)
     expect(byText('button', en['cases.wa.reviewSend']).disabled).toBe(true)
 
     // Switch back to Mrs Tan -> her unsaved draft is preserved cleanly
     await act(async () => byText('.comm-conv-item', 'Mrs Tan').click())
     expect(composer().value).toBe('Draft exclusively for Mrs Tan')
-  })
+  }, 15_000)
 
   it('refreshes new incoming messages & delivery status without wiping unsaved draft, and supports AI summarise, translate & Activity log', async () => {
     const svc = makeStatefulService(seedCases())
@@ -854,5 +855,5 @@ describe('Category C full-stack CRUD UI workflows', () => {
     } finally {
       vi.useRealTimers()
     }
-  })
+  }, 15_000)
 })

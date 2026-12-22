@@ -2,7 +2,7 @@ import pg from 'pg'
 import { eventsForChange } from './activity.js'
 import { DUTY_SCHEMA } from './dutySchema.js'
 import { RuleError, checkPlacement, staleKinds } from './teams.js'
-import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4, CASE_SCHEMA_V7 } from './cases.js'
+import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4, CASE_SCHEMA_V7, CASE_SCHEMA_V8 } from './cases.js'
 import { EMAIL_INTAKE_SCHEMA } from './emailIntake.js'
 export { DEFAULT_DB_RETRY, isTransientConnectionError, retryTransientDbOperation, runTransactionBeforeBeginRetry } from './dbRetry.js'
 
@@ -128,6 +128,7 @@ export const MIGRATIONS = [
   { version: 5, name: 'planning_duty_case_link', sql: PLANNING_DUTY_CASE_LINK_SQL },
   { version: 6, name: 'case_email_intake_foundation', sql: CASE_EMAIL_INTAKE_FOUNDATION_SQL || EMAIL_INTAKE_SCHEMA },
   { version: 7, name: 'case_action_centre_v3_complete_crud', sql: CASE_SCHEMA_V7 },
+  { version: 8, name: 'whatsapp_persistent_conversation_routing', sql: CASE_SCHEMA_V8 },
 ]
 
 /** Ensures a migration registry contains unique integer versions and unique names. */
@@ -284,7 +285,7 @@ export async function migrate(pool, { maxRetries = 4, retryDelayMs = 1200, regis
 const REQUIRED_TABLES = ['users', 'activity', 'teams', 'team_memberships', 'schema_migrations',
   'cases', 'case_contacts', 'case_blockers', 'case_checkpoints', 'case_evidence', 'case_evidence_files', 'case_evidence_revisions',
   'case_events', 'case_event_revisions', 'case_history', 'user_notification_reads', 'case_whatsapp_messages', 'case_whatsapp_drafts',
-  'whatsapp_webhook_events', 'case_email_intake', 'case_email_intake_audit']
+  'whatsapp_webhook_events', 'whatsapp_conversation_routes', 'case_email_intake', 'case_email_intake_audit']
 const REQUIRED_COLUMNS = [
   ['users', 'last_active_at'],
   ['duties', 'case_id'],
@@ -309,6 +310,8 @@ const REQUIRED_COLUMNS = [
   ['case_contacts', 'active'],
   ['case_events', 'acknowledged_at'],
   ['case_whatsapp_messages', 'retry_of_message_id'],
+  ['case_whatsapp_messages', 'business_phone_number_id'],
+  ['case_whatsapp_messages', 'business_phone_e164'],
 ]
 
 // Read-only start-up check for a database this server doesn't migrate: only SELECTs, no locks, no writes.

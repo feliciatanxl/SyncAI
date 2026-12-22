@@ -75,10 +75,13 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
   const [editId, setEditId] = useState(null)
   const [archivePrompt, setArchivePrompt] = useState(null)
   const [unmatchedOpen, setUnmatchedOpen] = useState(false)
-  const [unmatchedRows, setUnmatchedRows] = useState([])
+  const [unmatchedConvs, setUnmatchedConvs] = useState([])
   const [unmatchedBusy, setUnmatchedBusy] = useState(false)
   const [unmatchedError, setUnmatchedError] = useState(null)
   const [assignPick, setAssignPick] = useState({})
+  const [msgPickByConv, setMsgPickByConv] = useState({})
+  const [rememberPickByConv, setRememberPickByConv] = useState({})
+  const [sseConnected, setSseConnected] = useState(false)
 
   const loadSeqRef = useRef(0)
   const detailSeqRef = useRef(0)
@@ -98,6 +101,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
       res?.archivedCount ?? 0,
       res?.cancelledCount ?? 0,
       res?.unmatchedWhatsappCount ?? 0,
+      res?.unmatchedConversationCount ?? 0,
       ...list.map((c) => [
         c.id, c.stage, c.ownerId ?? '', c.urgency ?? '',
         c.deadline ?? '', c.updatedAt ?? '', c.archivedAt ?? '', c.cancelledAt ?? '',
@@ -205,7 +209,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
     const onVisible = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') sync()
     }
-    const id = setInterval(sync, 15_000)
+    const id = setInterval(sync, sseConnected ? 30_000 : 15_000)
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible)
     if (typeof window !== 'undefined') window.addEventListener('focus', onVisible)
     return () => {
@@ -213,7 +217,32 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible)
       if (typeof window !== 'undefined') window.removeEventListener('focus', onVisible)
     }
-  }, [me, archiveMode, error, load, hydrateCase])
+  }, [me, archiveMode, error, sseConnected, load, hydrateCase])
+
+  useEffect(() => {
+    if (!canUseCaseCentre(me) || error || typeof service.subscribeWhatsAppSync !== 'function') {
+      setSseConnected(false)
+      return undefined
+    }
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null
+    const stop = service.subscribeWhatsAppSync({
+      signal: ctrl?.signal,
+      onStatusChange: (status) => setSseConnected(status === 'connected'),
+      onEvent: (ev) => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+        loadRef.current(archiveModeRef.current, { background: true })
+        onCasesChangedRef.current?.()
+        if (ev?.caseId && ev.caseId === openIdRef.current) {
+          hydrateCaseRef.current(ev.caseId, { silent: true })
+        }
+      },
+    })
+    return () => {
+      ctrl?.abort()
+      stop?.()
+      setSseConnected(false)
+    }
+  }, [service, me, error])
 
   // Open deep-linked case/tab from notifications or filtered KPI cards from Live Case Workload dashboard.
   useEffect(() => {
@@ -311,6 +340,8 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
       deactivateContact: service.deactivateContact,
       reactivateContact: service.reactivateContact,
       revealContactPhone: service.revealContactPhone,
+      setConversationRoute: wrapCommsRefresh(service.setConversationRoute),
+      subscribeWhatsAppSync: service.subscribeWhatsAppSync,
       listWhatsAppMessages: service.listWhatsAppMessages,
       listWhatsAppDrafts: service.listWhatsAppDrafts,
       saveWhatsAppDraft: service.saveWhatsAppDraft,
@@ -351,6 +382,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
   const unreadCommsCount = activeSource.filter((c) =>
     (c.whatsappUnreadCount || 0) > 0 || (c.whatsappAlertCount || 0) > 0 || (c.whatsappUnackedCount || 0) > 0).length
   const unmatchedCount = data?.unmatchedWhatsappCount ?? 0
+  const unmatchedConversationCount = data?.unmatchedConversationCount ?? unmatchedCount
 
   const canCreate = Boolean(actions.create && data?.teams?.length)
   const createButton = canCreate && archiveMode === 'active' && (
@@ -482,6 +514,48 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
     openCase(f.caseId, outcomeTab(f), { type: f.record?.type, id: f.record?.id, ruleId: f.ruleId, findingId: f.id })
   }
 
+  const normalizeUnmatchedConversations = (res) => {
+    if (Array.isArray(res?.conversations) && res.conversations.length) return res.conversations
+    const rows = res?.messages ?? res?.items ?? []
+    const byKey = new Map()
+    for (const m of rows) {
+      const key = m.conversationId || `${m.maskedPhone || m.id}|${m.businessPhoneNumberId || 'default'}`
+      let entry = byKey.get(key)
+      if (!entry) {
+        entry = {
+          conversationId: key,
+          maskedPhone: m.maskedPhone || '',
+          businessPhoneNumberId: m.businessPhoneNumberId || 'default',
+          maskedBusinessPhone: m.maskedBusinessPhone || '',
+          messageCount: 0,
+          latestAt: m.createdAt,
+          messages: [],
+          candidates: m.candidates ?? [],
+        }
+        byKey.set(key, entry)
+      }
+      entry.messages.push({ id: m.id, body: m.body || m.bodyPreview || '', createdAt: m.createdAt, maskedPhone: m.maskedPhone })
+      entry.messageCount = entry.messages.length
+      if (new Date(m.createdAt) > new Date(entry.latestAt)) entry.latestAt = m.createdAt
+    }
+    return [...byKey.values()].map((c) => ({
+      ...c,
+      messages: [...c.messages].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)),
+    }))
+  }
+
+  const refreshUnmatchedState = (convs) => {
+    setUnmatchedConvs(convs)
+    const msgState = {}
+    const remState = {}
+    for (const c of convs) {
+      msgState[c.conversationId] = (c.messages ?? []).map((m) => m.id)
+      remState[c.conversationId] = true
+    }
+    setMsgPickByConv(msgState)
+    setRememberPickByConv(remState)
+  }
+
   const openUnmatchedDrawer = async () => {
     setUnmatchedOpen(true)
     setUnmatchedError(null)
@@ -489,21 +563,41 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
     setUnmatchedBusy(true)
     try {
       const res = await service.listUnmatchedMessages()
-      setUnmatchedRows(res.messages ?? [])
+      refreshUnmatchedState(normalizeUnmatchedConversations(res))
     } catch (err) {
       setUnmatchedError(err.message)
     } finally {
       setUnmatchedBusy(false)
     }
   }
-  const assignUnmatched = async (msgId) => {
-    const caseId = assignPick[msgId]
-    if (!caseId || !service.assignUnmatchedMessage) return
+  const assignUnmatchedConv = async (conv, action = 'assign') => {
+    const convId = conv.conversationId
+    const caseId = assignPick[convId]
+    const selectedMsgIds = (msgPickByConv[convId] ?? (conv.messages ?? []).map((m) => m.id)).filter(Boolean)
+    if (action === 'assign' && (!caseId || !selectedMsgIds.length)) return
+    const rememberRoute = rememberPickByConv[convId] !== false
     setUnmatchedBusy(true)
     setUnmatchedError(null)
     try {
-      await service.assignUnmatchedMessage(msgId, { caseId })
-      setUnmatchedRows((rows) => rows.filter((m) => m.id !== msgId))
+      if (typeof service.assignUnmatchedConversation === 'function') {
+        await service.assignUnmatchedConversation({
+          conversationId: convId,
+          messageIds: selectedMsgIds,
+          caseId,
+          action,
+          rememberRoute,
+        })
+      } else if (typeof service.assignUnmatchedMessage === 'function') {
+        for (const msgId of selectedMsgIds) {
+          await service.assignUnmatchedMessage(msgId, { caseId, action, rememberRoute })
+        }
+      }
+      if (service.listUnmatchedMessages) {
+        const res = await service.listUnmatchedMessages()
+        refreshUnmatchedState(normalizeUnmatchedConversations(res))
+      } else {
+        setUnmatchedConvs((prev) => prev.filter((c) => c.conversationId !== convId))
+      }
       await refreshAfterComms()
     } catch (err) {
       setUnmatchedError(err.message)
@@ -598,11 +692,15 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
             </span>
             <div className="case-unmatched-copy">
               <strong className="case-unmatched-title">
-                {unmatchedCount === 1
-                  ? t('cases.wa.unmatchedTitleOne')
-                  : t('cases.wa.unmatchedTitle', { n: unmatchedCount })}
+                {data?.unmatchedConversationCount !== undefined && data.unmatchedConversationCount !== unmatchedCount
+                  ? (unmatchedConversationCount === 1
+                    ? t('cases.wa.unmatchedConvOne', { msgs: unmatchedCount })
+                    : t('cases.wa.unmatchedConvMany', { n: unmatchedConversationCount, msgs: unmatchedCount }))
+                  : (unmatchedCount === 1
+                    ? t('cases.wa.unmatchedTitleOne')
+                    : t('cases.wa.unmatchedTitle', { n: unmatchedCount }))}
               </strong>
-              <p className="case-unmatched-desc">{t('cases.wa.unmatchedLead')}</p>
+              <p className="case-unmatched-desc">{t('cases.wa.unmatchedConvLead')}</p>
             </div>
           </div>
           <Button
@@ -819,37 +917,101 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
       <Dialog open={unmatchedOpen} onOpenChange={(_, d) => !d.open && setUnmatchedOpen(false)}>
         <DialogSurface className="case-create-dialog">
           <DialogBody>
-            <DialogTitle>{t('cases.wa.unmatchedTitle', { n: unmatchedRows.length || unmatchedCount })}</DialogTitle>
+            <DialogTitle>
+              {t('cases.wa.unmatchedReview')}
+              {unmatchedConvs.length > 0 && ` (${unmatchedConvs.length})`}
+            </DialogTitle>
             <DialogContent>
-              <p className="small muted">{t('cases.wa.unmatchedLead')}</p>
+              <p className="small muted">{t('cases.wa.unmatchedConvLead')}</p>
               {unmatchedError && <MessageBar intent="error"><MessageBarBody>{unmatchedError}</MessageBarBody></MessageBar>}
-              {unmatchedBusy && !unmatchedRows.length && <Spinner size="small" label={t('cases.loading')} />}
-              {!unmatchedBusy && unmatchedRows.length === 0 && <p className="empty small">{t('cases.wa.unmatchedEmpty')}</p>}
+              {unmatchedBusy && !unmatchedConvs.length && <Spinner size="small" label={t('cases.loading')} />}
+              {!unmatchedBusy && unmatchedConvs.length === 0 && <p className="empty small">{t('cases.wa.unmatchedEmpty')}</p>}
               <div className="case-unmatched-list">
-                {unmatchedRows.map((m) => (
-                  <div key={m.id} className="case-unmatched-item">
-                    <div className="case-unmatched-meta">
-                      <strong>{m.maskedPhone}</strong>
-                      <span className="muted small">{new Date(m.createdAt).toLocaleString(locale, { timeZone: SINGAPORE, dateStyle: 'medium', timeStyle: 'short' })}</span>
+                {unmatchedConvs.map((conv) => {
+                  const selectedMsgs = msgPickByConv[conv.conversationId] ?? (conv.messages ?? []).map((m) => m.id)
+                  const rememberRoute = rememberPickByConv[conv.conversationId] !== false
+                  return (
+                    <div key={conv.conversationId} className="case-unmatched-item">
+                      <div className="case-unmatched-meta">
+                        <div>
+                          <strong>{conv.maskedPhone}</strong>
+                          {conv.maskedBusinessPhone && (
+                            <span className="case-unmatched-biz"> · {t('cases.wa.unmatchedBizNum')}: {conv.maskedBusinessPhone}</span>
+                          )}
+                        </div>
+                        <Badge appearance="tint" color="warning" size="small">
+                          {t('cases.wa.unmatchedPendingList', { n: conv.messages?.length ?? conv.messageCount ?? 0 })}
+                        </Badge>
+                      </div>
+
+                      <div className="case-unmatched-conv-msgs" role="group" aria-label={t('cases.wa.unmatchedPendingList', { n: conv.messages?.length ?? 0 })}>
+                        {(conv.messages ?? []).map((m) => {
+                          const checked = selectedMsgs.includes(m.id)
+                          return (
+                            <label key={m.id} className="case-unmatched-conv-msg">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const next = e.target.checked
+                                    ? [...selectedMsgs, m.id]
+                                    : selectedMsgs.filter((x) => x !== m.id)
+                                  setMsgPickByConv((prev) => ({ ...prev, [conv.conversationId]: next }))
+                                }}
+                              />
+                              <span className="case-unmatched-conv-msg-body">
+                                <span className="case-unmatched-body">{m.body}</span>
+                                <span className="muted small">
+                                  {new Date(m.createdAt).toLocaleString(locale, { timeZone: SINGAPORE, dateStyle: 'medium', timeStyle: 'short' })}
+                                </span>
+                              </span>
+                            </label>
+                          )
+                        })}
+                      </div>
+
+                      <label className="case-unmatched-route-opt">
+                        <input
+                          type="checkbox"
+                          checked={rememberRoute}
+                          onChange={(e) => setRememberPickByConv((prev) => ({ ...prev, [conv.conversationId]: e.target.checked }))}
+                        />
+                        <span>{t('cases.wa.unmatchedRememberRoute')}</span>
+                      </label>
+
+                      <div className="case-unmatched-assign">
+                        <Select
+                          value={assignPick[conv.conversationId] ?? ''}
+                          onChange={(_e, d) => setAssignPick((p) => ({ ...p, [conv.conversationId]: d.value }))}
+                          aria-label={t('cases.wa.unmatchedSelect')}
+                        >
+                          <option value="">{t('cases.create.choose')}</option>
+                          {(conv.candidates ?? []).map((cand) => (
+                            <option key={cand.id} value={cand.id} disabled={cand.editable === false}>
+                              {cand.number} — {cand.title}{cand.editable === false ? ` (${t('cases.stage.closed')})` : ''}
+                            </option>
+                          ))}
+                        </Select>
+                        <Button
+                          appearance="primary"
+                          size="small"
+                          disabled={!assignPick[conv.conversationId] || !selectedMsgs.length || unmatchedBusy}
+                          onClick={() => assignUnmatchedConv(conv, 'assign')}
+                        >
+                          {t('cases.wa.unmatchedAssignConv')}
+                        </Button>
+                        <Button
+                          appearance="subtle"
+                          size="small"
+                          disabled={!selectedMsgs.length || unmatchedBusy}
+                          onClick={() => assignUnmatchedConv(conv, 'dismiss')}
+                        >
+                          {t('cases.wa.unmatchedDismissConv')}
+                        </Button>
+                      </div>
                     </div>
-                    <p className="case-unmatched-body">{m.body}</p>
-                    <div className="case-unmatched-assign">
-                      <Select
-                        value={assignPick[m.id] ?? ''}
-                        onChange={(_e, d) => setAssignPick((p) => ({ ...p, [m.id]: d.value }))}
-                        aria-label={t('cases.wa.unmatchedSelect')}
-                      >
-                        <option value="">{t('cases.create.choose')}</option>
-                        {(m.candidates ?? []).map((cand) => (
-                          <option key={cand.id} value={cand.id}>{cand.number} — {cand.title}</option>
-                        ))}
-                      </Select>
-                      <Button appearance="primary" size="small" disabled={!assignPick[m.id] || unmatchedBusy} onClick={() => assignUnmatched(m.id)}>
-                        {t('cases.wa.unmatchedAssign')}
-                      </Button>
-                    </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </DialogContent>
             <DialogActions>

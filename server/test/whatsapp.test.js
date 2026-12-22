@@ -10,7 +10,8 @@ import { createCaseCommsStore, detectMessageLanguage, sanitizeExternalText } fro
 import { createCaseStore } from '../src/cases.js'
 import { createPool, createUserStore, migrate } from '../src/db.js'
 import { databaseHost } from '../src/dbTarget.js'
-import { createWhatsAppService, maskPhone, normalizeE164 } from '../src/whatsapp.js'
+import { createWhatsAppService, maskPhone, normalizeE164, normalizeWebhookPhone, safeMetaError } from '../src/whatsapp.js'
+import { createWhatsAppSyncBus } from '../src/whatsappStream.js'
 
 const signWebhook = (rawBody, appSecret) =>
   `sha256=${createHmac('sha256', appSecret).update(rawBody).digest('hex')}`
@@ -19,6 +20,9 @@ describe('WhatsApp & AI Privacy Unit Tests', () => {
   test('normalizeE164 validates and rejects invalid numbers safely', () => {
     assert.equal(normalizeE164('+65 9123-4567'), '+6591234567')
     assert.equal(normalizeE164('+60123456789'), '+60123456789')
+    assert.equal(normalizeWebhookPhone('65 9123-4567'), '+6591234567')
+    assert.equal(normalizeWebhookPhone('006591234567'), '+6591234567')
+    assert.equal(normalizeWebhookPhone('bad'), null)
     assert.throws(() => normalizeE164('91234567'), /country code/i)
     assert.throws(() => normalizeE164('+012345678'), /valid international/i)
     assert.equal(maskPhone('+6591234567'), '+65 •••• 4567')
@@ -299,6 +303,42 @@ describe('WhatsApp & AI Privacy Unit Tests', () => {
       srv.close()
     }
   })
+
+  test('safeMetaError & parseWebhookPayload surface Meta payment/eligibility errors clearly while sanitizing digits', () => {
+    const payErr = safeMetaError(400, {
+      error: { code: 131042, message: 'Business eligibility payment issue for +6591234567' },
+    })
+    assert.equal(payErr.code, 'whatsapp_payment_required')
+    assert.match(payErr.message, /131042|payment/i)
+
+    const lockErr = safeMetaError(400, {
+      error: { code: 131031, message: 'Account has been locked for +6591234567' },
+    })
+    assert.equal(lockErr.code, 'whatsapp_business_ineligible')
+    assert.ok(!lockErr.message.includes('91234567'))
+
+    const svc = createWhatsAppService({ enabled: true, accessToken: 't', phoneNumberId: 'pn-1', businessAccountId: 'waba-1', verifyToken: 'v', appSecret: 's' })
+    const parsed = svc.parseWebhookPayload({
+      object: 'whatsapp_business_account',
+      entry: [{
+        id: 'waba-1',
+        changes: [{
+          value: {
+            metadata: { phone_number_id: 'pn-1' },
+            statuses: [{
+              id: 'wamid.pay.1',
+              status: 'failed',
+              timestamp: '1760000500',
+              errors: [{ code: 131042, title: 'Business eligibility payment issue', error_data: { details: 'Payment method missing on WABA' } }],
+            }],
+          },
+        }],
+      }],
+    })
+    assert.equal(parsed.events.length, 1)
+    assert.equal(parsed.events[0].errorCode, '131042')
+    assert.match(parsed.events[0].errorMessage, /Payment method missing/i)
+  })
 })
 
 const url = process.env.TEST_DATABASE_URL
@@ -307,7 +347,7 @@ const skip = !url ? 'TEST_DATABASE_URL not set'
     : !/test/i.test(new URL(url).pathname) ? 'TEST_DATABASE_URL database name must contain "test"' : false
 
 describe('WhatsApp & Communication Intelligence API (PostgreSQL)', { skip }, () => {
-  let pool, server, base, sentToGroq, groqShouldFail, metaCalls, metaMode, metaTemplates
+  let pool, server, base, whatsappSync, whatsapp, sentToGroq, groqShouldFail, metaCalls, metaMode, metaTemplates
   const APP_SECRET = 'meta-test-secret-key'
   const VERIFY_TOKEN = 'meta-verify-tok'
   const PHONE_NUMBER_ID = '9988776655'
@@ -408,7 +448,7 @@ describe('WhatsApp & Communication Intelligence API (PostgreSQL)', { skip }, () 
     }
 
     const assistant = createAssistant({ apiKey: 'test-groq', fetchImpl: fakeFetch })
-    const whatsapp = createWhatsAppService({
+    whatsapp = createWhatsAppService({
       enabled: true,
       apiVersion: 'v22.0',
       accessToken: 'wa-super-secret-token',
@@ -421,13 +461,17 @@ describe('WhatsApp & Communication Intelligence API (PostgreSQL)', { skip }, () 
     })
 
     const users = createUserStore(pool)
-    const cases = createCaseStore(pool, { whatsapp })
-    const app = createApp({ verifyToken, users, cases, assistant, whatsapp })
+    whatsappSync = createWhatsAppSyncBus({ connectionString: url, coalesceMs: 10 })
+    const cases = createCaseStore(pool, { whatsapp, onWhatsAppSync: (ev) => whatsappSync.emitSync(ev) })
+    whatsappSync.setCases(cases)
+    await whatsappSync.startListening()
+    const app = createApp({ verifyToken, users, cases, assistant, whatsapp, whatsappSync })
     server = app.listen(0)
     base = `http://localhost:${server.address().port}`
   })
 
   after(async () => {
+    await whatsappSync?.close()
     server?.close()
     await pool?.end()
   })
@@ -441,7 +485,7 @@ describe('WhatsApp & Communication Intelligence API (PostgreSQL)', { skip }, () 
       { name: 'appointment_confirm', language: 'en', status: 'APPROVED', category: 'UTILITY', components: [{ type: 'BODY', text: 'Hello, inspection for {{1}} is booked for {{2}}.' }] },
       { name: 'unapproved_draft', language: 'en', status: 'PENDING', category: 'UTILITY', components: [{ type: 'BODY', text: 'Draft {{1}}' }] },
     ]
-    await pool.query('TRUNCATE user_notification_reads, whatsapp_webhook_events, case_whatsapp_messages, case_evidence_files, case_history, case_events, case_evidence, case_checkpoints, case_blockers, case_contacts, cases, team_memberships, teams, activity, users CASCADE')
+    await pool.query('TRUNCATE user_notification_reads, whatsapp_conversation_routes, whatsapp_webhook_events, case_whatsapp_messages, case_evidence_files, case_history, case_events, case_evidence, case_checkpoints, case_blockers, case_contacts, cases, team_memberships, teams, activity, users CASCADE')
 
     const user = async (name, role, status = 'active') =>
       (await q(`INSERT INTO users (tenant_id, object_id, email, display_name, role, status)
@@ -898,5 +942,233 @@ describe('WhatsApp & Communication Intelligence API (PostgreSQL)', { skip }, () 
     assert.equal(savedCp.status, 201)
     assert.equal(savedCp.body.checkpoints.length, 3)
     assert.ok(savedCp.body.checkpoints.every((cp) => cp.completed === false))
+  })
+
+  test('routes unambiguous single active case automatically (skipping closed cases), groups unmatched conversations, persists explicit routes, supports rerouting & scoped SSE', async () => {
+    const postSigned = async (payload) => {
+      const raw = JSON.stringify(payload)
+      return call(null, 'POST', '/webhooks/whatsapp', raw, {
+        'content-type': 'application/json',
+        'x-hub-signature-256': signWebhook(Buffer.from(raw), APP_SECRET),
+      })
+    }
+
+    // 1. Single active case (plus closed historical case with same phone) -> consecutive inbound messages route automatically!
+    const cClosed = (await q(
+      `INSERT INTO cases (number, team_id, owner_id, title, urgency, stage)
+       VALUES ('CAS-2026-CL1', $1, $2, 'Old closed case', 'low', 'closed') RETURNING id`,
+      [ids.teamA, ids.offA],
+    ))[0].id
+    await q(
+      `INSERT INTO case_contacts (case_id, name, contact_type, phone_e164, whatsapp_eligible, consent_status)
+       VALUES ($1, 'Mrs Single', 'resident', '+6591234567', true, 'granted')`,
+      [cClosed],
+    )
+    const ctSingle = (await call('offA', 'POST', `/cases/${ids.A1}/contacts`, {
+      name: 'Mrs Single', contactType: 'resident', phone: '+6591234567', consentStatus: 'granted', whatsappEligible: true,
+    })).body.contact
+
+    const singleHook = await postSigned({
+      object: 'whatsapp_business_account',
+      entry: [{
+        id: WABA_ID,
+        changes: [{
+          value: {
+            metadata: { phone_number_id: PHONE_NUMBER_ID, display_phone_number: '6560001111' },
+            messages: [
+              { id: 'wamid.s.1', from: '6591234567', timestamp: String(Math.floor(Date.now() / 1000) - 5), type: 'text', text: { body: 'First auto-routed message' } },
+              { id: 'wamid.s.2', from: '+65 9123 4567', timestamp: String(Math.floor(Date.now() / 1000) - 2), type: 'text', text: { body: 'Second auto-routed message' } },
+            ],
+          },
+        }],
+      }],
+    })
+    assert.equal(singleHook.status, 200)
+    assert.equal(singleHook.body.processed, 2)
+    assert.equal(singleHook.body.unmatched, 0)
+
+    const a1Thread = await call('offA', 'GET', `/cases/${ids.A1}/whatsapp/messages?contactId=${ctSingle.id}`)
+    assert.equal(a1Thread.body.messages.length, 2)
+    assert.equal(a1Thread.body.contacts[0].windowOpen, true)
+    assert.equal(a1Thread.body.contacts[0].unreadCount, 2)
+    assert.match(a1Thread.body.contacts[0].lastMessagePreview, /Second auto-routed message/)
+
+    // 2. Scoped real-time SSE: offA receives wa_sync for A1; offB & admin do not; admin blocked 403
+    assert.equal((await call('admin', 'GET', '/whatsapp/stream')).status, 403)
+    const ctrlA = new AbortController()
+    const ctrlB = new AbortController()
+    const openSse = async (who, ctrl) => {
+      const res = await fetch(`${base}/api/whatsapp/stream`, {
+        headers: { authorization: `Bearer t/${who}`, accept: 'text/event-stream' },
+        signal: ctrl.signal,
+      })
+      return { res, reader: res.body.getReader() }
+    }
+    const readChunksUntil = async (reader, needle, timeoutMs = 1500) => {
+      const dec = new TextDecoder()
+      let buf = ''
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        const raced = await Promise.race([
+          reader.read(),
+          new Promise((r) => setTimeout(() => r({ timeout: true }), Math.max(20, deadline - Date.now()))),
+        ])
+        if (raced.timeout || raced.done) break
+        buf += dec.decode(raced.value, { stream: true })
+        if (buf.includes(needle)) return buf
+      }
+      return buf
+    }
+
+    const sseA = await openSse('offA', ctrlA)
+    const sseB = await openSse('offB', ctrlB)
+    assert.equal(sseA.res.status, 200)
+    await readChunksUntil(sseA.reader, 'connected', 500)
+    await readChunksUntil(sseB.reader, 'connected', 500)
+
+    await postSigned({
+      object: 'whatsapp_business_account',
+      entry: [{
+        id: WABA_ID,
+        changes: [{
+          value: {
+            metadata: { phone_number_id: PHONE_NUMBER_ID },
+            messages: [{ id: 'wamid.s.3', from: '6591234567', timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body: 'Live SSE third message' } }],
+          },
+        }],
+      }],
+    })
+    const gotA = await readChunksUntil(sseA.reader, ids.A1, 1500)
+    assert.ok(gotA.includes(ids.A1) && gotA.includes('wa_sync'))
+    const gotB = await readChunksUntil(sseB.reader, ids.A1, 200)
+    assert.equal(gotB.includes(ids.A1), false)
+
+    // Verify standalone webhook service DB write (WITHOUT in-process callback) triggers PostgreSQL NOTIFY -> LISTEN -> offA SSE!
+    const extPool = createPool(url)
+    try {
+      const extCases = createCaseStore(extPool, { whatsapp })
+      await extCases.processWebhookPayload({
+        object: 'whatsapp_business_account',
+        entry: [{
+          id: WABA_ID,
+          changes: [{
+            value: {
+              metadata: { phone_number_id: PHONE_NUMBER_ID },
+              messages: [{ id: 'wamid.s.ext', from: '6591234567', timestamp: String(Math.floor(Date.now() / 1000) + 1), type: 'text', text: { body: 'Cross-process PG NOTIFY message' } }],
+            },
+          }],
+        }],
+      })
+      const gotExt = await readChunksUntil(sseA.reader, ids.A1, 1500)
+      assert.ok(gotExt.includes(ids.A1) && gotExt.includes('wa_sync'))
+    } finally {
+      await extPool.end()
+    }
+
+    ctrlA.abort()
+    ctrlB.abort()
+
+    // 3. Ambiguous multi-case number (+6581112222 on A1 & A3 & B1): multiple pending messages group into 1 conversation for offA without leaking B1
+    await call('offA', 'POST', `/cases/${ids.A1}/contacts`, {
+      name: 'Shared Contractor', contactType: 'contractor', phone: '+6581112222', consentStatus: 'granted', whatsappEligible: true,
+    })
+    await call('offA', 'POST', `/cases/${ids.A3}/contacts`, {
+      name: 'Shared Contractor', contactType: 'contractor', phone: '+6581112222', consentStatus: 'granted', whatsappEligible: true,
+    })
+    await call('offB', 'POST', `/cases/${ids.B1}/contacts`, {
+      name: 'Shared Contractor B', contactType: 'contractor', phone: '+6581112222', consentStatus: 'granted', whatsappEligible: true,
+    })
+
+    const ambBatch = await postSigned({
+      object: 'whatsapp_business_account',
+      entry: [{
+        id: WABA_ID,
+        changes: [{
+          value: {
+            metadata: { phone_number_id: PHONE_NUMBER_ID, display_phone_number: '6560001111' },
+            messages: [
+              { id: 'wamid.amb.1', from: '6581112222', timestamp: String(Math.floor(Date.now() / 1000) - 4), type: 'text', text: { body: 'Pending multi message 1' } },
+              { id: 'wamid.amb.2', from: '6581112222', timestamp: String(Math.floor(Date.now() / 1000) - 2), type: 'text', text: { body: 'Pending multi message 2' } },
+            ],
+          },
+        }],
+      }],
+    })
+    assert.equal(ambBatch.body.unmatched, 2)
+
+    const unmatchedRes = await call('offA', 'GET', '/whatsapp/unmatched')
+    assert.equal(unmatchedRes.body.conversations.length, 1)
+    assert.equal(unmatchedRes.body.conversations[0].messageCount, 2)
+    assert.equal(unmatchedRes.body.conversations[0].candidates.some((c) => c.id === ids.B1), false)
+    assert.ok(!JSON.stringify(unmatchedRes.body).includes('81112222'))
+
+    // Assign entire conversation ONCE to A3 -> attaches BOTH messages & persists explicit route
+    const conv = unmatchedRes.body.conversations[0]
+    const convAssign = await call('offA', 'POST', '/whatsapp/unmatched/assign', {
+      conversationId: conv.conversationId,
+      messageIds: conv.messages.map((m) => m.id),
+      caseId: ids.A3,
+      rememberRoute: true,
+      reason: 'Current contractor topic concerns A3',
+    })
+    assert.equal(convAssign.status, 200)
+    assert.equal(convAssign.body.attachedCount, 2)
+    assert.equal(convAssign.body.routePersisted, true)
+    assert.equal((await call('offA', 'GET', '/whatsapp/unmatched')).body.conversations.length, 0)
+
+    // Subsequent message from +6581112222 automatically routes to A3 WITHOUT manual assignment!
+    const followUpAuto = await postSigned({
+      object: 'whatsapp_business_account',
+      entry: [{
+        id: WABA_ID,
+        changes: [{
+          value: {
+            metadata: { phone_number_id: PHONE_NUMBER_ID },
+            messages: [{ id: 'wamid.amb.3', from: '6581112222', timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body: 'Follow-up auto-routed to A3' } }],
+          },
+        }],
+      }],
+    })
+    assert.equal(followUpAuto.body.processed, 1)
+    assert.equal(followUpAuto.body.unmatched, 0)
+    const a3Contacts = await call('offA', 'GET', `/cases/${ids.A3}/contacts`)
+    const a3SharedContact = a3Contacts.body.contacts.find((c) => c.name === 'Shared Contractor')
+    assert.equal(a3SharedContact.inboundRouting.routingMode, 'designated_here')
+    assert.equal((await call('offA', 'GET', `/cases/${ids.A3}/whatsapp/messages?contactId=${a3SharedContact.id}`)).body.messages.length, 3)
+
+    // Unauthorised cross-team officer offB cannot hijack A3's active route
+    const b1Contacts = await call('offB', 'GET', `/cases/${ids.B1}/contacts`)
+    const b1SharedContact = b1Contacts.body.contacts[0]
+    assert.equal(b1SharedContact.inboundRouting.routingMode, 'designated_other_scope')
+    assert.equal(b1SharedContact.inboundRouting.routedToOtherScope, true)
+    const hijack = await call('offB', 'POST', `/cases/${ids.B1}/contacts/${b1SharedContact.id}/route`, {
+      targetCaseId: ids.B1, reason: 'Unauthorized hijack attempt',
+    })
+    assert.equal(hijack.status, 403)
+    assert.equal(hijack.body.code, 'route_managed_elsewhere')
+
+    // Authorised officer offA reroutes future inbound messages from A3 -> A1 when topic changes; prior 3 messages stay on A3!
+    const reroute = await call('offA', 'POST', `/cases/${ids.A3}/contacts/${a3SharedContact.id}/route`, {
+      targetCaseId: ids.A1, reason: 'Contractor now answering pipe check on A1',
+    })
+    assert.equal(reroute.status, 200)
+
+    await postSigned({
+      object: 'whatsapp_business_account',
+      entry: [{
+        id: WABA_ID,
+        changes: [{
+          value: {
+            metadata: { phone_number_id: PHONE_NUMBER_ID },
+            messages: [{ id: 'wamid.amb.4', from: '6581112222', timestamp: String(Math.floor(Date.now() / 1000) + 1), type: 'text', text: { body: 'Now routed automatically to A1' } }],
+          },
+        }],
+      }],
+    })
+    assert.equal((await call('offA', 'GET', `/cases/${ids.A3}/whatsapp/messages?contactId=${a3SharedContact.id}`)).body.messages.length, 3)
+    const a1Msgs = (await call('offA', 'GET', `/cases/${ids.A1}/whatsapp/messages`)).body.messages
+    assert.ok(a1Msgs.some((m) => m.body === 'Now routed automatically to A1'))
+    const a1Hist = (await call('offA', 'GET', `/cases/${ids.A1}`)).body.history
+    assert.ok(a1Hist.some((h) => h.action === 'whatsapp_route_changed'))
   })
 })

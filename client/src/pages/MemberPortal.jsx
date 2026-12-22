@@ -434,7 +434,21 @@ function useCaseNotifications(me, getToken, section, casesVersion) {
         setLoading(false)
       },
     )
-    return () => { live = false }
+    let stopStream = null
+    if (mode === 'api' && typeof service.subscribeWhatsAppSync === 'function') {
+      stopStream = service.subscribeWhatsAppSync({
+        onEvent: () => {
+          if (!live || !service.listNotifications) return
+          service.listNotifications().then((res) => {
+            if (live) setRaw(res.items ?? [])
+          }).catch(() => {})
+        },
+      })
+    }
+    return () => {
+      live = false
+      stopStream?.()
+    }
   }, [me, getToken, section, casesVersion, reloadTick, mode])
 
   const markRead = useCallback((ids) => {

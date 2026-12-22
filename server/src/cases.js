@@ -412,6 +412,55 @@ CREATE TABLE IF NOT EXISTS case_whatsapp_drafts (
 CREATE INDEX IF NOT EXISTS case_wa_drafts_case_user ON case_whatsapp_drafts (case_id, updated_by);
 `
 
+export const CASE_SCHEMA_V8 = `
+ALTER TABLE case_whatsapp_messages ADD COLUMN IF NOT EXISTS business_phone_number_id TEXT NOT NULL DEFAULT 'default';
+ALTER TABLE case_whatsapp_messages ADD COLUMN IF NOT EXISTS business_phone_e164 TEXT;
+CREATE INDEX IF NOT EXISTS case_wa_unmatched_conv ON case_whatsapp_messages (from_phone_e164, business_phone_number_id, created_at DESC) WHERE match_status = 'unmatched';
+
+CREATE TABLE IF NOT EXISTS whatsapp_conversation_routes (
+  id                       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  sender_phone_e164        TEXT NOT NULL CHECK (sender_phone_e164 ~ '^\\+[1-9][0-9]{7,14}$'),
+  business_phone_number_id TEXT NOT NULL DEFAULT 'default' CHECK (length(business_phone_number_id) BETWEEN 1 AND 80),
+  business_phone_e164      TEXT,
+  case_id                  UUID NOT NULL REFERENCES cases (id) ON DELETE CASCADE,
+  contact_id               UUID REFERENCES case_contacts (id) ON DELETE SET NULL,
+  route_source             TEXT NOT NULL DEFAULT 'explicit' CHECK (route_source IN ('explicit', 'unmatched_assigned', 'rerouted')),
+  assigned_by              UUID REFERENCES users (id) ON DELETE SET NULL,
+  assigned_by_label        TEXT NOT NULL DEFAULT '',
+  reason                   TEXT NOT NULL DEFAULT '',
+  active                   BOOLEAN NOT NULL DEFAULT true,
+  created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (sender_phone_e164, business_phone_number_id)
+);
+CREATE INDEX IF NOT EXISTS wa_conv_routes_case ON whatsapp_conversation_routes (case_id) WHERE active = true;
+CREATE INDEX IF NOT EXISTS wa_conv_routes_sender ON whatsapp_conversation_routes (sender_phone_e164, business_phone_number_id) WHERE active = true;
+
+CREATE OR REPLACE FUNCTION notify_whatsapp_sync() RETURNS trigger AS $$
+BEGIN
+  PERFORM pg_notify(
+    'syncai_wa_sync',
+    json_build_object(
+      'type', CASE WHEN NEW.match_status = 'unmatched' THEN 'unmatched' ELSE 'message' END,
+      'caseId', NEW.case_id,
+      'matchStatus', NEW.match_status,
+      'direction', NEW.direction,
+      'status', NEW.status,
+      'candidateCaseIds', COALESCE(NEW.candidate_case_ids[1:32], '{}'::uuid[])
+    )::text
+  );
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_case_whatsapp_messages_notify ON case_whatsapp_messages;
+CREATE TRIGGER trg_case_whatsapp_messages_notify
+  AFTER INSERT OR UPDATE OF status, match_status, case_id, contact_id, acknowledged_at
+  ON case_whatsapp_messages
+  FOR EACH ROW
+  EXECUTE FUNCTION notify_whatsapp_sync();
+`
+
 export const CHANNELS = ['Phone', 'Email', 'SMS', 'In person', 'WhatsApp (manual)', 'Teams (manual)', 'Telegram (manual)']
 export const CATEGORIES = ['Inspection', 'Maintenance', 'Resident Feedback', 'Contractor', 'Admin', 'Cleaning', 'Horticulture']
 export const PARTY_TYPES = ['resident', 'contractor', 'agency', 'internal']
@@ -518,7 +567,7 @@ const formatDuration = (minutes) => {
   return `${m} min`
 }
 
-export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefined } = {}) {
+export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefined, onWhatsAppSync = null } = {}) {
   async function transaction(fn) {
     const client = await pool.connect()
     try {
@@ -785,7 +834,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       ...perCallOpts,
     })
 
-  const comms = createCaseCommsStore({ pool, scopeOf, transaction, webhookTransaction, webhookMaxTotalMs, hydrate, audit, recordCaseHistory, actorLabel, text, bool, when, whatsapp })
+  const comms = createCaseCommsStore({ pool, scopeOf, transaction, webhookTransaction, webhookMaxTotalMs, hydrate, audit, recordCaseHistory, actorLabel, text, bool, when, whatsapp, onWhatsAppSync })
 
   return {
     async list(user, query = {}) {
@@ -854,13 +903,17 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         [user.id],
       )).rows
 
-      const unmatchedWhatsappCount = (await pool.query(
-        `SELECT count(*)::int AS n FROM case_whatsapp_messages m
+      const unmatchedStats = (await pool.query(
+        `SELECT count(*)::int AS n,
+                count(DISTINCT (coalesce(m.from_phone_e164, m.id::text) || '|' || coalesce(m.business_phone_number_id, 'default')))::int AS conversations
+         FROM case_whatsapp_messages m
          WHERE m.match_status = 'unmatched'
            AND EXISTS (SELECT 1 FROM unnest(m.candidate_case_ids) cid JOIN cases c ON c.id = cid
                        WHERE ${scope} AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage <> 'cancelled')`,
         [user.id],
-      )).rows[0].n
+      )).rows[0]
+      const unmatchedWhatsappCount = unmatchedStats?.n ?? 0
+      const unmatchedConversationCount = unmatchedStats?.conversations ?? unmatchedWhatsappCount
 
       const officers = (await pool.query(
         `SELECT u.id, coalesce(u.display_name, u.email, 'Officer') AS name FROM users u
@@ -889,6 +942,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         cancelledCount,
         workloadByOfficer,
         unmatchedWhatsappCount,
+        unmatchedConversationCount,
         whatsappStatus: whatsapp
           ? whatsapp.getPublicStatus()
           : {
@@ -2469,6 +2523,17 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         recommendations,
         sanitizedForAi,
       }
+    },
+
+    async filterScopedCaseIds(user, caseIds = []) {
+      const cleanIds = [...new Set((Array.isArray(caseIds) ? caseIds : []).filter((id) => UUID.test(String(id || ''))))]
+      if (!cleanIds.length || !user?.id) return []
+      const scope = scopeOf(user)
+      const rows = (await pool.query(
+        `SELECT c.id FROM cases c WHERE c.id = ANY($2::uuid[]) AND ${scope}`,
+        [user.id, cleanIds],
+      )).rows
+      return rows.map((r) => r.id)
     },
 
     ...comms,

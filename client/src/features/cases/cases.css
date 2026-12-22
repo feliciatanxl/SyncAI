@@ -818,6 +818,20 @@
 .case-unmatched-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .case-unmatched-body { margin: 0; font-size: 0.9375rem; line-height: 1.45; overflow-wrap: anywhere; }
 .case-unmatched-assign { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.case-unmatched-conv-msgs { display: grid; gap: 6px; max-height: 220px; overflow-y: auto; padding: 6px 2px; }
+.case-unmatched-conv-msg {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--sync-surface);
+  border: 1px solid var(--colorNeutralStroke2);
+}
+.case-unmatched-conv-msg-body { display: grid; gap: 2px; min-width: 0; }
+.case-unmatched-route-opt { display: flex; align-items: center; gap: 8px; font-size: 0.8125rem; color: var(--sync-text-secondary); }
+.case-unmatched-biz { color: var(--sync-text-secondary); font-size: 0.8125rem; }
 
 .case-attention-grid {
   display: grid;

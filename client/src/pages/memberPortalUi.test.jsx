@@ -225,12 +225,34 @@ describe('Enterprise UI refinements (Unmatched Banner, Workload KPI Grid, Overla
     expect(planPanel.textContent).not.toContain('Coming soon')
   })
 
-  it('displays singular/plural unmatched WhatsApp notification banner, assigns messages, and hides at zero', async () => {
+  it('displays conversation-level unmatched WhatsApp notification banner, assigns grouped messages in one operation, and hides at zero', async () => {
     const cases = seedDashboardCases()
     let unmatched = [
-      { id: 'um-1', maskedPhone: '+65••••••11', createdAt: past(1), body: 'Which block is this for?', candidates: cases.map((c) => ({ id: c.id, number: c.number, title: c.title })) },
-      { id: 'um-2', maskedPhone: '+65••••••22', createdAt: past(1), body: 'Second incoming inquiry', candidates: cases.map((c) => ({ id: c.id, number: c.number, title: c.title })) },
+      { id: 'um-1a', conversationId: 'conv-11', maskedPhone: '+65••••••11', createdAt: past(2), body: 'Which block is this for?', candidates: cases.map((c) => ({ id: c.id, number: c.number, title: c.title, editable: true })) },
+      { id: 'um-1b', conversationId: 'conv-11', maskedPhone: '+65••••••11', createdAt: past(1), body: 'Can send plumber today?', candidates: cases.map((c) => ({ id: c.id, number: c.number, title: c.title, editable: true })) },
+      { id: 'um-2', conversationId: 'conv-22', maskedPhone: '+65••••••22', createdAt: past(1), body: 'Second incoming inquiry', candidates: cases.map((c) => ({ id: c.id, number: c.number, title: c.title, editable: true })) },
     ]
+    const buildConvs = () => {
+      const byConv = new Map()
+      for (const m of unmatched) {
+        if (!byConv.has(m.conversationId)) {
+          byConv.set(m.conversationId, {
+            conversationId: m.conversationId,
+            maskedPhone: m.maskedPhone,
+            businessPhoneNumberId: 'pn-1',
+            maskedBusinessPhone: '+65 •••• 9999',
+            messageCount: 0,
+            latestAt: m.createdAt,
+            messages: [],
+            candidates: m.candidates,
+          })
+        }
+        const entry = byConv.get(m.conversationId)
+        entry.messages.push({ id: m.id, body: m.body, createdAt: m.createdAt })
+        entry.messageCount = entry.messages.length
+      }
+      return [...byConv.values()]
+    }
     const service = {
       mode: 'api',
       list: vi.fn(async () => ({
@@ -238,40 +260,53 @@ describe('Enterprise UI refinements (Unmatched Banner, Workload KPI Grid, Overla
         archivedCount: 0,
         cancelledCount: 0,
         unmatchedWhatsappCount: unmatched.length,
+        unmatchedConversationCount: buildConvs().length,
         officers,
         managedOfficerIds: ['u1', 'u2', 'm1'],
         teams,
         categories: ['Safety Hazard', 'Maintenance', 'Cleaning'],
       })),
       get: vi.fn(async (id) => structuredClone(cases.find((c) => c.id === id))),
-      listUnmatchedMessages: vi.fn(async () => ({ messages: structuredClone(unmatched) })),
-      assignUnmatchedMessage: vi.fn(async (msgId) => {
-        unmatched = unmatched.filter((m) => m.id !== msgId)
-        return { ok: true }
+      listUnmatchedMessages: vi.fn(async () => ({ messages: structuredClone(unmatched), conversations: buildConvs() })),
+      assignUnmatchedConversation: vi.fn(async ({ messageIds }) => {
+        const drop = new Set(messageIds)
+        unmatched = unmatched.filter((m) => !drop.has(m.id))
+        return { attachedCount: drop.size, routePersisted: true }
       }),
     }
 
     await renderNode(<CaseActionCentre me={manager} service={service} />)
 
-    // Plural title rendered cleanly with separated title & explanation
+    // 2 grouped conversations (3 total messages) shown cleanly with conversation-level banner copy
     let banner = document.querySelector('.case-unmatched-banner')
     expect(banner).toBeTruthy()
-    expect(banner.querySelector('.case-unmatched-title').textContent).toBe('2 unmatched WhatsApp messages awaiting assignment')
-    expect(banner.querySelector('.case-unmatched-desc').textContent).toBe(en['cases.wa.unmatchedLead'])
+    expect(banner.querySelector('.case-unmatched-title').textContent).toBe('2 unmatched WhatsApp conversations awaiting assignment (3 messages)')
+    expect(banner.querySelector('.case-unmatched-desc').textContent).toBe(en['cases.wa.unmatchedConvLead'])
 
-    // Open Review Messages dialog, assign first message -> remaining 1 -> singular wording
+    // Open Review Messages -> 2 conversation cards (NOT 3 repetitive message cards!), first card shows both pending messages
     await act(async () => byText('.case-unmatched-banner button', 'Review Messages').click())
+    expect(document.querySelectorAll('.case-unmatched-item')).toHaveLength(2)
+    expect(document.querySelectorAll('.case-unmatched-item')[0].textContent).toContain('Which block is this for?')
+    expect(document.querySelectorAll('.case-unmatched-item')[0].textContent).toContain('Can send plumber today?')
+
     const select = document.querySelector(`.case-unmatched-assign select[aria-label="${en['cases.wa.unmatchedSelect']}"]`)
     await setInput(select, 'c1')
-    await act(async () => byText('.case-unmatched-assign button', en['cases.wa.unmatchedAssign']).click())
+    await act(async () => byText('.case-unmatched-assign button', en['cases.wa.unmatchedAssignConv']).click())
+    expect(service.assignUnmatchedConversation).toHaveBeenCalledWith(expect.objectContaining({
+      conversationId: 'conv-11',
+      messageIds: ['um-1a', 'um-1b'],
+      caseId: 'c1',
+      rememberRoute: true,
+    }))
 
+    // 1 conversation remains (1 message -> standard singular message/conversation banner)
     banner = document.querySelector('.case-unmatched-banner')
     expect(banner.querySelector('.case-unmatched-title').textContent).toBe('1 unmatched WhatsApp message awaiting assignment')
 
-    // Assign remaining message -> banner disappears when count reaches 0
+    // Assign remaining conversation -> banner disappears at zero
     const select2 = document.querySelector(`.case-unmatched-assign select[aria-label="${en['cases.wa.unmatchedSelect']}"]`)
     await setInput(select2, 'c2')
-    await act(async () => byText('.case-unmatched-assign button', en['cases.wa.unmatchedAssign']).click())
+    await act(async () => byText('.case-unmatched-assign button', en['cases.wa.unmatchedAssignConv']).click())
     expect(document.querySelector('.case-unmatched-banner')).toBeNull()
   })
 

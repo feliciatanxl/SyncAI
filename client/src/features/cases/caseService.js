@@ -2,7 +2,7 @@
 // demo adapter can be swapped for the Express/PostgreSQL one without touching them.
 //
 // There is no fallback between adapters: if the API fails, the page shows the error, never demo cases.
-import { apiDownload, apiRequest } from '../../lib/api.js'
+import { apiDownload, apiRequest, subscribeSseStream } from '../../lib/api.js'
 import { caseStage, checkTransition } from './caseLogic.js'
 import { demoCases, demoOfficers } from './demoCases.js'
 
@@ -75,11 +75,14 @@ export function createApiCaseService(getToken) {
     listNotifications: () => call('/notifications', 'GET'),
     markNotificationsRead: (ids) => call('/notifications/read', 'POST', { ids }),
     getWhatsAppStatus: () => call('/whatsapp/status', 'GET'),
+    subscribeWhatsAppSync: ({ onEvent, onStatusChange, signal } = {}) => subscribeSseStream('/whatsapp/stream', { getToken, onEvent, onStatusChange, signal }),
     listUnmatchedMessages: () => call('/whatsapp/unmatched', 'GET'),
+    assignUnmatchedConversation: (body) => call('/whatsapp/unmatched/assign', 'POST', body),
     assignUnmatchedMessage: (messageId, body) => call(`/whatsapp/unmatched/${encodeURIComponent(messageId)}/assign`, 'POST', body),
     listContacts: (caseId, opts) => call(`/cases/${encodeURIComponent(caseId)}/contacts`, 'GET', undefined, opts),
     createContact: (caseId, body) => call(`/cases/${encodeURIComponent(caseId)}/contacts`, 'POST', body),
     updateContact: (caseId, contactId, body) => call(`/cases/${encodeURIComponent(caseId)}/contacts/${encodeURIComponent(contactId)}`, 'PATCH', body),
+    setConversationRoute: (caseId, contactId, body) => call(`/cases/${encodeURIComponent(caseId)}/contacts/${encodeURIComponent(contactId)}/route`, 'POST', body),
     deactivateContact: (caseId, contactId, reason) => call(`/cases/${encodeURIComponent(caseId)}/contacts/${encodeURIComponent(contactId)}/deactivate`, 'POST', { reason }),
     reactivateContact: (caseId, contactId, reason) => call(`/cases/${encodeURIComponent(caseId)}/contacts/${encodeURIComponent(contactId)}/reactivate`, 'POST', { reason }),
     revealContactPhone: (caseId, contactId) => call(`/cases/${encodeURIComponent(caseId)}/contacts/${encodeURIComponent(contactId)}/phone`, 'POST', {}),

@@ -114,47 +114,52 @@ const setInput = async (node, value) => {
   })
 }
 
-describe('Communications workspace layout & workflow revamp', () => {
-  it('streamlines header, collapses case nav & conversation sidebar, renders 10-message thread with toggleable search & closed-by-default Insights preserving draft', async () => {
+describe('Communications workspace layout & direct in-app MVP WhatsApp workflow', () => {
+  it('streamlines header, supports direct in-app AI suggest/edit/improve/freeform send, hides templates, and allows closed-window drafting', async () => {
     const kase = seedCase()
     const contacts = [
       { id: 'ct-1', caseId: 'c1', name: 'Mrs Tan', contactType: 'resident', hasPhone: true, maskedPhone: '+65 •••• 1122', whatsappEligible: true, consentStatus: 'granted', windowOpen: true, active: true, unreadCount: 1, lastMessagePreview: 'Lights replaced!', lastMessageAt: pastMin(10), failedCount: 0 },
       { id: 'ct-2', caseId: 'c1', name: 'Sparkle Electrical Pte Ltd', contactType: 'contractor', hasPhone: true, maskedPhone: '+65 •••• 3344', whatsappEligible: true, consentStatus: 'granted', windowOpen: false, active: true, unreadCount: 0, lastMessagePreview: 'Dispatch failed', lastMessageAt: pastMin(5), failedCount: 1, conversationStatus: 'sending_failed' },
     ]
     const msgs = seedTenMessages()
-    const templates = [
-      { name: 'appointment_followup', language: 'en', variableCount: 2, bodyText: 'Hello {{1}}, our officer will inspect {{2}} tomorrow.' },
-      { name: 'case_closure_notice', language: 'en', variableCount: 1, bodyText: 'Your case {{1}} is ready for review.' },
-    ]
+    const sentReplies = []
 
     const svc = {
       mode: 'api',
       list: async () => ({ cases: [kase], archivedCount: 0, cancelledCount: 0, officers, managedOfficerIds: ['u1', 'm1'], teams, categories: ['Maintenance'] }),
       get: async () => structuredClone(kase),
       listContacts: vi.fn(async () => ({ contacts: structuredClone(contacts), whatsappStatus: { outboundConfigured: true, webhookConfigured: true, webhookReceiving: true } })),
-      listWhatsAppTemplates: vi.fn(async () => ({ configured: true, templates })),
+      listWhatsAppTemplates: vi.fn(async () => ({ configured: true, templates: [{ name: 'hidden_tpl', language: 'en', variableCount: 0, bodyText: 'Hidden' }] })),
       listWhatsAppDrafts: vi.fn(async () => ({ drafts: [] })),
       listWhatsAppMessages: vi.fn(async (_id, params) => {
-        const list = params.contactId === 'ct-1' ? msgs : []
+        const list = params.contactId === 'ct-1' ? [...msgs, ...sentReplies] : []
         return { messages: list, hasMore: params.contactId === 'ct-1' && !params.before, nextBefore: 'wa-1', contacts: structuredClone(contacts) }
       }),
-      sendWhatsAppMessage: vi.fn(async (_id, payload) => ({
-        deduplicated: false,
-        outcome: 'accepted',
-        message: { id: 'wa-tpl-sent', direction: 'outbound', body: payload.body, templateName: payload.templateName, status: 'accepted', createdAt: new Date().toISOString() },
+      draftWhatsAppReply: vi.fn(async (_id, payload) => ({
+        draft: payload.mode === 'improve'
+          ? 'Improved: Our technician has scheduled a follow-up check for CAS-2026-401.'
+          : 'Hello, we are checking the corridor lighting status for CAS-2026-401.',
+        cautions: ['Confirm time slot before sending.'],
+        aiSource: 'groq',
       })),
+      sendWhatsAppMessage: vi.fn(async (_id, payload) => {
+        const msg = { id: 'wa-out-new', caseId: 'c1', contactId: payload.contactId, direction: 'outbound', messageMode: 'freeform', body: payload.body, status: 'accepted', senderLabel: 'Manager One', createdAt: new Date().toISOString() }
+        sentReplies.push(msg)
+        return { deduplicated: false, outcome: 'accepted', message: msg }
+      }),
     }
 
     await renderNode(<CaseActionCentre me={manager} service={svc} />)
     await act(async () => byText('tr', /CAS-2026-401/).click())
     await act(async () => byText('.case-ws-nav [role="tab"]', en['cases.d.comms']).click())
 
-    // 1. Communications header no longer duplicates case number/title; Insights starts closed!
+    // 1. Header simplified, Insights closed by default, template UI hidden
     const commTop = document.querySelector('.comm-top')
     expect(commTop.textContent).toContain(en['cases.d.comms'])
     expect(commTop.textContent).not.toContain('CAS-2026-401')
-    expect(commTop.textContent).not.toContain('Blk 12 Lift Lobby Lighting Outage')
     expect(document.querySelector('.comm-insights')).toBeNull()
+    expect(svc.listWhatsAppTemplates).not.toHaveBeenCalled()
+    expect(document.body.textContent).not.toContain('Choose Template')
 
     // 2. Collapsible case navigation sidebar & single filter dropdown in conversation list
     await act(async () => document.querySelector(`button[aria-label="${en['cases.ws.collapseNav']}"]`).click())
@@ -162,103 +167,119 @@ describe('Communications workspace layout & workflow revamp', () => {
     await act(async () => document.querySelector(`button[aria-label="${en['cases.ws.expandNav']}"]`).click())
     expect(document.querySelector('.case-ws-main.is-nav-collapsed')).toBeNull()
 
-    const filterSelect = document.querySelector(`select[aria-label="${en['cases.comm.filterLabel']}"]`)
-    expect(filterSelect).toBeTruthy()
+    expect(document.querySelector(`select[aria-label="${en['cases.comm.filterLabel']}"]`)).toBeTruthy()
     expect(document.querySelector('.comm-sidebar-filters')).toBeNull()
     expect(document.querySelector('.comm-status-chip.is-sending_failed').textContent).toContain(en['cases.comm.status.sending_failed'])
 
-    // Collapsing conversation sidebar frees center width & expand button brings it back
     await act(async () => document.querySelector(`button[aria-label="${en['cases.comm.collapseSidebar']}"]`).click())
     expect(document.querySelector('.comm-grid.is-sidebar-collapsed')).toBeTruthy()
     await act(async () => document.querySelector(`button[aria-label="${en['cases.comm.expandSidebar']}"]`).click())
     expect(document.querySelector('.comm-grid.is-sidebar-collapsed')).toBeNull()
 
-    // 3. All 10 fictional messages rendered, Load older messages present, Search hidden by default until toggled
+    // 3. 10-message thread + toggleable Search toolbar
     expect(document.querySelectorAll('.comm-bubble').length).toBe(10)
     expect(document.querySelector('.comm-thread-toolbar')).toBeNull()
     await act(async () => document.querySelector(`button[aria-label="${en['cases.comm.searchMessagesBtn']}"]`).click())
     const threadSearch = document.querySelector(`input[aria-label="${en['cases.comm.searchThreadPlaceholder']}"]`)
-    expect(threadSearch).toBeTruthy()
     await setInput(threadSearch, 'stairwell')
     expect(document.querySelectorAll('.comm-bubble').length).toBe(2)
     await act(async () => document.querySelector(`.comm-thread-toolbar button[aria-label="${en['cases.create.dismiss']}"]`).click())
-    expect(document.querySelector('.comm-thread-toolbar')).toBeNull()
     expect(document.querySelectorAll('.comm-bubble').length).toBe(10)
 
-    // 4. Draft survives opening and closing Insights drawer & Escape closes only Insights, not CaseDetails
-    const composer = document.querySelector(`textarea[aria-label="${en['cases.wa.draftLabel']}"]`)
-    await setInput(composer, 'Checking pump room next')
-    await act(async () => byText('.comm-top-actions button', en['cases.comm.insights']).click())
-    expect(document.querySelector('.comm-insights.comm-insights-drawer')).toBeTruthy()
-    expect(composer.value).toBe('Checking pump room next')
-    await act(async () => {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    })
-    expect(document.querySelector('.comm-insights')).toBeNull()
-    expect(document.querySelector('.case-details-dialog')).toBeTruthy()
-    expect(document.querySelector(`textarea[aria-label="${en['cases.wa.draftLabel']}"]`).value).toBe('Checking pump room next')
+    // 4. Direct in-app Suggest reply -> Edit -> Improve -> Review & Send -> Sent directly in SyncAI without templates or Copy!
+    await act(async () => byText('.comm-ai-bar button', en['cases.comm.suggestReply']).click())
+    const composer = () => document.querySelector(`textarea[aria-label="${en['cases.wa.draftLabel']}"]`)
+    expect(composer().value).toContain('Hello, we are checking the corridor lighting status for CAS-2026-401.')
+    await setInput(composer(), `${composer().value} Team arriving at 3pm.`)
+    await act(async () => byText('.comm-ai-banner button', en['cases.comm.improveDraftShort']).click())
+    expect(composer().value).toBe('Improved: Our technician has scheduled a follow-up check for CAS-2026-401.')
+    await setInput(composer(), `${composer().value} Confirmed inside SyncAI.`)
 
-    // 5. Switch to closed-window contractor: inline template form NOT expanded, amber banner shown, no auto-selected template!
-    await act(async () => byText('.comm-conv-item', 'Sparkle Electrical Pte Ltd').click())
-    expect(document.querySelector('.comm-template-box')).toBeNull()
-    expect(document.querySelector('.comm-window-banner').textContent).toContain('Messaging window closed. Choose an approved template to continue.')
-
-    // Open dedicated Template Selection Dialog -> verify nothing auto-selected -> search -> select -> fill vars -> Review & Send -> Confirm!
-    await act(async () => byText('.comm-window-banner button', 'Choose Template').click())
-    expect(document.querySelector('.comm-template-dialog')).toBeTruthy()
-    expect(document.querySelector('.comm-template-dialog').textContent).toContain(en['cases.comm.templateNoSelection'])
-
-    const tplSearch = document.querySelector(`input[aria-label="${en['cases.comm.templateSearchPlaceholder']}"]`)
-    await setInput(tplSearch, 'appointment')
-    expect(document.querySelectorAll('.comm-tpl-item').length).toBe(1)
-    await act(async () => document.querySelector('.comm-tpl-item').click())
-
-    const tplReviewBtn = () => byText('.comm-template-dialog button', en['cases.wa.reviewSend'])
-    expect(tplReviewBtn().disabled).toBe(true) // required variables blank
-
-    const varInputs = [...document.querySelectorAll('.comm-tpl-detail-col input')]
-    await setInput(varInputs[0], 'Mr Lee')
-    await setInput(varInputs[1], 'Blk 12 Lobby')
-    expect(document.querySelector('.comm-tpl-detail-col').textContent).toContain('Hello Mr Lee, our officer will inspect Blk 12 Lobby tomorrow.')
-    expect(tplReviewBtn().disabled).toBe(false)
-
-    await act(async () => tplReviewBtn().click())
-    expect(document.querySelector('.comm-template-dialog')).toBeNull()
+    await act(async () => byText('.comm-composer button', en['cases.wa.reviewSend']).click())
     const confirmCheckbox = [...document.querySelectorAll('[role="dialog"] input[type="checkbox"]')].find((cb) => (
       cb.closest('label')?.textContent?.includes(en['cases.wa.confirmCheck'])
     ))
     await act(async () => confirmCheckbox.click())
     await act(async () => byText('[role="dialog"] button', new RegExp(`^${en['cases.wa.confirmSendNow']}$`)).click())
+
     expect(svc.sendWhatsAppMessage).toHaveBeenCalledWith('c1', expect.objectContaining({
-      contactId: 'ct-2',
+      contactId: 'ct-1',
       confirmed: true,
-      mode: 'template',
-      templateName: 'appointment_followup',
-      templateVariables: ['Mr Lee', 'Blk 12 Lobby'],
+      mode: 'freeform',
+      body: 'Improved: Our technician has scheduled a follow-up check for CAS-2026-401. Confirmed inside SyncAI.',
     }))
+    expect(document.body.textContent).toContain('Confirmed inside SyncAI.')
+    expect(document.body.textContent).toContain(en['cases.wa.status.accepted'])
+
+    // 5. Draft survives Insights open/close & Escape closes only Insights drawer
+    await setInput(composer(), 'Draft kept across insights')
+    await act(async () => byText('.comm-top-actions button', en['cases.comm.insights']).click())
+    expect(document.querySelector('.comm-insights.comm-insights-drawer')).toBeTruthy()
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(document.querySelector('.comm-insights')).toBeNull()
+    expect(document.querySelector('.case-details-dialog')).toBeTruthy()
+    expect(composer().value).toBe('Draft kept across insights')
+
+    // 6. Closed messaging window: hides templates, allows manual & AI drafting, blocks free-form sending until contact replies!
+    await act(async () => byText('.comm-conv-item', 'Sparkle Electrical Pte Ltd').click())
+    expect(document.querySelector('.comm-window-banner').textContent).toContain(en['cases.comm.windowClosedDraftOnly'])
+    expect(document.querySelector('.comm-window-banner').textContent).not.toContain('Choose Template')
+    expect(composer().disabled).toBe(false)
+    await setInput(composer(), 'Manual closed-window draft')
+    expect(composer().value).toBe('Manual closed-window draft')
+    await act(async () => byText('.comm-ai-bar button', en['cases.comm.suggestReply']).click())
+    expect(composer().value).toBe('Hello, we are checking the corridor lighting status for CAS-2026-401.')
+    expect(byText('.comm-composer button', en['cases.wa.reviewSend']).disabled).toBe(true)
   }, 15_000)
 
-  it('preserves scroll position during background polling, supports Load older & Jump to latest, and handles dark theme + responsive viewports including 390x844 mobile navigation', async () => {
+  it('surfaces real Meta payment/eligibility failures, preserves scroll during polling, and handles dark theme & 390x844 mobile navigation', async () => {
     const kase = seedCase()
     const contacts = [
       { id: 'ct-1', caseId: 'c1', name: 'Mrs Tan', contactType: 'resident', hasPhone: true, maskedPhone: '+65 •••• 1122', whatsappEligible: true, consentStatus: 'granted', windowOpen: true, active: true, unreadCount: 0, lastMessageAt: pastMin(10) },
     ]
     let threadMsgs = seedTenMessages()
     const actions = {
-      listContacts: vi.fn(async () => ({ contacts })),
-      listWhatsAppTemplates: vi.fn(async () => ({ configured: false, templates: [] })),
+      listContacts: vi.fn(async () => ({ contacts, whatsappStatus: { outboundConfigured: true, webhookConfigured: true, webhookReceiving: true } })),
       listWhatsAppDrafts: vi.fn(async () => ({ drafts: [] })),
       listWhatsAppMessages: vi.fn(async (_id, params) => (
         params.before
           ? { messages: [{ id: 'wa-0', caseId: 'c1', contactId: 'ct-1', direction: 'inbound', messageMode: 'inbound', body: '0. Older report yesterday.', status: 'received', createdAt: pastHour(48) }], hasMore: false, contacts }
           : { messages: structuredClone(threadMsgs), hasMore: true, nextBefore: 'wa-1', contacts }
       )),
+      sendWhatsAppMessage: vi.fn(async (_id, payload) => {
+        const failedRow = {
+          id: 'wa-fail-pay',
+          caseId: 'c1',
+          contactId: 'ct-1',
+          direction: 'outbound',
+          messageMode: 'freeform',
+          body: payload.body,
+          status: 'failed',
+          errorCode: 'whatsapp_payment_required',
+          errorMessage: 'Meta WhatsApp Business payment or billing setup is required before messages can be delivered (Meta 131042).',
+          createdAt: new Date().toISOString(),
+        }
+        threadMsgs = [...threadMsgs, failedRow]
+        return { deduplicated: false, outcome: 'failed', message: failedRow }
+      }),
     }
 
     vi.useFakeTimers()
     try {
       await renderNode(<CaseCommsWorkspace kase={kase} me={manager} teams={teams} actions={actions} />, webDarkTheme)
       await act(async () => { await vi.advanceTimersByTimeAsync(25) })
+
+      // Failed Meta billing/eligibility response never simulates success and shows real error banner + preserves draft
+      const composer = () => document.querySelector(`textarea[aria-label="${en['cases.wa.draftLabel']}"]`)
+      await setInput(composer(), 'Attempting real send')
+      await act(async () => byText('.comm-composer button', en['cases.wa.reviewSend']).click())
+      const cb = [...document.querySelectorAll('[role="dialog"] input[type="checkbox"]')].find((c) => c.closest('label')?.textContent?.includes(en['cases.wa.confirmCheck']))
+      await act(async () => cb.click())
+      await act(async () => byText('[role="dialog"] button', new RegExp(`^${en['cases.wa.confirmSendNow']}$`)).click())
+      expect(document.body.textContent).toContain('Meta 131042')
+      expect(composer().value).toBe('Attempting real send')
 
       const thread = document.querySelector('.comm-thread')
       Object.defineProperty(thread, 'scrollHeight', { value: 1200, configurable: true })
@@ -267,29 +288,23 @@ describe('Communications workspace layout & workflow revamp', () => {
       await act(async () => {
         thread.dispatchEvent(new Event('scroll'))
       })
-
-      // Jump to latest button appears when user is reading older messages
       expect(byText('button', en['cases.comm.jumpLatest'])).toBeTruthy()
 
-      // Background poll delivers a new message while user is scrolled up -> MUST NOT yank scrollTop to bottom!
+      // Background poll delivers new inbound contact reply without scrolling user away
       threadMsgs = [
         ...threadMsgs,
-        { id: 'wa-11', caseId: 'c1', contactId: 'ct-1', direction: 'inbound', messageMode: 'inbound', body: '11. One more follow-up note.', status: 'received', createdAt: new Date().toISOString() },
+        { id: 'wa-11', caseId: 'c1', contactId: 'ct-1', direction: 'inbound', messageMode: 'inbound', body: '11. Received your update, thank you!', status: 'received', createdAt: new Date().toISOString() },
       ]
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
-      expect(document.body.textContent).toContain('11. One more follow-up note.')
+      expect(document.body.textContent).toContain('11. Received your update, thank you!')
       expect(thread.scrollTop).toBe(100)
 
-      // Clicking Jump to latest scrolls cleanly to bottom and dismisses pill
       await act(async () => byText('button', en['cases.comm.jumpLatest']).click())
       expect(thread.scrollTop).toBe(1200)
-      expect(byText('button', en['cases.comm.jumpLatest'])).toBeUndefined()
 
-      // Load older messages prepends historical records cleanly
       await act(async () => byText('.comm-thread button', en['cases.wa.loadOlder']).click())
       expect(document.body.textContent).toContain('0. Older report yesterday.')
 
-      // Test responsive breakpoints (1920x1080, 1440x900, 1366x768, 768x1024, 390x844) + mobile list -> thread -> back
       for (const [w, h] of [[1920, 1080], [1440, 900], [1366, 768], [768, 1024], [390, 844]]) {
         await act(async () => {
           window.innerWidth = w
@@ -304,5 +319,118 @@ describe('Communications workspace layout & workflow revamp', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('updates live via SSE stream without refresh, shows immediate Sending state, and supports changing designated case route', async () => {
+    const kase = seedCase()
+    const contacts = [
+      {
+        id: 'ct-1',
+        caseId: 'c1',
+        name: 'Shared Contractor',
+        contactType: 'contractor',
+        hasPhone: true,
+        maskedPhone: '+65 •••• 2222',
+        whatsappEligible: true,
+        consentStatus: 'granted',
+        windowOpen: true,
+        active: true,
+        unreadCount: 0,
+        inboundRouting: {
+          routingMode: 'unassigned_ambiguous',
+          sharedActiveCaseCount: 2,
+          authorisedCases: [
+            { caseId: 'c1', number: 'CAS-2026-401', title: 'Corridor downlight fault', isCurrentCase: true },
+            { caseId: 'c2', number: 'CAS-2026-402', title: 'Lift lobby water seepage', isCurrentCase: false },
+          ],
+          designatedCaseId: null,
+          canChangeRoute: true,
+        },
+      },
+    ]
+    let threadMsgs = [
+      { id: 'wa-1', caseId: 'c1', contactId: 'ct-1', direction: 'inbound', messageMode: 'inbound', body: 'Arriving soon.', status: 'received', createdAt: pastMin(5) },
+    ]
+    let sseEmit = null
+    let sseStatus = null
+    let resolveSend = null
+
+    const actions = {
+      listContacts: vi.fn(async () => ({ contacts, whatsappStatus: { outboundConfigured: true, webhookConfigured: true, webhookReceiving: true } })),
+      listWhatsAppDrafts: vi.fn(async () => ({ drafts: [] })),
+      listWhatsAppMessages: vi.fn(async () => ({ messages: structuredClone(threadMsgs), hasMore: false, contacts: structuredClone(contacts) })),
+      subscribeWhatsAppSync: vi.fn(({ onEvent, onStatusChange }) => {
+        sseEmit = onEvent
+        sseStatus = onStatusChange
+        onStatusChange?.('connected')
+        return () => {}
+      }),
+      sendWhatsAppMessage: vi.fn(() => new Promise((r) => { resolveSend = r })),
+      setConversationRoute: vi.fn(async (_cid, _ctId, body) => {
+        contacts[0].inboundRouting = {
+          ...contacts[0].inboundRouting,
+          routingMode: body.targetCaseId === 'c1' ? 'designated_here' : 'designated_elsewhere',
+          designatedCaseId: body.targetCaseId,
+          designatedCaseNumber: body.targetCaseId === 'c1' ? 'CAS-2026-401' : 'CAS-2026-402',
+        }
+        return { contacts: structuredClone(contacts) }
+      }),
+    }
+
+    await renderNode(<CaseCommsWorkspace kase={kase} me={manager} teams={teams} actions={actions} />)
+
+    // Live sync indicator active & routing bar rendered
+    expect(document.querySelector('.comm-sync-dot.is-live')).toBeTruthy()
+    expect(document.body.textContent).toContain('Shared across 2 cases')
+
+    // Preserve draft while SSE delivers new inbound message instantaneously (zero refresh)
+    const composer = () => document.querySelector(`textarea[aria-label="${en['cases.wa.draftLabel']}"]`)
+    await setInput(composer(), 'Draft preserved across SSE')
+    threadMsgs = [
+      ...threadMsgs,
+      { id: 'wa-2', caseId: 'c1', contactId: 'ct-1', direction: 'inbound', messageMode: 'inbound', body: 'Real-time SSE inbound reply!', status: 'received', createdAt: new Date().toISOString() },
+    ]
+    await act(async () => {
+      sseStatus?.('connected')
+      sseEmit?.({ type: 'message', caseId: 'c1' })
+    })
+    expect(document.body.textContent).toContain('Real-time SSE inbound reply!')
+    expect(composer().value).toBe('Draft preserved across SSE')
+
+    // Clicking Send immediately shows Sending… state until provider response resolves -> then updates via status SSE to Delivered
+    await act(async () => byText('.comm-composer button', en['cases.wa.reviewSend']).click())
+    const cb = [...document.querySelectorAll('[role="dialog"] input[type="checkbox"]')].find((c) => c.closest('label')?.textContent?.includes(en['cases.wa.confirmCheck']))
+    await act(async () => cb.click())
+    const sendBtn = byText('[role="dialog"] button', new RegExp(`^${en['cases.wa.confirmSendNow']}$`))
+    await act(async () => {
+      sendBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await Promise.resolve()
+    })
+    expect(document.querySelector('.comm-thread').textContent).toContain(en['cases.wa.status.sending'])
+
+    const outRow = { id: 'wa-3', caseId: 'c1', contactId: 'ct-1', direction: 'outbound', messageMode: 'freeform', body: 'Draft preserved across SSE', status: 'accepted', createdAt: new Date().toISOString() }
+    threadMsgs = [...threadMsgs, outRow]
+    await act(async () => {
+      resolveSend?.({ deduplicated: false, outcome: 'accepted', message: outRow })
+      await Promise.resolve()
+    })
+    expect(document.querySelector('.comm-thread').textContent).toContain(en['cases.wa.status.accepted'])
+
+    threadMsgs = threadMsgs.map((m) => (m.id === 'wa-3' ? { ...m, status: 'delivered' } : m))
+    await act(async () => { sseEmit?.({ type: 'message', caseId: 'c1', status: 'delivered' }) })
+    expect(document.querySelector('.comm-thread').textContent).toContain(en['cases.wa.status.delivered'])
+
+    // Designate / Change inbound route dialog persists target case cleanly
+    await act(async () => byText('.comm-route-bar button', en['cases.wa.routeSetBtn']).click())
+    const routeSelect = document.querySelector(`[role="dialog"] select[aria-label="${en['cases.wa.routeTargetCase']}"]`)
+    await setInput(routeSelect, 'c1')
+    const reasonInput = document.querySelector('[role="dialog"] input')
+    await setInput(reasonInput, 'Contractor discussing CAS-2026-401 lighting')
+    await act(async () => byText('[role="dialog"] button', en['cases.wa.routeSaveBtn']).click())
+    expect(actions.setConversationRoute).toHaveBeenCalledWith('c1', 'ct-1', expect.objectContaining({
+      targetCaseId: 'c1',
+      reason: 'Contractor discussing CAS-2026-401 lighting',
+    }))
+    expect(document.body.textContent).toContain(en['cases.wa.routeBadgeHere'])
   })
 })

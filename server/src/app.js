@@ -94,6 +94,7 @@ const ALLOWED_METHODS = {
   '/cases/:id/contacts/:contactId/phone': ['POST'],
   '/cases/:id/contacts/:contactId/deactivate': ['POST'],
   '/cases/:id/contacts/:contactId/reactivate': ['POST'],
+  '/cases/:id/contacts/:contactId/route': ['POST'],
   '/cases/:id/whatsapp/messages': ['GET'],
   '/cases/:id/whatsapp/drafts': ['GET'],
   '/cases/:id/whatsapp/drafts/:contactId': ['PUT', 'DELETE'],
@@ -114,7 +115,9 @@ const ALLOWED_METHODS = {
   '/case-intake': ['GET'],
   '/case-intake/:id': ['GET'],
   '/whatsapp/status': ['GET'],
+  '/whatsapp/stream': ['GET'],
   '/whatsapp/unmatched': ['GET'],
+  '/whatsapp/unmatched/assign': ['POST'],
   '/whatsapp/unmatched/:messageId/assign': ['POST'],
   '/webhooks/whatsapp': ['GET', 'POST'],
   '/notifications': ['GET'],
@@ -126,7 +129,7 @@ const ALLOWED_METHODS = {
 // `cases` is the Case Action Centre store (see cases.js); without one the case routes answer 503.
 // `assistant` answers Ask SyncAI questions (see assistant.js); without one the route answers 503.
 export function createApp({ verifyToken, users, duties, cases = null, emailIntake = null, emailIntakePerMinute,
-  requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30, whatsapp = null, whatsappPerWindow = 60 }) {
+  requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30, whatsapp = null, whatsappPerWindow = 60, whatsappSync = null }) {
   const app = express()
   const planningAdvisor = createPlanningAdvisor({ assistant })
   const planningAiLimit = rateLimit({
@@ -686,9 +689,17 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   api.get('/whatsapp/status', authenticate, allow('manager', 'member'), (_req, res) => {
     res.json(whatsapp ? whatsapp.getPublicStatus() : defaultWhatsappStatus)
   })
+  api.get('/whatsapp/stream', authenticate, allow('manager', 'member'), (req, res) => {
+    if (!whatsappSync || !cases) return fail(res, 503, 'Live WhatsApp stream is not available.')
+    return whatsappSync.subscribe(req, res)
+  })
   api.get('/whatsapp/unmatched', authenticate, allow('manager', 'member'), async (req, res) => {
     if (!cases) return fail(res, 503, 'The case service is not available.')
     res.json(await cases.listUnmatchedMessages(req.user))
+  })
+  api.post('/whatsapp/unmatched/assign', authenticate, allow('manager', 'member'), async (req, res) => {
+    if (!cases) return fail(res, 503, 'The case service is not available.')
+    res.json(await cases.assignUnmatchedConversation(req.user, req.body))
   })
   api.post('/whatsapp/unmatched/:messageId/assign', authenticate, allow('manager', 'member'), async (req, res) => {
     if (!cases) return fail(res, 503, 'The case service is not available.')
@@ -712,6 +723,9 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   })
   api.post('/cases/:id/contacts/:contactId/reactivate', ...caseAccess, async (req, res) => {
     res.json(await cases.reactivateContact(req.user, req.params.id, req.params.contactId, req.body))
+  })
+  api.post('/cases/:id/contacts/:contactId/route', ...caseAccess, async (req, res) => {
+    res.json(await cases.setConversationRoute(req.user, req.params.id, req.params.contactId, req.body))
   })
 
   api.get('/cases/:id/whatsapp/messages', ...caseAccess, async (req, res) => {

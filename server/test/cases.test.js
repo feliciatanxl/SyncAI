@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { after, before, beforeEach, describe, test } from 'node:test'
 import { createApp } from '../src/app.js'
 import { createAssistant } from '../src/assistant.js'
-import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4, createCaseStore } from '../src/cases.js'
+import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4, CASE_SCHEMA_V7, CASE_SCHEMA_V8, createCaseStore } from '../src/cases.js'
 import {
   CASE_EMAIL_INTAKE_FOUNDATION_SQL, PLANNING_DUTY_CASE_LINK_SQL,
   createPool, createUserStore, getMigrationStatus, migrate, MIGRATIONS, verifySchema,
@@ -141,7 +141,7 @@ describe('Case API (PostgreSQL)', { skip }, () => {
   test('migrations are recorded once and re-running them changes nothing', async () => {
     const res = await migrate(pool)
     assert.deepEqual(res.applied, [])
-    assert.equal(res.skipped.length, 7)
+    assert.equal(res.skipped.length, 8)
     assert.deepEqual(await q('SELECT version, name FROM schema_migrations ORDER BY version'), MIGRATIONS.map(({ version, name }) => ({ version, name })))
     assert.deepEqual(MIGRATIONS.map(({ version, name }) => ({ version, name })), [
       { version: 1, name: 'case_action_centre_v1' },
@@ -151,19 +151,21 @@ describe('Case API (PostgreSQL)', { skip }, () => {
       { version: 5, name: 'planning_duty_case_link' },
       { version: 6, name: 'case_email_intake_foundation' },
       { version: 7, name: 'case_action_centre_v3_complete_crud' },
+      { version: 8, name: 'whatsapp_persistent_conversation_routing' },
     ])
     assert.equal((await q('SELECT count(*)::int AS n FROM users'))[0].n, 9)
 
-    // Verify all required V7 schema objects and V6 intake tables physically exist
+    // Verify all required V7/V8 schema objects and V6 intake tables physically exist
     const requiredObjs = await q(`
       SELECT
         to_regclass('public.case_evidence_revisions') IS NOT NULL AS ev_rev,
         to_regclass('public.case_event_revisions') IS NOT NULL AS event_rev,
         to_regclass('public.case_whatsapp_drafts') IS NOT NULL AS wa_drafts,
+        to_regclass('public.whatsapp_conversation_routes') IS NOT NULL AS wa_routes,
         to_regclass('public.case_email_intake') IS NOT NULL AS email_intake,
         to_regclass('public.case_email_intake_audit') IS NOT NULL AS email_audit
     `)
-    assert.deepEqual(requiredObjs[0], { ev_rev: true, event_rev: true, wa_drafts: true, email_intake: true, email_audit: true })
+    assert.deepEqual(requiredObjs[0], { ev_rev: true, event_rev: true, wa_drafts: true, wa_routes: true, email_intake: true, email_audit: true })
     const cols = await q(`
       SELECT table_name || '.' || column_name AS col
       FROM information_schema.columns
@@ -1022,7 +1024,7 @@ describe('Case API (PostgreSQL)', { skip }, () => {
         added_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (team_id, user_id)
       );
       CREATE TABLE duties (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title TEXT NOT NULL, duration_minutes INTEGER NOT NULL DEFAULT 30, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
       );
       CREATE TABLE schema_migrations (
         version INT PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -1053,16 +1055,22 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     const evId = (await q(`INSERT INTO case_evidence (case_id, title, file_name, status, uploaded_by) VALUES ($1, 'Legacy Photo', 'legacy.png', 'verified', 'User') RETURNING id`, [cId]))[0].id
     await q(`INSERT INTO case_evidence_files (evidence_id, content_type, size_bytes, sha256, data) VALUES ($1, 'image/png', 4, 'abcd', '\\x89504e47'::bytea)`, [evId])
 
-    // Verify status detects pending V7 with ZERO conflicts before migrating
+    // Verify status detects pending V7 + V8 with ZERO conflicts before migrating
     const preStatus = await getMigrationStatus(pool)
     assert.deepEqual(preStatus.conflicts, [])
-    assert.deepEqual(preStatus.pending, [{ version: 7, name: 'case_action_centre_v3_complete_crud' }])
-    await assert.rejects(verifySchema(pool), /Pending migrations: 7 case_action_centre_v3_complete_crud/)
+    assert.deepEqual(preStatus.pending, [
+      { version: 7, name: 'case_action_centre_v3_complete_crud' },
+      { version: 8, name: 'whatsapp_persistent_conversation_routing' },
+    ])
+    await assert.rejects(verifySchema(pool), /Pending migrations: 7 case_action_centre_v3_complete_crud, 8 whatsapp_persistent_conversation_routing/)
 
-    // Apply upgrade: skips V1..V6, applies ONLY V7 cleanly
+    // Apply upgrade: skips V1..V6, applies V7 + V8 cleanly
     const res = await migrate(pool, { maxRetries: 1 })
     assert.equal(res.skipped.length, 6)
-    assert.deepEqual(res.applied, [{ version: 7, name: 'case_action_centre_v3_complete_crud' }])
+    assert.deepEqual(res.applied, [
+      { version: 7, name: 'case_action_centre_v3_complete_crud' },
+      { version: 8, name: 'whatsapp_persistent_conversation_routing' },
+    ])
     await verifySchema(pool)
 
     // Existing records across planning, email intake & cases survive, and legacy evidence backfills to rev 1
@@ -1076,6 +1084,165 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     await assert.rejects(migrate(pool, { maxRetries: 1 }), /Migration version conflict detected: version 5/)
     await pool.query(`UPDATE schema_migrations SET name = 'planning_duty_case_link' WHERE version = 5`)
     await verifySchema(pool)
+  })
+
+  test('upgrades an existing V7 PostgreSQL database cleanly to V8 preserving cases, contacts, WhatsApp messages and audit records idempotently', async () => {
+    await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public')
+
+    // Recreate an exact Railway V7 database state with existing operational data before V8 runs
+    await pool.query(`
+      CREATE TABLE users (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id TEXT NOT NULL, object_id TEXT NOT NULL,
+        email TEXT, display_name TEXT, role TEXT NOT NULL DEFAULT 'member', status TEXT NOT NULL DEFAULT 'pending',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        last_active_at TIMESTAMPTZ, UNIQUE (tenant_id, object_id)
+      );
+      CREATE TABLE activity (
+        id BIGSERIAL PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        actor_id UUID REFERENCES users (id) ON DELETE SET NULL, action TEXT NOT NULL,
+        target_id UUID REFERENCES users (id) ON DELETE SET NULL, details JSONB NOT NULL DEFAULT '{}'
+      );
+      CREATE TABLE teams (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(), name TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(), created_by UUID REFERENCES users (id) ON DELETE SET NULL
+      );
+      CREATE TABLE team_memberships (
+        team_id UUID NOT NULL REFERENCES teams (id) ON DELETE CASCADE,
+        user_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('manager', 'member')),
+        added_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (team_id, user_id)
+      );
+      CREATE TABLE duties (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title TEXT NOT NULL, duration_minutes INTEGER NOT NULL DEFAULT 30, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE TABLE schema_migrations (
+        version INT PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+    `)
+    await pool.query(CASE_SCHEMA)
+    await pool.query('ALTER TABLE activity ADD COLUMN IF NOT EXISTS event_id UUID; CREATE UNIQUE INDEX IF NOT EXISTS activity_event_once ON activity (actor_id, action, event_id)')
+    await pool.query(CASE_SCHEMA_V2)
+    await pool.query(CASE_SCHEMA_V4)
+    await pool.query(PLANNING_DUTY_CASE_LINK_SQL)
+    await pool.query(CASE_EMAIL_INTAKE_FOUNDATION_SQL)
+    await pool.query(CASE_SCHEMA_V7)
+    await pool.query(`
+      INSERT INTO schema_migrations (version, name) VALUES
+        (1, 'case_action_centre_v1'),
+        (2, 'activity_event_idempotency'),
+        (3, 'case_action_centre_v2_crud'),
+        (4, 'whatsapp_communication_intelligence'),
+        (5, 'planning_duty_case_link'),
+        (6, 'case_email_intake_foundation'),
+        (7, 'case_action_centre_v3_complete_crud')
+    `)
+
+    // Seed pre-V8 operational records: users, cases, contacts, WhatsApp messages (matched & unmatched), webhook events, drafts, and audit logs
+    const mgrId = (await q(`INSERT INTO users (tenant_id, object_id, email, display_name, role, status) VALUES ('t', 'v7-mgr', 'mgr@test', 'Manager V7', 'manager', 'active') RETURNING id`))[0].id
+    const tmId = (await q(`INSERT INTO teams (name) VALUES ('V7 Ops Team') RETURNING id`))[0].id
+    await q(`INSERT INTO team_memberships (team_id, user_id, kind) VALUES ($1, $2, 'manager')`, [tmId, mgrId])
+    const activeCaseId = (await q(`
+      INSERT INTO cases (number, team_id, owner_id, title, urgency, stage)
+      VALUES ('CAS-V7-1', $1, $2, 'Active water leak case', 'high', 'in_progress') RETURNING id
+    `, [tmId, mgrId]))[0].id
+    const cancelledCaseId = (await q(`
+      INSERT INTO cases (number, team_id, owner_id, title, urgency, stage, cancelled_at, cancelled_by, cancel_reason, pre_cancel_stage)
+      VALUES ('CAS-V7-2', $1, $2, 'Duplicate leak report', 'medium', 'cancelled', now(), $2, 'Merged duplicate', 'open') RETURNING id
+    `, [tmId, mgrId]))[0].id
+    const contactId = (await q(`
+      INSERT INTO case_contacts (case_id, name, contact_type, phone_e164, whatsapp_eligible, consent_status, active)
+      VALUES ($1, 'Mdm Tan', 'resident', '+6591112222', true, 'granted', true) RETURNING id
+    `, [activeCaseId]))[0].id
+    const msgOutId = (await q(`
+      INSERT INTO case_whatsapp_messages (case_id, contact_id, direction, message_mode, body, status, match_status, provider_message_id, to_phone_e164, sender_user_id, sender_label)
+      VALUES ($1, $2, 'outbound', 'freeform', 'Plumber dispatched at 2pm', 'delivered', 'matched', 'wamid.pre_v8_out', '+6591112222', $3, 'Manager V7') RETURNING id
+    `, [activeCaseId, contactId, mgrId]))[0].id
+    const msgInId = (await q(`
+      INSERT INTO case_whatsapp_messages (case_id, contact_id, direction, message_mode, body, status, match_status, provider_message_id, from_phone_e164)
+      VALUES ($1, $2, 'inbound', 'inbound', 'Thank you officer', 'received', 'matched', 'wamid.pre_v8_in', '+6591112222') RETURNING id
+    `, [activeCaseId, contactId]))[0].id
+    const msgUnmatchedId = (await q(`
+      INSERT INTO case_whatsapp_messages (case_id, contact_id, direction, message_mode, body, status, match_status, candidate_case_ids, provider_message_id, from_phone_e164)
+      VALUES (NULL, NULL, 'inbound', 'inbound', 'Which block is this?', 'received', 'unmatched', ARRAY[$1::uuid], 'wamid.pre_v8_unmatched', '+6593334444') RETURNING id
+    `, [activeCaseId]))[0].id
+    await q(`
+      INSERT INTO case_whatsapp_drafts (case_id, contact_id, mode, body, updated_by, updated_by_label)
+      VALUES ($1, $2, 'freeform', 'Saved draft text before V8', $3, 'Manager V7')
+    `, [activeCaseId, contactId, mgrId])
+    await q(`
+      INSERT INTO whatsapp_webhook_events (dedup_key, event_type, provider_message_id, processing_status)
+      VALUES ('pre_v8_evt', 'message', 'wamid.pre_v8_in', 'processed')
+    `)
+    await q(`
+      INSERT INTO case_history (case_id, actor_id, actor_label, action, field, before_value, after_value, reason)
+      VALUES ($1, $2, 'Manager V7', 'case_created', 'stage', NULL, 'in_progress', 'Initial pre-V8 audit')
+    `, [activeCaseId, mgrId])
+    await q(`
+      INSERT INTO activity (actor_id, action, target_id, details)
+      VALUES ($1, 'case_whatsapp_sent', $1, '{"caseNumber":"CAS-V7-1"}'::jsonb)
+    `, [mgrId])
+
+    // Before V8: getMigrationStatus reports only V8 pending with zero conflicts, and verifySchema rejects cleanly
+    const preStatus = await getMigrationStatus(pool)
+    assert.deepEqual(preStatus.conflicts, [])
+    assert.equal(preStatus.applied.length, 7)
+    assert.deepEqual(preStatus.pending, [{ version: 8, name: 'whatsapp_persistent_conversation_routing' }])
+    await assert.rejects(
+      verifySchema(pool),
+      /Missing: whatsapp_conversation_routes, case_whatsapp_messages\.business_phone_number_id, case_whatsapp_messages\.business_phone_e164\. Pending migrations: 8 whatsapp_persistent_conversation_routing/,
+    )
+
+    // Upgrade V7 -> V8
+    const firstRun = await migrate(pool, { maxRetries: 1 })
+    assert.equal(firstRun.skipped.length, 7)
+    assert.deepEqual(firstRun.applied, [{ version: 8, name: 'whatsapp_persistent_conversation_routing' }])
+    await verifySchema(pool)
+
+    // Verify all seeded pre-V8 records survived intact + default V8 columns backfilled safely
+    assert.equal((await q(`SELECT count(*)::int AS n FROM cases`))[0].n, 2)
+    assert.equal((await q(`SELECT stage, cancel_reason FROM cases WHERE id = $1`, [cancelledCaseId]))[0].cancel_reason, 'Merged duplicate')
+    assert.deepEqual(
+      (await q(`SELECT name, phone_e164, consent_status, whatsapp_eligible, active FROM case_contacts WHERE id = $1`, [contactId]))[0],
+      { name: 'Mdm Tan', phone_e164: '+6591112222', consent_status: 'granted', whatsapp_eligible: true, active: true },
+    )
+    const preservedMsgs = await q(`
+      SELECT id, case_id, body, status, match_status, candidate_case_ids, business_phone_number_id, business_phone_e164
+      FROM case_whatsapp_messages ORDER BY created_at, id
+    `)
+    assert.equal(preservedMsgs.length, 3)
+    const byId = new Map(preservedMsgs.map((r) => [r.id, r]))
+    assert.equal(byId.get(msgOutId).body, 'Plumber dispatched at 2pm')
+    assert.equal(byId.get(msgOutId).business_phone_number_id, 'default')
+    assert.equal(byId.get(msgOutId).business_phone_e164, null)
+    assert.equal(byId.get(msgInId).status, 'received')
+    assert.equal(byId.get(msgUnmatchedId).match_status, 'unmatched')
+    assert.deepEqual(byId.get(msgUnmatchedId).candidate_case_ids, [activeCaseId])
+    assert.equal((await q(`SELECT body FROM case_whatsapp_drafts WHERE case_id = $1`, [activeCaseId]))[0].body, 'Saved draft text before V8')
+    assert.equal((await q(`SELECT processing_status FROM whatsapp_webhook_events WHERE dedup_key = 'pre_v8_evt'`))[0].processing_status, 'processed')
+    assert.equal((await q(`SELECT reason FROM case_history WHERE case_id = $1`, [activeCaseId]))[0].reason, 'Initial pre-V8 audit')
+    assert.equal((await q(`SELECT action FROM activity WHERE actor_id = $1`, [mgrId]))[0].action, 'case_whatsapp_sent')
+
+    // Verify trigger & routing table exist and work cleanly
+    const [triggerRow] = await q(`
+      SELECT t.tgname FROM pg_trigger t
+      WHERE t.tgrelid = 'case_whatsapp_messages'::regclass AND t.tgname = 'trg_case_whatsapp_messages_notify' AND NOT t.tgisinternal
+    `)
+    assert.equal(triggerRow.tgname, 'trg_case_whatsapp_messages_notify')
+    await q(`
+      INSERT INTO whatsapp_conversation_routes (sender_phone_e164, business_phone_number_id, case_id, contact_id, assigned_by)
+      VALUES ('+6591112222', 'default', $1, $2, $3)
+    `, [activeCaseId, contactId, mgrId])
+
+    // Verify subsequent runs are strictly idempotent (zero re-applied migrations, direct V8 SQL re-runnable, zero data mutation)
+    const secondRun = await migrate(pool, { maxRetries: 1 })
+    assert.deepEqual(secondRun.applied, [])
+    assert.equal(secondRun.skipped.length, 8)
+    await pool.query(CASE_SCHEMA_V8)
+    await verifySchema(pool)
+    assert.equal((await q(`SELECT count(*)::int AS n FROM case_whatsapp_messages`))[0].n, 3)
+    assert.equal((await q(`SELECT count(*)::int AS n FROM case_history`))[0].n, 1)
+    assert.equal((await q(`SELECT count(*)::int AS n FROM activity`))[0].n, 1)
+    assert.equal((await q(`SELECT count(*)::int AS n FROM whatsapp_conversation_routes`))[0].n, 1)
   })
 })
 

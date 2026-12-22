@@ -9,7 +9,7 @@ import {
 } from '@fluentui/react-components'
 import {
   Add16Regular, ArrowDown16Regular, ArrowLeft16Regular, Chat16Regular, Checkmark12Regular, Checkmark16Regular,
-  CheckmarkCircle16Regular, Clock16Regular, Copy16Regular, Delete16Regular, Dismiss16Regular,
+  CheckmarkCircle16Regular, Clock16Regular, Delete16Regular, Dismiss16Regular,
   DocumentText16Regular, Edit16Regular, Eye16Regular, EyeOff16Regular, History16Regular, Info16Regular,
   MoreHorizontal16Regular, Options16Regular, PanelLeftContract16Regular, PanelLeftExpand16Regular, People16Regular,
   PersonAdd16Regular, Search16Regular, Send16Regular, Settings16Regular, Shield16Regular, Sparkle16Regular,
@@ -21,6 +21,8 @@ import { activeBlockers, activeCheckpoints, caseStage, detectFollowUps, extractT
 import { StageBadge, UrgencyBadge } from './CaseViews.jsx'
 
 const MAX_CONTEXT_MSGS = 5
+// Current MVP uses direct in-app free-form replies inside active messaging windows; template UI stays hidden for future reuse.
+const SHOW_WHATSAPP_TEMPLATES = false
 const COMM_CHANNELS = ['Phone', 'Email', 'SMS', 'In person', 'WhatsApp (manual)', 'Teams (manual)', 'Telegram (manual)']
 const COMM_OUTCOMES = ['', 'Connected', 'No answer', 'Left message', 'Confirmed', 'Pending reply', 'Escalated']
 const COUNTRY_CODES = ['+65', '+60', '+62', '+44', '+61', '+1']
@@ -70,6 +72,15 @@ const EMPTY_DRAFT_STATE = () => ({
   sendConfirmed: false,
   requestId: randomRequestId(),
 })
+
+function mergeThreadMessages(existing = [], incoming = []) {
+  if (!existing.length) return incoming
+  if (!incoming.length) return existing
+  const byId = new Map()
+  for (const m of existing) byId.set(m.id, m)
+  for (const m of incoming) byId.set(m.id, m)
+  return [...byId.values()].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt) || String(a.id).localeCompare(String(b.id)))
+}
 
 const roleLabel = (contactType, t) => (contactType === 'operational'
   ? t('cases.comm.staffRole')
@@ -139,8 +150,22 @@ const classifyWaError = (msgOrStatus, t) => {
   const code = String(msgOrStatus?.errorCode || msgOrStatus?.lastErrorCode || '').toLowerCase()
   const raw = String(msgOrStatus?.errorMessage || '').toLowerCase()
   if (code === 'whatsapp_not_configured' || code === 'not_configured') return t('cases.wa.errorNotConfigured')
-  if (code === 'auth_failed' || code === 'oauth_error' || /\b(190|token|unauthori|auth)\b/.test(raw)) return t('cases.wa.errorAuthFailed')
-  if (code === 'rate_limited' || /\b(rate limit|130429|131056|too many requests)\b/.test(raw)) return t('cases.wa.errorRateLimited')
+  if (code === 'whatsapp_payment_required' || code === '131042' || /\b(131042|payment|billing)\b/.test(raw)) {
+    return msgOrStatus?.errorMessage || t('cases.wa.errorPaymentRequired')
+  }
+  if (code === 'whatsapp_business_ineligible' || code === '131031' || /\b(131031|eligib|locked|suspended|restricted)\b/.test(raw)) {
+    return msgOrStatus?.errorMessage || t('cases.wa.errorBusinessIneligible')
+  }
+  if (code === 'recipient_not_allowlisted') return msgOrStatus?.errorMessage || t('cases.wa.errorAllowlist')
+  if (code === 'window_closed' || code === '131047' || /\b(131047|re-engagement)\b/.test(raw)) {
+    return msgOrStatus?.errorMessage || t('cases.wa.errorWindowClosed')
+  }
+  if (code === 'auth_failed' || code === 'whatsapp_auth_expired' || code === 'oauth_error' || /\b(190|token|unauthori|auth)\b/.test(raw)) {
+    return t('cases.wa.errorAuthFailed')
+  }
+  if (code === 'rate_limited' || code === 'whatsapp_rate_limited' || /\b(rate limit|130429|131056|too many requests)\b/.test(raw)) {
+    return t('cases.wa.errorRateLimited')
+  }
   if (code === 'provider_unavailable' || /\b(unavailable|503|502|504|timeout)\b/.test(raw)) return t('cases.wa.errorProviderUnavailable')
   return msgOrStatus?.errorMessage || ''
 }
@@ -172,10 +197,11 @@ function getAvailabilityInfo({ contact, waStatus, sendMode, hasTemplate, locked,
     const reason = t('cases.wa.errorAuthFailed')
     return { tone: 'danger', text: reason, canSend: false, disabledReason: reason }
   }
+  const closedText = SHOW_WHATSAPP_TEMPLATES ? t('cases.comm.availTemplateOnly') : t('cases.comm.availWaitingInbound')
   const availText = contact.windowOpen
     ? (contact.windowOpenUntil ? t('cases.comm.availUntil', { time: fmtSgFull(contact.windowOpenUntil, locale) }) : t('cases.comm.availCanReply'))
-    : t('cases.comm.availTemplateOnly')
-  if (sendMode === 'template') {
+    : closedText
+  if (SHOW_WHATSAPP_TEMPLATES && sendMode === 'template') {
     const ok = hasTemplate && draftText.trim().length > 0
     return {
       tone: contact.windowOpen ? 'success' : 'warning',
@@ -185,7 +211,7 @@ function getAvailabilityInfo({ contact, waStatus, sendMode, hasTemplate, locked,
     }
   }
   if (!contact.windowOpen) {
-    return { tone: 'warning', text: availText, canSend: false, disabledReason: t('cases.comm.availTemplateOnly') }
+    return { tone: 'warning', text: availText, canSend: false, disabledReason: closedText }
   }
   return {
     tone: 'success',
@@ -266,6 +292,14 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
   const [sendBusy, setSendBusy] = useState(false)
   const [sendError, setSendError] = useState(null)
   const [sendNotice, setSendNotice] = useState(null)
+  const [optimisticSending, setOptimisticSending] = useState(null)
+  const [sseState, setSseState] = useState('idle')
+  const [routeDialogOpen, setRouteDialogOpen] = useState(false)
+  const [routeTargetCaseId, setRouteTargetCaseId] = useState('')
+  const [routeReason, setRouteReason] = useState('')
+  const [routeBusy, setRouteBusy] = useState(false)
+  const [routeError, setRouteError] = useState(null)
+  const [routeNotice, setRouteNotice] = useState(null)
   const [retryTargetMsg, setRetryTargetMsg] = useState(null)
   const [retryRequestId, setRetryRequestId] = useState('')
   const [retryBusy, setRetryBusy] = useState(false)
@@ -310,6 +344,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
   const nearBottomRef = useRef(true)
   const scrollRafRef = useRef(0)
   const lastSavedSigRef = useRef({})
+  const pollFnRef = useRef(null)
 
   const selectedContact = contacts.find((c) => c.id === selectedContactId) ?? contacts[0] ?? null
   useEffect(() => {
@@ -322,7 +357,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
       ...EMPTY_DRAFT_STATE(),
       lang: preferredLangByContact[selectedContact.id] || 'auto',
       ...(rawDraftState ?? {}),
-      sendMode: rawDraftState?.sendMode || 'freeform',
+      sendMode: SHOW_WHATSAPP_TEMPLATES ? (rawDraftState?.sendMode || 'freeform') : 'freeform',
     }
     : { ...EMPTY_DRAFT_STATE(), sendMode: 'freeform' }
 
@@ -386,7 +421,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
     } finally {
       if (!silent && !signal?.aborted) setContactsLoading(false)
     }
-    if (!silent && actions?.listWhatsAppTemplates) {
+    if (SHOW_WHATSAPP_TEMPLATES && !silent && actions?.listWhatsAppTemplates) {
       actions.listWhatsAppTemplates(kase.id, false, signal ? { signal } : undefined).then((res) => {
         if (signal?.aborted) return
         setTemplatesConfigured(Boolean(res?.configured))
@@ -468,7 +503,11 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
       }, signal ? { signal } : undefined)
       if (signal?.aborted || seq !== threadSeqRef.current) return
       const rows = res?.messages ?? []
-      setWaMessages((prev) => (append ? [...rows, ...prev] : rows))
+      setWaMessages((prev) => {
+        if (append) return mergeThreadMessages(rows, prev)
+        if (silent) return mergeThreadMessages(prev, rows)
+        return rows
+      })
       setWaHasMore(Boolean(res?.hasMore))
       setWaNextBefore(res?.nextBefore ?? null)
       if (res?.contacts) setContacts(res.contacts)
@@ -497,7 +536,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
           el.scrollTop = prevScrollTop
           const dist = el.scrollHeight - el.scrollTop - el.clientHeight
           nearBottomRef.current = dist < 90
-          setShowJumpLatest(dist > 140)
+          setShowJumpLatest(dist > 140 || rows.length > 0)
         })
       }
     } catch (err) {
@@ -524,7 +563,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
     return undefined
   }, [kase.id, selectedContact?.id, loadThread])
 
-  // Controlled live polling while Communications -> Conversations is visible, without touching drafts or resetting scroll.
+  // Controlled live sync (SSE stream + safety background polling) while Conversations is visible, without touching drafts or resetting scroll.
   useEffect(() => {
     if (subtab !== 'conversations' || !actions?.listWhatsAppMessages) return undefined
     const poll = async () => {
@@ -539,18 +578,40 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
         pollInFlightRef.current = false
       }
     }
+    pollFnRef.current = poll
     const onFocusOrVisible = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') poll()
     }
-    const timer = setInterval(poll, 10_000)
+    const timer = setInterval(poll, sseState === 'connected' ? 25_000 : 10_000)
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onFocusOrVisible)
     if (typeof window !== 'undefined') window.addEventListener('focus', onFocusOrVisible)
     return () => {
+      if (pollFnRef.current === poll) pollFnRef.current = null
       clearInterval(timer)
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onFocusOrVisible)
       if (typeof window !== 'undefined') window.removeEventListener('focus', onFocusOrVisible)
     }
-  }, [subtab, actions?.listWhatsAppMessages, loadThread, loadContactsAndTemplates])
+  }, [subtab, sseState, actions?.listWhatsAppMessages, loadThread, loadContactsAndTemplates])
+
+  const subscribeSseFn = actions?.subscribeWhatsAppSync
+  useEffect(() => {
+    if (subtab !== 'conversations' || typeof subscribeSseFn !== 'function') return undefined
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null
+    const stop = subscribeSseFn({
+      signal: ctrl?.signal,
+      onStatusChange: (status) => setSseState(status || 'idle'),
+      onEvent: (ev) => {
+        if (!ev || ev.caseId === kase.id || ev.type === 'unmatched') {
+          pollFnRef.current?.()
+        }
+      },
+    })
+    return () => {
+      ctrl?.abort()
+      stop?.()
+      setSseState('idle')
+    }
+  }, [subtab, kase.id, subscribeSseFn])
 
   const handleThreadScroll = useCallback(() => {
     const el = threadRef.current
@@ -606,7 +667,12 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
 
   const displayedWaMessages = useMemo(() => {
     const q = threadSearch.trim().toLowerCase()
-    return waMessages.filter((m) => {
+    const baseList = optimisticSending &&
+      selectedContact?.id === optimisticSending.contactId &&
+      !waMessages.some((m) => m.clientRequestId && m.clientRequestId === optimisticSending.clientRequestId)
+      ? [...waMessages, optimisticSending]
+      : waMessages
+    return baseList.filter((m) => {
       if (threadFilter === 'inbound' && m.direction !== 'inbound') return false
       if (threadFilter === 'outbound' && m.direction !== 'outbound') return false
       if (threadFilter === 'failed_or_unknown' && !['failed', 'delivery_unknown'].includes(m.status)) return false
@@ -618,7 +684,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
         (m.errorMessage || '').toLowerCase().includes(q)
       )
     })
-  }, [waMessages, threadSearch, threadFilter])
+  }, [waMessages, optimisticSending, selectedContact?.id, threadSearch, threadFilter])
 
   const totalUnread = contacts.reduce((sum, c) => sum + (c.unreadCount || 0), 0)
   const activeTemplate = currentDraftState.templateName
@@ -854,6 +920,20 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
     setSendBusy(true)
     setSendError(null)
     setSendNotice(null)
+    setOptimisticSending({
+      id: `sending-${ds.requestId}`,
+      caseId: kase.id,
+      contactId: targetContactId,
+      direction: 'outbound',
+      messageMode: ds.sendMode,
+      body: effectiveBody,
+      status: 'sending',
+      matchStatus: 'matched',
+      clientRequestId: ds.requestId,
+      senderLabel: meName || t('cases.comms.outbound'),
+      createdAt: new Date().toISOString(),
+    })
+    forceScrollBottomRef.current = true
     try {
       const tpl = ds.templateName ? (templates.find((tp) => tp.name === ds.templateName) ?? null) : null
       const vars = ds.sendMode === 'template' && tpl
@@ -872,7 +952,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
         } : {}),
       })
       if (res?.outcome === 'failed' || res?.outcome === 'delivery_unknown') {
-        setSendError(res.message?.errorMessage || t(`cases.wa.status.${res.outcome}`))
+        setSendError(classifyWaError(res.message, t) || res.message?.errorMessage || t(`cases.wa.status.${res.outcome}`))
       } else {
         setSendNotice(res?.deduplicated ? t('cases.wa.dedupNotice') : t('cases.wa.acceptedNotice'))
         delete lastSavedSigRef.current[targetContactId]
@@ -898,6 +978,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
     } catch (err) {
       setSendError(err.message)
     } finally {
+      setOptimisticSending(null)
       setSendBusy(false)
     }
   }
@@ -1069,10 +1150,11 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
   const currentSummary = selectedContact?.id ? summaryByContact[selectedContact.id] : null
   const editingContact = editingContactId ? contacts.find((c) => c.id === editingContactId) ?? null : null
   const viewingContact = contactDetailId ? contacts.find((c) => c.id === contactDetailId) ?? null : null
-  const canOpenTemplatePicker = Boolean(
+  const isContactSendable = Boolean(
     selectedContact && !locked && selectedContact.active !== false && selectedContact.whatsappEligible && selectedContact.consentStatus === 'granted' && selectedContact.hasPhone,
   )
-  const windowClosedActionable = Boolean(canOpenTemplatePicker && !selectedContact?.windowOpen)
+  const canOpenTemplatePicker = Boolean(SHOW_WHATSAPP_TEMPLATES && isContactSendable)
+  const windowClosedNoticeVisible = Boolean(isContactSendable && !selectedContact?.windowOpen)
 
   return (
     <div className="comm-shell">
@@ -1112,9 +1194,13 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
           {lastSyncedAt && (
             <span
               className="comm-sync-chip small muted"
-              title={waRefreshing ? t('cases.comm.refreshing') : fmtSgFull(lastSyncedAt.toISOString(), locale)}
+              title={sseState === 'reconnecting' ? t('cases.comm.liveReconnecting') : waRefreshing ? t('cases.comm.refreshing') : fmtSgFull(lastSyncedAt.toISOString(), locale)}
             >
-              <span className="comm-sync-dot" aria-hidden="true" />
+              <span
+                className={`comm-sync-dot${sseState === 'connected' ? ' is-live' : sseState === 'reconnecting' ? ' is-reconnecting' : ''}`}
+                aria-hidden="true"
+              />
+              {sseState === 'connected' ? `${t('cases.comm.liveConnected')} · ` : ''}
               {t('cases.comm.liveSynced', { time: fmtSgTime(lastSyncedAt.toISOString(), locale) })}
             </span>
           )}
@@ -1345,6 +1431,46 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                             {availability.text}
                           </p>
                         )}
+                        {selectedContact.inboundRouting && selectedContact.inboundRouting.sharedActiveCaseCount > 1 && (
+                          <div className="comm-route-bar">
+                            <Badge
+                              appearance="tint"
+                              size="small"
+                              color={
+                                selectedContact.inboundRouting.routingMode === 'designated_here'
+                                  ? 'success'
+                                  : selectedContact.inboundRouting.routingMode === 'unassigned_ambiguous'
+                                    ? 'warning'
+                                    : 'informative'
+                              }
+                            >
+                              {selectedContact.inboundRouting.routingMode === 'designated_here'
+                                ? t('cases.wa.routeBadgeHere')
+                                : selectedContact.inboundRouting.routingMode === 'designated_elsewhere'
+                                  ? t('cases.wa.routeBadgeElsewhere', { case: selectedContact.inboundRouting.designatedCaseNumber || 'Case' })
+                                  : selectedContact.inboundRouting.routingMode === 'designated_other_scope'
+                                    ? t('cases.wa.routeBadgeOtherScope')
+                                    : t('cases.wa.routeBadgeAmbiguous', { n: selectedContact.inboundRouting.sharedActiveCaseCount })}
+                            </Badge>
+                            {!locked && actions?.setConversationRoute && selectedContact.inboundRouting.canChangeRoute && (
+                              <Button
+                                size="small"
+                                appearance="transparent"
+                                onClick={() => {
+                                  const ir = selectedContact.inboundRouting
+                                  setRouteTargetCaseId(ir.designatedCaseId || kase.id)
+                                  setRouteReason('')
+                                  setRouteError(null)
+                                  setRouteDialogOpen(true)
+                                }}
+                              >
+                                {selectedContact.inboundRouting.routingMode === 'unassigned_ambiguous'
+                                  ? t('cases.wa.routeSetBtn')
+                                  : t('cases.wa.routeChangeBtn')}
+                              </Button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -1545,7 +1671,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
 
                                   {/* Contextual per-message actions */}
                                   <div className="comm-bubble-actions">
-                                    {!locked && actions?.draftWhatsAppReply && selectedContact.windowOpen && (
+                                    {!locked && actions?.draftWhatsAppReply && selectedContact.active !== false && (
                                       <button type="button" className="comm-mini-btn" onClick={() => runAiDraft('generate', [m.id])}>
                                         <Sparkle16Regular /> {t('cases.comm.actionReply')}
                                       </button>
@@ -1555,9 +1681,6 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                                         <Translate16Regular /> {translatingMsgId === m.id ? t('cases.comm.translating') : t('cases.comm.actionTranslate')}
                                       </button>
                                     )}
-                                    <button type="button" className="comm-mini-btn" onClick={() => navigator.clipboard?.writeText(m.body || '').catch(() => {})}>
-                                      <Copy16Regular /> {t('cases.wa.copy')}
-                                    </button>
                                     <button type="button" className={`comm-mini-btn${selectedForAi ? ' is-active' : ''}`} onClick={() => toggleWaContextMsg(m.id)}>
                                       {selectedForAi ? t('cases.comm.actionIncluded') : t('cases.comm.actionIncludeContext')}
                                     </button>
@@ -1594,7 +1717,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                                             type="button"
                                             className="pt-btn pt-secondary"
                                             onClick={() => {
-                                              if (m.messageMode === 'template' && m.templateName) {
+                                              if (SHOW_WHATSAPP_TEMPLATES && m.messageMode === 'template' && m.templateName) {
                                                 updateContactDraft(selectedContact.id, { sendMode: 'template', templateName: m.templateName, draft: m.body || '' })
                                                 setTemplateDialogOpen(true)
                                               } else {
@@ -1665,24 +1788,26 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                   </div>
 
                   {/* Compact Amber Closed Messaging Window Bar above composer */}
-                  {windowClosedActionable && (
+                  {windowClosedNoticeVisible && (
                     <div className="comm-window-banner" role="status">
                       <div className="comm-window-banner-text">
                         <Warning16Regular aria-hidden="true" />
-                        <span>{t('cases.comm.windowClosedBanner')}</span>
+                        <span>{SHOW_WHATSAPP_TEMPLATES ? t('cases.comm.windowClosedBanner') : t('cases.comm.windowClosedDraftOnly')}</span>
                       </div>
-                      <Button
-                        size="small"
-                        appearance="primary"
-                        icon={<DocumentText16Regular />}
-                        onClick={() => setTemplateDialogOpen(true)}
-                      >
-                        {t('cases.comm.chooseTemplateBtn')}
-                      </Button>
+                      {SHOW_WHATSAPP_TEMPLATES && (
+                        <Button
+                          size="small"
+                          appearance="primary"
+                          icon={<DocumentText16Regular />}
+                          onClick={() => setTemplateDialogOpen(true)}
+                        >
+                          {t('cases.comm.chooseTemplateBtn')}
+                        </Button>
+                      )}
                     </div>
                   )}
 
-                  {/* Compact Anchored Bottom Composer (No inline template form or permanent options) */}
+                  {/* Compact Anchored Bottom Composer (Direct manual + AI freeform workflow inside SyncAI) */}
                   {!locked && (
                     <div className="comm-composer">
                       {contextLimitHit && (
@@ -1706,6 +1831,9 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                                   {t('cases.wa.showPreview')}
                                 </button>
                               )}
+                              <button type="button" className="comm-mini-btn" disabled={draftBusy || !currentDraftState.draft.trim()} onClick={() => runAiDraft('improve')}>
+                                {t('cases.comm.improveDraftShort')}
+                              </button>
                               <button type="button" className="comm-mini-btn" disabled={draftBusy} onClick={() => runAiDraft('generate')}>
                                 {t('cases.comm.regenerate')}
                               </button>
@@ -1727,9 +1855,10 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
 
                       {draftError && <MessageBar intent="error"><MessageBarBody>{draftError}</MessageBarBody></MessageBar>}
                       {sendError && <MessageBar intent="error"><MessageBarBody>{sendError}</MessageBarBody></MessageBar>}
+                      {routeNotice && <MessageBar intent="success"><MessageBarBody>{routeNotice}</MessageBarBody></MessageBar>}
                       {sendNotice && <MessageBar intent="success"><MessageBarBody>{sendNotice}</MessageBarBody></MessageBar>}
 
-                      {currentDraftState.sendMode === 'template' && activeTemplate && (
+                      {SHOW_WHATSAPP_TEMPLATES && currentDraftState.sendMode === 'template' && activeTemplate && (
                         <div className="pt-row">
                           <span className="comm-template-chip">
                             <DocumentText16Regular aria-hidden="true" />
@@ -1751,11 +1880,11 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                       <Textarea
                         resize="vertical"
                         rows={2}
-                        disabled={selectedContact.active === false || (!selectedContact.windowOpen && currentDraftState.sendMode !== 'template')}
+                        disabled={selectedContact.active === false}
                         value={currentDraftState.draft}
                         onChange={(_e, d) => updateContactDraft(selectedContact.id, { draft: d.value })}
                         aria-label={t('cases.wa.draftLabel')}
-                        placeholder={selectedContact.windowOpen ? t('cases.wa.draftPlaceholder') : t('cases.comm.windowClosedBanner')}
+                        placeholder={selectedContact.windowOpen ? t('cases.wa.draftPlaceholder') : t('cases.comm.windowClosedDraftOnly')}
                         className="comm-textarea"
                       />
 
@@ -1766,7 +1895,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                               size="small"
                               appearance="subtle"
                               icon={<Sparkle16Regular />}
-                              disabled={draftBusy || selectedContact.active === false || !selectedContact.windowOpen}
+                              disabled={draftBusy || selectedContact.active === false}
                               onClick={() => runAiDraft('generate')}
                             >
                               {draftBusy ? t('cases.wa.drafting') : t('cases.comm.suggestReply')}
@@ -1789,7 +1918,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                                     {t('cases.comm.chooseTemplateBtn')}
                                   </MenuItem>
                                 )}
-                                {actions?.draftWhatsAppReply && selectedContact.windowOpen && (
+                                {actions?.draftWhatsAppReply && selectedContact.active !== false && (
                                   <>
                                     <MenuItem icon={<Sparkle16Regular />} disabled={draftBusy} onClick={() => runAiDraft('progress_update')}>
                                       {t('cases.comm.draftProgress')}
@@ -1815,12 +1944,9 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                                 <MenuItem icon={<Options16Regular />} onClick={() => setOptionsOpen(true)}>
                                   {t('cases.comm.optionsDialogTitle')}
                                 </MenuItem>
-                                <MenuItem icon={<Copy16Regular />} disabled={!effectiveBody.trim()} onClick={() => navigator.clipboard?.writeText(effectiveBody).catch(() => {})}>
-                                  {t('cases.wa.copy')}
-                                </MenuItem>
                                 {actions?.saveWhatsAppDraft && selectedContact.active !== false && (
                                   <MenuItem
-                                    disabled={draftSaveBusy || (!currentDraftState.draft.trim() && !(currentDraftState.sendMode === 'template' && activeTemplate))}
+                                    disabled={draftSaveBusy || (!currentDraftState.draft.trim() && !(SHOW_WHATSAPP_TEMPLATES && currentDraftState.sendMode === 'template' && activeTemplate))}
                                     onClick={() => saveDraftForContact(selectedContact.id, currentDraftState)}
                                   >
                                     {t('cases.comm.draftSaveBtn')}
@@ -1897,7 +2023,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                   waMessagesCount={waMessages.length}
                   onClose={() => setInsightsOpen(false)}
                   onSummarize={runSummarize}
-                  onSuggestReply={actions?.draftWhatsAppReply && selectedContact?.windowOpen ? () => runAiDraft('generate') : null}
+                  onSuggestReply={actions?.draftWhatsAppReply && selectedContact?.active !== false && !locked ? () => runAiDraft('generate') : null}
                   onIdentify={() => runIdentifyFollowUps()}
                   onSaveCheckpoint={saveIntelAsCheckpoint}
                   onDismissItem={(key) => setIntelByContact((prev) => {
@@ -2440,8 +2566,8 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
         />
       )}
 
-      {/* Dedicated Approved WhatsApp Template Selection Dialog (Never auto-selects templates) */}
-      {templateDialogOpen && selectedContact && (
+      {/* Dedicated Approved WhatsApp Template Selection Dialog (hidden while SHOW_WHATSAPP_TEMPLATES=false) */}
+      {SHOW_WHATSAPP_TEMPLATES && templateDialogOpen && selectedContact && (
         <TemplateSelectionDialog
           contact={selectedContact}
           maskedPhone={revealedPhones[selectedContact.id] || selectedContact.maskedPhone || t('cases.wa.noPhone')}
@@ -2519,6 +2645,66 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                 <Button appearance="primary" onClick={() => setOptionsOpen(false)}>{t('cases.create.close')}</Button>
               </DialogActions>
             </DialogBody>
+          )}
+        </DialogSurface>
+      </Dialog>
+
+      {/* Inbound Conversation Case Routing Dialog */}
+      <Dialog open={routeDialogOpen && Boolean(selectedContact)} onOpenChange={(_e, d) => !d.open && !routeBusy && setRouteDialogOpen(false)}>
+        <DialogSurface className="comm-modal-sm">
+          {selectedContact && (
+            <form onSubmit={async (e) => {
+              e.preventDefault()
+              if (!actions?.setConversationRoute || !routeTargetCaseId || !routeReason.trim()) return
+              setRouteBusy(true)
+              setRouteError(null)
+              setRouteNotice(null)
+              try {
+                const res = await actions.setConversationRoute(kase.id, selectedContact.id, {
+                  targetCaseId: routeTargetCaseId,
+                  businessPhoneNumberId: selectedContact.inboundRouting?.businessPhoneNumberId || 'default',
+                  reason: routeReason.trim(),
+                })
+                if (res?.contacts) setContacts(res.contacts)
+                else await loadContactsAndTemplates()
+                setRouteNotice(t('cases.wa.routeSavedNotice'))
+                setRouteDialogOpen(false)
+              } catch (err) {
+                setRouteError(err.message)
+              } finally {
+                setRouteBusy(false)
+              }
+            }}>
+              <DialogBody>
+                <DialogTitle>{t('cases.wa.routeDialogTitle')}</DialogTitle>
+                <DialogContent className="pt-form">
+                  <p className="small muted pt-m0">{t('cases.wa.routeDialogLead')}</p>
+                  {routeError && <MessageBar intent="error"><MessageBarBody>{routeError}</MessageBarBody></MessageBar>}
+                  <Field label={t('cases.wa.routeTargetCase')} required>
+                    <Select
+                      value={routeTargetCaseId}
+                      onChange={(_e, d) => setRouteTargetCaseId(d.value)}
+                      aria-label={t('cases.wa.routeTargetCase')}
+                    >
+                      {(selectedContact.inboundRouting?.authorisedCases ?? []).map((cand) => (
+                        <option key={cand.caseId} value={cand.caseId}>
+                          {cand.number} — {cand.title}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label={t('cases.common.reason')} required>
+                    <Input required value={routeReason} onChange={(_e, d) => setRouteReason(d.value)} placeholder="e.g. Conversation concerns lift fault case" />
+                  </Field>
+                </DialogContent>
+                <DialogActions>
+                  <Button appearance="subtle" disabled={routeBusy} onClick={() => setRouteDialogOpen(false)}>{t('cases.common.cancel')}</Button>
+                  <Button type="submit" appearance="primary" disabled={routeBusy || !routeTargetCaseId || !routeReason.trim()}>
+                    {t('cases.wa.routeSaveBtn')}
+                  </Button>
+                </DialogActions>
+              </DialogBody>
+            </form>
           )}
         </DialogSurface>
       </Dialog>

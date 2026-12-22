@@ -1,8 +1,9 @@
-// Case-scoped WhatsApp contacts, messaging, 24h customer-service window rules, privacy-minimized AI context,
-// unmatched inbound quarantine workflow, and webhook delivery status tracking.
+// Case-scoped WhatsApp contacts, messaging, persistent conversation routing, 24h customer-service window rules,
+// privacy-minimized AI context, conversation-level unmatched quarantine, and webhook delivery tracking.
+import { createHash } from 'node:crypto'
 import { isInjection, redact } from './guardrails.js'
 import { activeBlockers, activeCheckpoints, activeEvidence, caseStage, closureGaps } from './caseRules.js'
-import { maskPhone, normalizeE164 } from './whatsapp.js'
+import { maskPhone, normalizeE164, normalizeWebhookPhone } from './whatsapp.js'
 import { RuleError } from './teams.js'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -59,6 +60,9 @@ function deriveConversationStatus({ failedCount = 0, unreadCount = 0, unackedCou
   return 'up_to_date'
 }
 
+const conversationKeyOf = (senderPhoneE164, businessPhoneNumberId = 'default') =>
+  `conv_${createHash('sha256').update(`${senderPhoneE164 || ''}|${businessPhoneNumberId || 'default'}`).digest('hex').slice(0, 24)}`
+
 const mapContact = (r, windowInfo = null) => ({
   id: r.id,
   caseId: r.caseId,
@@ -93,6 +97,7 @@ const mapContact = (r, windowInfo = null) => ({
   lastMessageDirection: windowInfo?.lastMessageDirection ?? null,
   lastMessageStatus: windowInfo?.lastMessageStatus ?? null,
   conversationStatus: deriveConversationStatus(windowInfo ?? {}),
+  inboundRouting: windowInfo?.inboundRouting ?? null,
 })
 
 const mapMessage = (r) => {
@@ -135,7 +140,12 @@ const mapMessage = (r) => {
   }
 }
 
-export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransaction = transaction, webhookMaxTotalMs = 12_000, hydrate, audit, recordCaseHistory, actorLabel, text, bool, when, whatsapp }) {
+export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransaction = transaction, webhookMaxTotalMs = 12_000, hydrate, audit, recordCaseHistory, actorLabel, text, bool, when, whatsapp, onWhatsAppSync = null }) {
+  const emitSync = (payload) => {
+    if (typeof onWhatsAppSync === 'function') {
+      Promise.resolve(onWhatsAppSync(payload)).catch(() => {})
+    }
+  }
   async function loadScopedCase(db, user, caseId, { forUpdate = false } = {}) {
     const scope = scopeOf(user)
     const rows = (await db.query(
@@ -157,7 +167,7 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
     if (caseStage(kase) === 'closed') throw new RuleError(409, 'case_closed', `Closed cases cannot be modified while ${verb}.`)
   }
 
-  async function queryContactsWithWindows(db, caseId, now = new Date()) {
+  async function queryContactsWithWindows(db, caseId, now = new Date(), user = null) {
     const rows = (await db.query(
       `SELECT id, case_id AS "caseId", name, contact_type AS "contactType", role_label AS "roleLabel",
               email, preferred_channel AS "preferredChannel", preferred_language AS "preferredLanguage", notes,
@@ -192,6 +202,61 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
       [caseId],
     )).rows
 
+    const uniquePhones = [...new Set(rows.map((r) => r.phoneE164).filter(Boolean))]
+    const totalCountByPhone = new Map()
+    const authCasesByPhone = new Map()
+    const routesByPhone = new Map()
+    if (uniquePhones.length && user?.id) {
+      const scope = scopeOf(user)
+      const countRows = (await db.query(
+        `SELECT cc.phone_e164 AS "phoneE164", count(DISTINCT cc.case_id)::int AS n
+         FROM case_contacts cc
+         JOIN cases c ON c.id = cc.case_id
+         WHERE cc.phone_e164 = ANY($1::text[])
+           AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage NOT IN ('closed', 'cancelled')
+           AND cc.active = true AND cc.opted_out_at IS NULL AND cc.consent_status <> 'opted_out'
+         GROUP BY cc.phone_e164`,
+        [uniquePhones],
+      )).rows
+      for (const row of countRows) totalCountByPhone.set(row.phoneE164, row.n)
+
+      const authRows = (await db.query(
+        `SELECT cc.phone_e164 AS "phoneE164", cc.id AS "contactId", cc.case_id AS "caseId", c.number, c.title
+         FROM case_contacts cc
+         JOIN cases c ON c.id = cc.case_id
+         WHERE ${scope}
+           AND cc.phone_e164 = ANY($2::text[])
+           AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage NOT IN ('closed', 'cancelled')
+           AND cc.active = true AND cc.opted_out_at IS NULL AND cc.consent_status <> 'opted_out'
+         ORDER BY c.id = $3 DESC, c.created_at`,
+        [user.id, uniquePhones, caseId],
+      )).rows
+      for (const row of authRows) {
+        const list = authCasesByPhone.get(row.phoneE164) ?? []
+        list.push({
+          caseId: row.caseId,
+          number: row.number,
+          title: row.title,
+          contactId: row.contactId,
+          isCurrentCase: row.caseId === caseId,
+        })
+        authCasesByPhone.set(row.phoneE164, list)
+      }
+
+      const routeRows = (await db.query(
+        `SELECT sender_phone_e164 AS "phoneE164", business_phone_number_id AS "businessPhoneNumberId",
+                case_id AS "caseId", contact_id AS "contactId", route_source AS "routeSource",
+                assigned_by_label AS "assignedByLabel", reason, updated_at AS "updatedAt"
+         FROM whatsapp_conversation_routes
+         WHERE sender_phone_e164 = ANY($1::text[]) AND active = true
+         ORDER BY updated_at DESC`,
+        [uniquePhones],
+      )).rows
+      for (const rr of routeRows) {
+        if (!routesByPhone.has(rr.phoneE164)) routesByPhone.set(rr.phoneE164, rr)
+      }
+    }
+
     const statByContact = new Map(msgStats.map((s) => [s.contactId, s]))
     const lastByContact = new Map(lastMsgs.map((m) => [m.contactId, m]))
     return rows.map((r) => {
@@ -200,6 +265,48 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
       const lastIn = st?.lastInboundAt ? new Date(st.lastInboundAt) : null
       const windowUntil = lastIn ? new Date(lastIn.getTime() + 24 * 3_600_000) : null
       const preview = lm?.body ? String(lm.body).replace(/\s+/g, ' ').trim().slice(0, 90) : ''
+
+      let inboundRouting = null
+      if (r.phoneE164) {
+        const authCases = authCasesByPhone.get(r.phoneE164) ?? []
+        const activeIds = new Set(authCases.map((a) => a.caseId))
+        const totalActive = Math.max(totalCountByPhone.get(r.phoneE164) ?? 0, authCases.length)
+        const activeRoute = routesByPhone.get(r.phoneE164) ?? null
+        const validRoute = activeRoute && (totalActive === 0 || activeIds.has(activeRoute.caseId) || totalActive > authCases.length)
+          ? activeRoute
+          : null
+        const routedToOtherScope = Boolean(validRoute && !activeIds.has(validRoute.caseId))
+        const isInactiveForInbound = r.active === false || Boolean(r.optedOutAt) || r.consentStatus === 'opted_out'
+        const designatedAuthCase = validRoute && !routedToOtherScope
+          ? authCases.find((a) => a.caseId === validRoute.caseId) ?? null
+          : null
+        const routingMode = isInactiveForInbound
+          ? 'inactive'
+          : totalActive <= 1
+            ? 'automatic_unique'
+            : routedToOtherScope
+              ? 'designated_other_scope'
+              : validRoute
+                ? (validRoute.caseId === caseId ? 'designated_here' : 'designated_elsewhere')
+                : 'unassigned_ambiguous'
+        inboundRouting = {
+          routingMode,
+          sharedActiveCaseCount: totalActive,
+          authorisedCases: authCases,
+          designatedCaseId: designatedAuthCase?.caseId ?? (totalActive === 1 && activeIds.has(caseId) ? caseId : null),
+          designatedCaseNumber: designatedAuthCase?.number ?? null,
+          designatedCaseTitle: designatedAuthCase?.title ?? null,
+          businessPhoneNumberId: validRoute?.businessPhoneNumberId || 'default',
+          routeSource: validRoute && !routedToOtherScope ? validRoute.routeSource : null,
+          routeReason: validRoute && !routedToOtherScope ? validRoute.reason : '',
+          routeAssignedBy: validRoute && !routedToOtherScope ? validRoute.assignedByLabel : '',
+          routeUpdatedAt: validRoute && !routedToOtherScope ? validRoute.updatedAt : null,
+          routedToOtherScope,
+          isThisCaseDesignated: routingMode === 'automatic_unique' || routingMode === 'designated_here',
+          canChangeRoute: !isInactiveForInbound && authCases.length > 1 && !routedToOtherScope,
+        }
+      }
+
       return mapContact(r, {
         lastInboundAt: lastIn?.toISOString() ?? null,
         windowOpenUntil: windowUntil?.toISOString() ?? null,
@@ -211,14 +318,184 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         lastMessageAt: lm?.createdAt ? new Date(lm.createdAt).toISOString() : null,
         lastMessageDirection: lm?.direction ?? null,
         lastMessageStatus: lm?.status ?? null,
+        inboundRouting,
       })
     })
+  }
+
+  async function assignUnmatchedBatch(user, { conversationId = null, messageIds = null, caseId = null, contactId = null, action = 'assign', rememberRoute = true, reason: rawReason = '' }) {
+    const scope = scopeOf(user)
+    if (!['assign', 'dismiss'].includes(action)) throw new RuleError(400, 'invalid_input', 'action must be assign or dismiss.')
+    const targetCaseId = action === 'assign' ? caseId : null
+    const validContactId = contactId && UUID.test(contactId) ? contactId : null
+    if (action === 'assign' && !UUID.test(targetCaseId ?? '')) {
+      throw new RuleError(400, 'invalid_input', 'Select a valid case to assign this conversation to.')
+    }
+    const cleanIds = Array.isArray(messageIds) ? [...new Set(messageIds.map(String))].filter((id) => UUID.test(id)) : null
+    if (Array.isArray(messageIds) && (!cleanIds.length || cleanIds.length !== messageIds.length)) {
+      throw new RuleError(400, 'invalid_input', 'All selected messageIds must be valid UUIDs.')
+    }
+    if ((!cleanIds || !cleanIds.length) && !conversationId) {
+      throw new RuleError(400, 'invalid_input', 'Provide messageIds or conversationId to assign.')
+    }
+
+    const reason = text(rawReason, 'reason', 300, { optional: true }) || 'Staff confirmed conversation match'
+    const outcome = await transaction(async (db) => {
+      let lockedRows = []
+      if (cleanIds?.length) {
+        lockedRows = (await db.query(
+          "SELECT * FROM case_whatsapp_messages WHERE id = ANY($1::uuid[]) AND match_status = 'unmatched' ORDER BY created_at FOR UPDATE",
+          [cleanIds],
+        )).rows
+      } else {
+        const candidates = (await db.query(
+          'SELECT id, from_phone_e164 AS "fromPhoneE164", business_phone_number_id AS "businessPhoneNumberId" FROM case_whatsapp_messages WHERE match_status = \'unmatched\' ORDER BY created_at LIMIT 300',
+        )).rows
+        const matchedIds = candidates
+          .filter((r) => conversationKeyOf(r.fromPhoneE164, r.businessPhoneNumberId || 'default') === conversationId)
+          .map((r) => r.id)
+        if (matchedIds.length) {
+          lockedRows = (await db.query(
+            "SELECT * FROM case_whatsapp_messages WHERE id = ANY($1::uuid[]) AND match_status = 'unmatched' ORDER BY created_at FOR UPDATE",
+            [matchedIds],
+          )).rows
+        }
+      }
+
+      if (!lockedRows.length) throw new RuleError(404, 'message_not_found', 'Unmatched message not found.')
+      if (cleanIds?.length && lockedRows.length !== cleanIds.length) {
+        throw new RuleError(409, 'already_assigned', 'One or more selected messages were already assigned or dismissed.')
+      }
+
+      const senderPhones = new Set(lockedRows.map((r) => r.from_phone_e164 || ''))
+      const bizIds = new Set(lockedRows.map((r) => r.business_phone_number_id || 'default'))
+      if (senderPhones.size > 1 || bizIds.size > 1) {
+        throw new RuleError(400, 'mixed_conversations', 'Assign messages from one sender conversation at a time.')
+      }
+      const senderPhone = lockedRows[0].from_phone_e164
+      const bizPhoneId = lockedRows[0].business_phone_number_id || 'default'
+      const bizPhoneE164 = lockedRows[0].business_phone_e164 || lockedRows[0].to_phone_e164 || null
+      if (conversationId && conversationKeyOf(senderPhone, bizPhoneId) !== conversationId) {
+        throw new RuleError(400, 'conversation_mismatch', 'Selected messages do not belong to the specified conversation.')
+      }
+
+      const allCandIds = [...new Set(lockedRows.flatMap((r) => r.candidate_case_ids ?? []))]
+      const allowedRows = allCandIds.length
+        ? (await db.query(`SELECT c.id FROM cases c WHERE ${scope} AND c.id = ANY($2::uuid[])`, [user.id, allCandIds])).rows
+        : []
+      const allowedSet = new Set(allowedRows.map((r) => r.id))
+      if (!allowedSet.size || !lockedRows.every((r) => (r.candidate_case_ids ?? []).some((cid) => allowedSet.has(cid)))) {
+        throw new RuleError(404, 'message_not_found', 'Unmatched message not found.')
+      }
+
+      const lockedIds = lockedRows.map((r) => r.id)
+      if (action === 'dismiss') {
+        await db.query("UPDATE case_whatsapp_messages SET match_status = 'dismissed' WHERE id = ANY($1::uuid[])", [lockedIds])
+        await db.query(
+          'INSERT INTO activity (actor_id, action, details) VALUES ($1, $2, $3)',
+          [user.id, 'case_whatsapp_unmatched_dismissed', { caseId: allowedRows[0].id, count: lockedIds.length }],
+        )
+        return {
+          result: { ok: true, status: 'dismissed', dismissedCount: lockedIds.length },
+          syncEvents: [{ type: 'unmatched', candidateCaseIds: allCandIds }],
+        }
+      }
+
+      if (!allowedSet.has(targetCaseId) || !lockedRows.every((r) => (r.candidate_case_ids ?? []).includes(targetCaseId))) {
+        throw new RuleError(403, 'case_not_candidate', 'Choose one of your authorised candidate cases for this number.')
+      }
+
+      const targetCase = await loadScopedCase(db, user, targetCaseId, { forUpdate: true })
+      assertCommsCaseEditable(targetCase, 'attaching unmatched WhatsApp messages')
+
+      let resolvedContactId = validContactId
+      if (resolvedContactId) {
+        const okContact = (await db.query('SELECT id FROM case_contacts WHERE id = $1 AND case_id = $2', [resolvedContactId, targetCaseId])).rows[0]
+        if (!okContact) throw new RuleError(400, 'invalid_contact', 'Selected contact does not belong to target case.')
+      } else if (senderPhone) {
+        resolvedContactId = (await db.query(
+          'SELECT id FROM case_contacts WHERE case_id = $1 AND phone_e164 = $2 ORDER BY active DESC, opted_out_at NULLS FIRST LIMIT 1',
+          [targetCaseId, senderPhone],
+        )).rows[0]?.id ?? null
+      }
+
+      let routePersisted = false
+      if (rememberRoute && senderPhone) {
+        const existingRoute = (await db.query(
+          `SELECT id, case_id AS "caseId", active
+           FROM whatsapp_conversation_routes
+           WHERE sender_phone_e164 = $1 AND business_phone_number_id = $2
+           FOR UPDATE`,
+          [senderPhone, bizPhoneId],
+        )).rows[0]
+        if (existingRoute?.active && existingRoute.caseId !== targetCaseId) {
+          const canManageExisting = (await db.query(
+            `SELECT 1 FROM cases c WHERE c.id = $2 AND ${scope}`,
+            [user.id, existingRoute.caseId],
+          )).rowCount > 0
+          if (!canManageExisting) {
+            throw new RuleError(403, 'route_managed_elsewhere', 'Inbound conversation routing is already managed on another authorised case.')
+          }
+        }
+        await db.query(
+          `INSERT INTO whatsapp_conversation_routes (
+             sender_phone_e164, business_phone_number_id, business_phone_e164, case_id, contact_id,
+             route_source, assigned_by, assigned_by_label, reason, active, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, 'unmatched_assigned', $6, $7, $8, true, now())
+           ON CONFLICT (sender_phone_e164, business_phone_number_id) DO UPDATE SET
+             business_phone_e164 = COALESCE(EXCLUDED.business_phone_e164, whatsapp_conversation_routes.business_phone_e164),
+             case_id = EXCLUDED.case_id,
+             contact_id = EXCLUDED.contact_id,
+             route_source = EXCLUDED.route_source,
+             assigned_by = EXCLUDED.assigned_by,
+             assigned_by_label = EXCLUDED.assigned_by_label,
+             reason = EXCLUDED.reason,
+             active = true,
+             updated_at = now()`,
+          [senderPhone, bizPhoneId, bizPhoneE164, targetCaseId, resolvedContactId, user.id, actorLabel(user), reason],
+        )
+        routePersisted = true
+      }
+
+      const updated = (await db.query(
+        `UPDATE case_whatsapp_messages
+         SET case_id = $2, contact_id = $3, match_status = 'matched'
+         WHERE id = ANY($1::uuid[]) AND match_status = 'unmatched'
+         RETURNING *`,
+        [lockedIds, targetCaseId, resolvedContactId],
+      )).rows
+
+      await audit(db, targetCaseId, user, 'whatsapp_unmatched_assigned', {
+        field: 'Inbound WhatsApp routing',
+        before: 'Unmatched queue',
+        after: `${updated.length} message(s) attached to ${targetCase.number}${routePersisted ? '; future messages auto-routed' : ''}`,
+        reason,
+      })
+
+      const mapped = updated.map(mapMessage)
+      return {
+        result: {
+          attachedCount: mapped.length,
+          routedCaseId: targetCaseId,
+          routePersisted,
+          message: mapped[0],
+          messages: mapped,
+        },
+        syncEvents: [
+          { type: 'message', caseId: targetCaseId, matchStatus: 'matched', direction: 'inbound' },
+          { type: 'unmatched', candidateCaseIds: allCandIds },
+        ],
+      }
+    })
+
+    for (const ev of outcome.syncEvents) emitSync(ev)
+    return outcome.result
   }
 
   return {
     async listContacts(user, caseId) {
       await loadScopedCase(pool, user, caseId)
-      const contacts = await queryContactsWithWindows(pool, caseId)
+      const contacts = await queryContactsWithWindows(pool, caseId, new Date(), user)
       return {
         contacts,
         whatsappStatus: whatsapp?.getPublicStatus?.() ?? {
@@ -416,16 +693,36 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
           after: `${finalContactType} (${finalConsentStatus}${finalWhatsappEligible ? ', WhatsApp eligible' : ''})`,
           reason: finalOptOutReason || finalConsentNote || `Contact ${actionLabel}`,
         })
+        if (finalPhone && finalConsentStatus !== 'opted_out') {
+          await db.query(
+            `UPDATE case_whatsapp_messages
+             SET candidate_case_ids = CASE
+               WHEN NOT ($1::uuid = ANY(candidate_case_ids)) THEN array_append(candidate_case_ids, $1::uuid)
+               ELSE candidate_case_ids
+             END
+             WHERE match_status = 'unmatched' AND from_phone_e164 = $2`,
+            [kase.id, finalPhone],
+          )
+        } else {
+          await db.query(
+            `UPDATE whatsapp_conversation_routes
+             SET active = false, updated_at = now()
+             WHERE case_id = $1 AND contact_id = $2 AND active = true`,
+            [kase.id, savedId],
+          )
+        }
         const sharedCaseCount = finalPhone
           ? (await db.query(
             `SELECT count(DISTINCT cc.case_id)::int AS n
              FROM case_contacts cc
              JOIN cases c ON c.id = cc.case_id
-             WHERE cc.phone_e164 = $1 AND cc.case_id <> $2 AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage <> 'cancelled'`,
+             WHERE cc.phone_e164 = $1 AND cc.case_id <> $2
+               AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage NOT IN ('closed', 'cancelled')
+               AND cc.active = true AND cc.opted_out_at IS NULL AND cc.consent_status <> 'opted_out'`,
             [finalPhone, kase.id],
           )).rows[0]?.n ?? 0
           : 0
-        const contacts = await queryContactsWithWindows(db, kase.id)
+        const contacts = await queryContactsWithWindows(db, kase.id, new Date(), user)
         return { contact: contacts.find((c) => c.id === savedId), contacts, sharedCaseCount, sharedAcrossCases: sharedCaseCount > 0 }
       })
     },
@@ -448,10 +745,16 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
            WHERE id = $1 AND case_id = $2`,
           [contactId, kase.id, user.id, reason],
         )
+        await db.query(
+          `UPDATE whatsapp_conversation_routes
+           SET active = false, updated_at = now()
+           WHERE case_id = $1 AND contact_id = $2 AND active = true`,
+          [kase.id, contactId],
+        )
         await audit(db, kase.id, user, 'contact_deactivated', {
           field: 'Communication contact', before: `${row.contactType || 'resident'} (Active)`, after: `${row.contactType || 'resident'} (Inactive)`, reason,
         })
-        const contacts = await queryContactsWithWindows(db, kase.id)
+        const contacts = await queryContactsWithWindows(db, kase.id, new Date(), user)
         return { contact: contacts.find((c) => c.id === contactId), contacts }
       })
     },
@@ -481,7 +784,7 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
           after: `${row.contactType || 'resident'} (Active; WhatsApp eligibility requires consent review)`,
           reason,
         })
-        const contacts = await queryContactsWithWindows(db, kase.id)
+        const contacts = await queryContactsWithWindows(db, kase.id, new Date(), user)
         return { contact: contacts.find((c) => c.id === contactId), contacts }
       })
     },
@@ -560,7 +863,7 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
       }
 
       const slice = rows.slice(0, limit).reverse().map(mapMessage)
-      const contacts = await queryContactsWithWindows(pool, caseId)
+      const contacts = await queryContactsWithWindows(pool, caseId, new Date(), user)
       return {
         messages: slice,
         hasMore: rows.length > limit,
@@ -1030,6 +1333,8 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         ).catch(() => {})
         console.error('Failed to persist WhatsApp send outcome cleanly:', dbErr)
         throw new RuleError(500, 'whatsapp_reconcile_needed', 'WhatsApp call finished but local state update failed; message marked Delivery Status Unknown for manual reconciliation.')
+      } finally {
+        emitSync({ type: 'message', caseId: prep.kase.id, matchStatus: 'matched', direction: 'outbound' })
       }
     },
 
@@ -1202,17 +1507,19 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         ).catch(() => {})
         console.error('Failed to persist WhatsApp retry outcome cleanly:', dbErr)
         throw new RuleError(500, 'whatsapp_reconcile_needed', 'WhatsApp retry finished but local state update failed; retry marked Delivery Status Unknown for manual reconciliation.')
+      } finally {
+        emitSync({ type: 'message', caseId: prep.kase.id, matchStatus: 'matched', direction: 'outbound' })
       }
     },
 
-    reconcileWhatsAppMessage(user, caseId, messageId, body) {
+    async reconcileWhatsAppMessage(user, caseId, messageId, body) {
       if (!UUID.test(messageId ?? '')) throw new RuleError(404, 'message_not_found', 'WhatsApp message not found.')
       const outcome = body?.outcome
       if (!['confirmed_sent', 'confirmed_failed'].includes(outcome)) {
         throw new RuleError(400, 'invalid_input', 'outcome must be confirmed_sent or confirmed_failed.')
       }
       const note = text(body?.note, 'note', 500)
-      return transaction(async (db) => {
+      const res = await transaction(async (db) => {
         const kase = await loadScopedCase(db, user, caseId, { forUpdate: true })
         const row = (await db.query('SELECT * FROM case_whatsapp_messages WHERE id = $1 AND case_id = $2 FOR UPDATE', [messageId, kase.id])).rows[0]
         if (!row) throw new RuleError(404, 'message_not_found', 'WhatsApp message not found.')
@@ -1234,12 +1541,14 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         })
         return { message: mapMessage(updated) }
       })
+      emitSync({ type: 'message', caseId, matchStatus: 'matched', direction: 'outbound' })
+      return res
     },
 
-    acknowledgeWhatsAppMessage(user, caseId, messageId, body) {
+    async acknowledgeWhatsAppMessage(user, caseId, messageId, body) {
       if (!UUID.test(messageId ?? '')) throw new RuleError(404, 'message_not_found', 'WhatsApp message not found.')
       const note = text(body?.note, 'note', 500)
-      return transaction(async (db) => {
+      const res = await transaction(async (db) => {
         const kase = await loadScopedCase(db, user, caseId, { forUpdate: true })
         const row = (await db.query('SELECT * FROM case_whatsapp_messages WHERE id = $1 AND case_id = $2 FOR UPDATE', [messageId, kase.id])).rows[0]
         if (!row) throw new RuleError(404, 'message_not_found', 'WhatsApp message not found.')
@@ -1257,99 +1566,270 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         })
         return { message: mapMessage(updated) }
       })
+      emitSync({ type: 'message', caseId, matchStatus: 'matched', direction: 'inbound' })
+      return res
     },
 
     async listUnmatchedMessages(user) {
       const scope = scopeOf(user)
-      const scopedIds = (await pool.query(
-        `SELECT c.id FROM cases c WHERE ${scope} AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage <> 'cancelled'`,
+      const scopedCases = (await pool.query(
+        `SELECT c.id, c.stage FROM cases c WHERE ${scope} AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage <> 'cancelled'`,
         [user.id],
-      )).rows.map((r) => r.id)
-      if (!scopedIds.length) return { items: [], messages: [] }
+      )).rows
+      const scopedIds = scopedCases.map((r) => r.id)
+      const scopedSet = new Set(scopedIds)
+      if (!scopedIds.length) {
+        return { items: [], messages: [], conversations: [], totalMessages: 0, totalConversations: 0 }
+      }
       const rows = (await pool.query(
-        `SELECT m.id, m.body, m.from_phone_e164 AS "fromPhoneE164", m.candidate_case_ids AS "candidateCaseIds", m.created_at AS "createdAt"
+        `SELECT m.id, m.body, m.from_phone_e164 AS "fromPhoneE164",
+                coalesce(m.business_phone_number_id, 'default') AS "businessPhoneNumberId",
+                coalesce(m.business_phone_e164, m.to_phone_e164) AS "businessPhoneE164",
+                m.candidate_case_ids AS "candidateCaseIds", m.created_at AS "createdAt"
          FROM case_whatsapp_messages m
          WHERE m.match_status = 'unmatched' AND m.candidate_case_ids && $1::uuid[]
          ORDER BY m.created_at DESC
-         LIMIT 25`,
+         LIMIT 200`,
         [scopedIds],
       )).rows
-      const allCandIds = [...new Set(rows.flatMap((r) => r.candidateCaseIds).filter((id) => scopedIds.includes(id)))]
+      const allCandIds = [...new Set(rows.flatMap((r) => r.candidateCaseIds).filter((id) => scopedSet.has(id)))]
       const candRows = allCandIds.length
         ? (await pool.query(
-          `SELECT c.id, c.number, c.title,
+          `SELECT c.id, c.number, c.title, c.stage,
                   COALESCE(json_agg(json_build_object('id', cc.id, 'name', cc.name, 'contactType', cc.contact_type)) FILTER (WHERE cc.id IS NOT NULL), '[]') AS contacts
            FROM cases c
-           LEFT JOIN case_contacts cc ON cc.case_id = c.id
+           LEFT JOIN case_contacts cc ON cc.case_id = c.id AND cc.active = true
            WHERE c.id = ANY($1::uuid[])
            GROUP BY c.id`,
           [allCandIds],
         )).rows
         : []
-      const candMap = new Map(candRows.map((c) => [c.id, c]))
+      const candMap = new Map(candRows.map((c) => [c.id, { ...c, editable: !['closed', 'cancelled'].includes(c.stage) }]))
+
       const mapped = rows.map((r) => {
         const preview = r.body.slice(0, 140)
         return {
           id: r.id,
+          conversationId: conversationKeyOf(r.fromPhoneE164, r.businessPhoneNumberId),
           maskedPhone: maskPhone(r.fromPhoneE164),
+          businessPhoneNumberId: r.businessPhoneNumberId,
+          maskedBusinessPhone: r.businessPhoneE164 ? maskPhone(r.businessPhoneE164) : '',
           bodyPreview: preview,
           body: preview,
           createdAt: r.createdAt,
           candidates: r.candidateCaseIds.map((id) => candMap.get(id)).filter(Boolean),
         }
       })
-      return { items: mapped, messages: mapped }
+
+      const grouped = new Map()
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i]
+        const convId = conversationKeyOf(r.fromPhoneE164, r.businessPhoneNumberId)
+        let entry = grouped.get(convId)
+        if (!entry) {
+          entry = {
+            conversationId: convId,
+            maskedPhone: maskPhone(r.fromPhoneE164),
+            businessPhoneNumberId: r.businessPhoneNumberId,
+            maskedBusinessPhone: r.businessPhoneE164 ? maskPhone(r.businessPhoneE164) : '',
+            latestAt: r.createdAt,
+            oldestAt: r.createdAt,
+            latestPreview: r.body.slice(0, 140),
+            messages: [],
+            candidateMap: new Map(),
+          }
+          grouped.set(convId, entry)
+        }
+        entry.oldestAt = r.createdAt
+        entry.messages.push({
+          id: r.id,
+          body: r.body,
+          createdAt: r.createdAt,
+          maskedPhone: maskPhone(r.fromPhoneE164),
+        })
+        for (const cid of r.candidateCaseIds) {
+          const cand = candMap.get(cid)
+          if (cand && cand.editable) entry.candidateMap.set(cid, cand)
+        }
+        if (entry.candidateMap.size === 0) {
+          for (const cid of r.candidateCaseIds) {
+            const cand = candMap.get(cid)
+            if (cand) entry.candidateMap.set(cid, cand)
+          }
+        }
+      }
+
+      const conversations = [...grouped.values()].map((g) => ({
+        conversationId: g.conversationId,
+        maskedPhone: g.maskedPhone,
+        businessPhoneNumberId: g.businessPhoneNumberId,
+        maskedBusinessPhone: g.maskedBusinessPhone,
+        messageCount: g.messages.length,
+        latestAt: g.latestAt,
+        oldestAt: g.oldestAt,
+        latestPreview: g.latestPreview,
+        messages: g.messages.slice().reverse(),
+        candidates: [...g.candidateMap.values()],
+      }))
+
+      return {
+        items: mapped,
+        messages: mapped,
+        conversations,
+        totalMessages: mapped.length,
+        totalConversations: conversations.length,
+      }
+    },
+
+    assignUnmatchedConversation(user, body) {
+      return assignUnmatchedBatch(user, {
+        conversationId: body?.conversationId ?? null,
+        messageIds: body?.messageIds ?? null,
+        caseId: body?.caseId ?? null,
+        contactId: body?.contactId ?? null,
+        action: body?.action === 'dismiss' ? 'dismiss' : 'assign',
+        rememberRoute: body?.rememberRoute !== false,
+        reason: body?.reason ?? '',
+      })
     },
 
     assignUnmatchedMessage(user, messageId, body) {
-      const scope = scopeOf(user)
       if (!UUID.test(messageId ?? '')) throw new RuleError(404, 'message_not_found', 'Message not found.')
-      const action = body?.action === 'dismiss' ? 'dismiss' : 'assign'
-      const targetCaseId = action === 'assign' ? body?.caseId : null
-      const contactId = body?.contactId && UUID.test(body.contactId) ? body.contactId : null
-      if (action === 'assign' && !UUID.test(targetCaseId ?? '')) throw new RuleError(400, 'invalid_input', 'Select a valid case to assign this message to.')
-
-      return transaction(async (db) => {
-        const msg = (await db.query("SELECT * FROM case_whatsapp_messages WHERE id = $1 AND match_status = 'unmatched' FOR UPDATE", [messageId])).rows[0]
-        if (!msg) throw new RuleError(404, 'message_not_found', 'Unmatched message not found.')
-        const allowedRows = (await db.query(`SELECT c.id FROM cases c WHERE ${scope} AND c.id = ANY($2::uuid[])`, [user.id, msg.candidate_case_ids])).rows
-        if (!allowedRows.length) throw new RuleError(404, 'message_not_found', 'Unmatched message not found.')
-
-        if (action === 'dismiss') {
-          await db.query("UPDATE case_whatsapp_messages SET match_status = 'dismissed' WHERE id = $1", [msg.id])
-          await db.query(
-            'INSERT INTO activity (actor_id, action, details) VALUES ($1, $2, $3)',
-            [user.id, 'case_whatsapp_unmatched_dismissed', { caseId: allowedRows[0].id }],
-          )
-          return { ok: true, status: 'dismissed' }
-        }
-
-        if (!allowedRows.some((r) => r.id === targetCaseId)) {
-          throw new RuleError(403, 'case_not_candidate', 'Choose one of your authorised candidate cases for this number.')
-        }
-        let resolvedContactId = contactId
-        if (resolvedContactId) {
-          const okContact = (await db.query('SELECT id FROM case_contacts WHERE id = $1 AND case_id = $2', [resolvedContactId, targetCaseId])).rows[0]
-          if (!okContact) throw new RuleError(400, 'invalid_contact', 'Selected contact does not belong to target case.')
-        } else {
-          resolvedContactId = (await db.query(
-            'SELECT id FROM case_contacts WHERE case_id = $1 AND phone_e164 = $2 LIMIT 1',
-            [targetCaseId, msg.from_phone_e164],
-          )).rows[0]?.id ?? null
-        }
-
-        const updated = (await db.query(
-          `UPDATE case_whatsapp_messages
-           SET case_id = $2, contact_id = $3, match_status = 'matched'
-           WHERE id = $1 RETURNING *`,
-          [msg.id, targetCaseId, resolvedContactId],
-        )).rows[0]
-        const reason = text(body?.reason, 'reason', 300, { optional: true }) || 'Staff confirmed recipient match'
-        await audit(db, targetCaseId, user, 'whatsapp_unmatched_assigned', {
-          field: 'Inbound WhatsApp routing', before: 'Unmatched queue', after: 'Attached to case', reason,
-        })
-        return { message: mapMessage(updated) }
+      return assignUnmatchedBatch(user, {
+        messageIds: [messageId],
+        caseId: body?.caseId ?? null,
+        contactId: body?.contactId ?? null,
+        action: body?.action === 'dismiss' ? 'dismiss' : 'assign',
+        rememberRoute: body?.rememberRoute !== false,
+        reason: body?.reason ?? '',
       })
+    },
+
+    async setConversationRoute(user, caseId, contactId, body = {}) {
+      if (!UUID.test(contactId ?? '')) throw new RuleError(404, 'contact_not_found', 'Contact not found.')
+      const targetCaseId = body?.targetCaseId ?? caseId
+      if (!UUID.test(targetCaseId ?? '')) throw new RuleError(400, 'invalid_input', 'Select a valid target case for conversation routing.')
+      const reason = text(body?.reason, 'reason', 300)
+      const requestedBizId = text(body?.businessPhoneNumberId, 'businessPhoneNumberId', 80, { optional: true })
+      const scope = scopeOf(user)
+
+      const outcome = await transaction(async (db) => {
+        const sourceCase = await loadScopedCase(db, user, caseId, { forUpdate: true })
+        const sourceContact = (await db.query(
+          `SELECT id, name, phone_e164 AS "phoneE164", active, consent_status AS "consentStatus", opted_out_at AS "optedOutAt"
+           FROM case_contacts WHERE id = $1 AND case_id = $2`,
+          [contactId, sourceCase.id],
+        )).rows[0]
+        if (!sourceContact) throw new RuleError(404, 'contact_not_found', 'Contact not found on this case.')
+        if (sourceContact.active === false) throw new RuleError(409, 'contact_inactive', 'Reactivate this contact before configuring conversation routing.')
+        if (!sourceContact.phoneE164) throw new RuleError(409, 'phone_missing', 'Save a validated phone number before routing conversations.')
+        if (sourceContact.optedOutAt || sourceContact.consentStatus === 'opted_out') {
+          throw new RuleError(409, 'contact_opted_out', 'Cannot route outbound/inbound conversations for an opted-out contact.')
+        }
+
+        const targetCase = targetCaseId === sourceCase.id
+          ? sourceCase
+          : await loadScopedCase(db, user, targetCaseId, { forUpdate: true })
+        assertCommsCaseEditable(targetCase, 'updating WhatsApp conversation routing')
+
+        const targetContact = targetCase.id === sourceCase.id
+          ? sourceContact
+          : (await db.query(
+            `SELECT id, name, phone_e164 AS "phoneE164", active, consent_status AS "consentStatus", opted_out_at AS "optedOutAt"
+             FROM case_contacts
+             WHERE case_id = $1 AND phone_e164 = $2 AND active = true AND opted_out_at IS NULL AND consent_status <> 'opted_out'
+             LIMIT 1`,
+            [targetCase.id, sourceContact.phoneE164],
+          )).rows[0]
+        if (!targetContact) {
+          throw new RuleError(409, 'target_contact_missing', 'The target case does not have an active non-opted-out contact matching this phone number.')
+        }
+
+        const existingRows = (await db.query(
+          `SELECT id, business_phone_number_id AS "businessPhoneNumberId", case_id AS "caseId", active
+           FROM whatsapp_conversation_routes
+           WHERE sender_phone_e164 = $1
+             AND ($2::text = '' OR business_phone_number_id = $2)
+           ORDER BY active DESC, updated_at DESC
+           FOR UPDATE`,
+          [sourceContact.phoneE164, requestedBizId || ''],
+        )).rows
+        const existingActive = existingRows.find((r) => r.active) ?? null
+        const bizPhoneId = requestedBizId || existingActive?.businessPhoneNumberId || existingRows[0]?.businessPhoneNumberId || 'default'
+
+        if (existingActive && existingActive.caseId !== sourceCase.id && existingActive.caseId !== targetCase.id) {
+          const canManageExisting = (await db.query(
+            `SELECT 1 FROM cases c WHERE c.id = $2 AND ${scope}`,
+            [user.id, existingActive.caseId],
+          )).rowCount > 0
+          if (!canManageExisting) {
+            throw new RuleError(403, 'route_managed_elsewhere', 'Inbound conversation routing is already managed on another authorised case.')
+          }
+        }
+
+        const prevCaseRow = existingActive?.caseId && existingActive.caseId !== targetCase.id
+          ? (await db.query('SELECT id, number FROM cases WHERE id = $1', [existingActive.caseId])).rows[0] ?? null
+          : null
+
+        const savedRoute = (await db.query(
+          `INSERT INTO whatsapp_conversation_routes (
+             sender_phone_e164, business_phone_number_id, case_id, contact_id,
+             route_source, assigned_by, assigned_by_label, reason, active, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, now())
+           ON CONFLICT (sender_phone_e164, business_phone_number_id) DO UPDATE SET
+             case_id = EXCLUDED.case_id,
+             contact_id = EXCLUDED.contact_id,
+             route_source = EXCLUDED.route_source,
+             assigned_by = EXCLUDED.assigned_by,
+             assigned_by_label = EXCLUDED.assigned_by_label,
+             reason = EXCLUDED.reason,
+             active = true,
+             updated_at = now()
+           RETURNING id, case_id AS "caseId", contact_id AS "contactId", business_phone_number_id AS "businessPhoneNumberId",
+                     route_source AS "routeSource", reason, updated_at AS "updatedAt"`,
+          [
+            sourceContact.phoneE164,
+            bizPhoneId,
+            targetCase.id,
+            targetContact.id,
+            existingActive ? 'rerouted' : 'explicit',
+            user.id,
+            actorLabel(user),
+            reason,
+          ],
+        )).rows[0]
+
+        const actionName = existingActive ? 'whatsapp_route_changed' : 'whatsapp_route_set'
+        await audit(db, targetCase.id, user, actionName, {
+          field: 'Inbound WhatsApp routing',
+          before: prevCaseRow ? prevCaseRow.number : 'Unassigned / ambiguous',
+          after: `${targetCase.number} (future inbound messages auto-routed; prior history preserved)`,
+          reason,
+        })
+        if (prevCaseRow && prevCaseRow.id !== targetCase.id) {
+          await recordCaseHistory(db, prevCaseRow.id, user, actionName, {
+            field: 'Inbound WhatsApp routing',
+            before: prevCaseRow.number,
+            after: `Changed to ${targetCase.number} (existing messages preserved on ${prevCaseRow.number})`,
+            reason,
+          })
+        }
+
+        const contacts = await queryContactsWithWindows(db, sourceCase.id, new Date(), user)
+        return {
+          result: {
+            route: { ...savedRoute, targetCaseNumber: targetCase.number, targetCaseTitle: targetCase.title },
+            contacts,
+          },
+          syncEvents: [
+            { type: 'message', caseId: targetCase.id },
+            ...(prevCaseRow ? [{ type: 'message', caseId: prevCaseRow.id }] : []),
+          ],
+        }
+      })
+
+      for (const ev of outcome.syncEvents) emitSync(ev)
+      return outcome.result
     },
 
     async processWebhookPayload(payload) {
@@ -1359,20 +1839,20 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
       const deadline = Date.now() + webhookMaxTotalMs
 
       for (const ev of events) {
-        const result = await webhookTransaction(async (db) => {
+        const txOut = await webhookTransaction(async (db) => {
           const dedup = (await db.query(
             `INSERT INTO whatsapp_webhook_events (dedup_key, event_type, provider_message_id, phone_number_id, business_account_id, event_timestamp, processing_status, detail_code)
              VALUES ($1, $2, $3, $4, $5, $6, 'ignored', $7)
              ON CONFLICT (dedup_key) DO NOTHING RETURNING id`,
             [ev.dedupKey, ev.kind, ev.providerMessageId ?? null, ev.phoneNumberId ?? null, ev.businessAccountId ?? null, ev.timestamp ?? null, ev.ignoredReason ?? null],
           )).rows[0]
-          if (!dedup) return 'deduplicated'
+          if (!dedup) return { outcome: 'deduplicated' }
 
-          if (ev.kind === 'other') return 'ignored'
+          if (ev.kind === 'other') return { outcome: 'ignored' }
 
           if (ev.kind === 'status') {
             const msg = (await db.query('SELECT * FROM case_whatsapp_messages WHERE provider_message_id = $1 FOR UPDATE', [ev.providerMessageId])).rows[0]
-            if (!msg) return 'ignored'
+            if (!msg) return { outcome: 'ignored' }
             const nextRank = STATUS_RANK[ev.status] ?? 0
             const curRank = STATUS_RANK[msg.status] ?? 0
             const evTime = new Date(ev.timestamp).getTime()
@@ -1389,7 +1869,10 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
                 )
               }
               await db.query("UPDATE whatsapp_webhook_events SET processing_status = 'out_of_order' WHERE id = $1", [dedup.id])
-              return 'processed'
+              return {
+                outcome: 'processed',
+                syncEvent: msg.case_id ? { type: 'message', caseId: msg.case_id, matchStatus: 'matched', direction: 'outbound', status: msg.status } : null,
+              }
             }
 
             await db.query(
@@ -1409,49 +1892,103 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
               await db.query("INSERT INTO activity (actor_id, action, details) VALUES (NULL, 'case_whatsapp_failed', $1)", [{ caseId: msg.case_id }])
             }
             await db.query("UPDATE whatsapp_webhook_events SET processing_status = 'processed' WHERE id = $1", [dedup.id])
-            return 'processed'
+            return {
+              outcome: 'processed',
+              syncEvent: msg.case_id ? { type: 'message', caseId: msg.case_id, matchStatus: 'matched', direction: 'outbound', status: ev.status } : null,
+            }
           }
 
           if (ev.kind === 'message') {
+            const senderPhone = normalizeWebhookPhone(ev.fromPhoneE164)
+            if (!senderPhone) return { outcome: 'ignored' }
+            const bizId = ev.phoneNumberId || 'default'
+            const bizPhoneE164 = ev.businessPhoneE164 || null
+
             const matches = (await db.query(
               `SELECT cc.id AS "contactId", cc.case_id AS "caseId"
                FROM case_contacts cc
                JOIN cases c ON c.id = cc.case_id
-               WHERE cc.phone_e164 = $1 AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage <> 'cancelled'
-                 AND cc.active = true AND cc.opted_out_at IS NULL`,
-              [ev.fromPhoneE164],
+               WHERE cc.phone_e164 = $1
+                 AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage NOT IN ('closed', 'cancelled')
+                 AND cc.active = true AND cc.opted_out_at IS NULL AND cc.consent_status <> 'opted_out'
+               ORDER BY cc.created_at, cc.id`,
+              [senderPhone],
             )).rows
             const uniqueCases = [...new Set(matches.map((m) => m.caseId))]
             const retentionDays = whatsapp.getPublicStatus?.().retentionDays || 180
 
+            const routeRow = (await db.query(
+              `SELECT id, case_id AS "caseId", contact_id AS "contactId", active
+               FROM whatsapp_conversation_routes
+               WHERE sender_phone_e164 = $1 AND business_phone_number_id = $2
+               FOR UPDATE`,
+              [senderPhone, bizId],
+            )).rows[0]
+
+            let chosen = null
             if (uniqueCases.length === 1) {
-              const target = matches[0]
+              chosen = matches[0]
+              if (routeRow?.active && routeRow.caseId !== chosen.caseId) {
+                await db.query('UPDATE whatsapp_conversation_routes SET active = false, updated_at = now() WHERE id = $1', [routeRow.id])
+              }
+            } else if (uniqueCases.length > 1 && routeRow?.active && uniqueCases.includes(routeRow.caseId)) {
+              chosen = matches.find((m) => m.caseId === routeRow.caseId && m.contactId === routeRow.contactId)
+                ?? matches.find((m) => m.caseId === routeRow.caseId)
+                ?? null
+            } else if (routeRow?.active) {
+              await db.query('UPDATE whatsapp_conversation_routes SET active = false, updated_at = now() WHERE id = $1', [routeRow.id])
+            }
+
+            if (chosen) {
               await db.query(
                 `INSERT INTO case_whatsapp_messages (
                    case_id, contact_id, direction, message_mode, body, status, match_status,
-                   provider_message_id, from_phone_e164, created_at, status_updated_at, retain_until
-                 ) VALUES ($1, $2, 'inbound', 'inbound', $3, 'received', 'matched', $4, $5, $6, $6, now() + make_interval(days => $7))
+                   provider_message_id, from_phone_e164, to_phone_e164, business_phone_number_id, business_phone_e164,
+                   created_at, status_updated_at, retain_until
+                 ) VALUES ($1, $2, 'inbound', 'inbound', $3, 'received', 'matched', $4, $5, $6, $7, $6, $8, $8, now() + make_interval(days => $9))
                  ON CONFLICT (provider_message_id) WHERE provider_message_id IS NOT NULL DO NOTHING`,
-                [target.caseId, target.contactId, ev.body, ev.providerMessageId, ev.fromPhoneE164, ev.timestamp, retentionDays],
+                [chosen.caseId, chosen.contactId, ev.body, ev.providerMessageId, senderPhone, bizPhoneE164, bizId, ev.timestamp, retentionDays],
               )
               await db.query("UPDATE whatsapp_webhook_events SET processing_status = 'processed' WHERE id = $1", [dedup.id])
-              return 'processed'
+              return {
+                outcome: 'processed',
+                syncEvent: { type: 'message', caseId: chosen.caseId, matchStatus: 'matched', direction: 'inbound', status: 'received' },
+              }
+            }
+
+            let candidateCaseIds = uniqueCases
+            if (candidateCaseIds.length === 0) {
+              const closedRows = (await db.query(
+                `SELECT DISTINCT cc.case_id AS "caseId"
+                 FROM case_contacts cc
+                 JOIN cases c ON c.id = cc.case_id
+                 WHERE cc.phone_e164 = $1 AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage = 'closed'
+                   AND cc.active = true AND cc.opted_out_at IS NULL AND cc.consent_status <> 'opted_out'`,
+                [senderPhone],
+              )).rows
+              candidateCaseIds = closedRows.map((r) => r.caseId)
             }
 
             await db.query(
               `INSERT INTO case_whatsapp_messages (
                  case_id, contact_id, direction, message_mode, body, status, match_status, candidate_case_ids,
-                 provider_message_id, from_phone_e164, created_at, status_updated_at, retain_until
-               ) VALUES (NULL, NULL, 'inbound', 'inbound', $1, 'received', 'unmatched', $2::uuid[], $3, $4, $5, $5, now() + make_interval(days => $6))
+                 provider_message_id, from_phone_e164, to_phone_e164, business_phone_number_id, business_phone_e164,
+                 created_at, status_updated_at, retain_until
+               ) VALUES (NULL, NULL, 'inbound', 'inbound', $1, 'received', 'unmatched', $2::uuid[], $3, $4, $5, $6, $5, $7, $7, now() + make_interval(days => $8))
                ON CONFLICT (provider_message_id) WHERE provider_message_id IS NOT NULL DO NOTHING`,
-              [ev.body, uniqueCases, ev.providerMessageId, ev.fromPhoneE164, ev.timestamp, retentionDays],
+              [ev.body, candidateCaseIds, ev.providerMessageId, senderPhone, bizPhoneE164, bizId, ev.timestamp, retentionDays],
             )
             await db.query("UPDATE whatsapp_webhook_events SET processing_status = 'unmatched' WHERE id = $1", [dedup.id])
-            return 'unmatched'
+            return {
+              outcome: 'unmatched',
+              syncEvent: { type: 'unmatched', matchStatus: 'unmatched', direction: 'inbound', candidateCaseIds },
+            }
           }
-          return 'ignored'
+          return { outcome: 'ignored' }
         }, { deadline })
 
+        if (txOut?.syncEvent) emitSync(txOut.syncEvent)
+        const result = txOut?.outcome
         if (result === 'processed') processed++
         else if (result === 'deduplicated') deduplicated++
         else if (result === 'unmatched') unmatched++

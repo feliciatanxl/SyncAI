@@ -629,6 +629,15 @@
 .comm-avail-line.is-warning { color: var(--sync-warning); }
 .comm-avail-line.is-danger { color: var(--sync-critical); }
 .comm-avail-line.is-neutral { color: var(--colorNeutralForeground3); }
+.comm-route-bar {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.comm-sync-dot.is-live { background: var(--colorPaletteGreenBackground3); box-shadow: 0 0 0 2px color-mix(in srgb, var(--colorPaletteGreenBackground3) 25%, transparent); }
+.comm-sync-dot.is-reconnecting { background: var(--colorPaletteMarigoldBackground3); }
 .comm-conv-header-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 
 .comm-thread-wrap {
