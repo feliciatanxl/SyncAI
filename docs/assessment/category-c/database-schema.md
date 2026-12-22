@@ -2,7 +2,7 @@
 
 **Student:** Tan Xiu Li Felicia  
 **Category:** Category C — Operations Command & Case Action Centre  
-**Source Branch & Commit:** `feature/whatsapp-webhook` (`50d45f1db47175ed12c4a170c6421cd426bfc37e` + V9 shared company WhatsApp collaboration refinement)
+**Source Branch & Commit:** `feature/whatsapp-webhook` (`e5c9cd6fd8f508c7f6e0b04ce892d9d3cad03f70` + assessment-readiness alignment; live `syncai-webhook` deployment `bbf1aa79`)
 
 ---
 
@@ -611,5 +611,5 @@ erDiagram
 | `5` | `planning_duty_case_link` | Team — Category B Planning | Nullable `duties.case_id` FK (`ON DELETE SET NULL`) + `duties_case_id` index | Reconciled in `db.js`; preserved from `origin/main`. |
 | `6` | `case_email_intake_foundation` | Team — Email Intake | `case_email_intake`, `case_email_intake_audit` | Reconciled in `db.js`; preserved from `origin/main`. |
 | `7` | `case_action_centre_v3_complete_crud` | Category C (`CASE_SCHEMA_V7`) | `cases.cancelled_*`, `case_evidence_revisions`, `case_event_revisions`, `case_whatsapp_drafts`, `case_contacts.active`/channels, `retry_of_message_id` | Registered in `db.js`; verified on isolated Postgres 16/18 and confirmed applied on Railway. |
-| `8` | `whatsapp_persistent_conversation_routing` | Category C (`CASE_SCHEMA_V8`) | `business_phone_number_id`, `business_phone_e164`, `whatsapp_conversation_routes`, `notify_whatsapp_sync()` trigger | Registered in `db.js` on `feature/whatsapp-webhook`; verified on isolated local PostgreSQL 18 (V7->V8 upgrade, preservation, and idempotency tests); **pending Railway execution alongside V9.** |
-| `9` | `whatsapp_shared_collaboration_v9` | Category C (`CASE_SCHEMA_V9`) | `case_whatsapp_messages.sender_role` & `send_method`, `case_whatsapp_message_reads` (backfilled from `staff_read_*`), `whatsapp_org_settings` (`'default'`), `notify_whatsapp_sync()` trigger update | Registered in `db.js` on `feature/whatsapp-webhook`; verified on isolated local PostgreSQL 18 (V6->V9, V7->V9, V8->V9 upgrades, data preservation & idempotency tests); **not yet executed against shared Railway PostgreSQL (awaiting user approval).** |
+| `8` | `whatsapp_persistent_conversation_routing` | Category C (`CASE_SCHEMA_V8`) | `business_phone_number_id`, `business_phone_e164`, `whatsapp_conversation_routes`, `notify_whatsapp_sync()` trigger | Registered in `db.js` on `feature/whatsapp-webhook`; verified on isolated local PostgreSQL 18 (V7->V8 upgrade, `'default'` -> concrete line ID promotion, preservation, and idempotency tests) and **applied/verified on Railway PostgreSQL (`2026-12-22T04:04:47Z`).** |
+| `9` | `whatsapp_shared_collaboration_v9` | Category C (`CASE_SCHEMA_V9`) | `case_whatsapp_messages.sender_role` & `send_method`, `case_whatsapp_message_reads` (backfilled from `staff_read_*`), `whatsapp_org_settings` (`'default'`), `notify_whatsapp_sync()` trigger update | Registered in `db.js` on `feature/whatsapp-webhook`; verified on isolated local PostgreSQL 18 (V6->V9, V7->V9, V8->V9 upgrades, data preservation & idempotency tests) and **applied/verified on Railway PostgreSQL (`2026-12-22T08:07:34Z`).** |

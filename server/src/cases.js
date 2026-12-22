@@ -12,7 +12,7 @@ import {
 import { validateEvidenceFile } from './evidenceFiles.js'
 import { redact } from './guardrails.js'
 import { createCaseCommsStore } from './caseComms.js'
-import { normalizeWebhookPhone, sanitizeMetaDetail } from './whatsapp.js'
+import { normalizeOrgDisplayPhone, sanitizeMetaDetail } from './whatsapp.js'
 
 export const CASE_SCHEMA = `
 -- Operational cases. Resident contact details live in case_contacts, not here.
@@ -938,7 +938,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       apiVersion: 'v22.0',
       retentionDays: 180,
     }
-    const [orgRow, whRow, msgAgg, latestErr] = await Promise.all([
+    const [orgRow, whRow, msgAgg, latestErr, observedBizRaw] = await Promise.all([
       pool.query(
         `SELECT display_phone_number AS "displayPhoneNumber",
                 business_display_name AS "businessDisplayName",
@@ -970,8 +970,17 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
            ), '1970-01-01'::timestamptz)
          ORDER BY m.created_at DESC LIMIT 1`,
       ).then((r) => r.rows[0] ?? null).catch(() => null),
+      pool.query(
+        `SELECT business_phone_e164 AS "businessPhoneE164"
+         FROM case_whatsapp_messages
+         WHERE business_phone_e164 IS NOT NULL
+         ORDER BY created_at DESC LIMIT 1`,
+      ).then((r) => r.rows[0]?.businessPhoneE164 ?? null).catch(() => null),
     ])
-    const displayNumber = base.displayPhoneNumber || orgRow?.displayPhoneNumber || null
+    const baseDisplay = base.displayPhoneNumber ? (normalizeOrgDisplayPhone(base.displayPhoneNumber) || base.displayPhoneNumber) : null
+    const storedDisplay = orgRow?.displayPhoneNumber ? (normalizeOrgDisplayPhone(orgRow.displayPhoneNumber) || orgRow.displayPhoneNumber) : null
+    const observedDisplay = observedBizRaw ? (normalizeOrgDisplayPhone(observedBizRaw) || observedBizRaw) : null
+    const displayNumber = baseDisplay || storedDisplay || observedDisplay || null
     const lastError = latestErr
       ? { code: latestErr.errorCode || null, message: sanitizeMetaDetail(latestErr.errorMessage || ''), at: latestErr.at }
       : orgRow?.lastVerifyOk === false && orgRow?.lastVerifyError
@@ -2726,9 +2735,9 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       let displayPhoneNumber = null
       if (body?.displayPhoneNumber !== undefined && body?.displayPhoneNumber !== null && String(body.displayPhoneNumber).trim() !== '') {
         const raw = String(body.displayPhoneNumber).trim()
-        displayPhoneNumber = normalizeWebhookPhone(raw) || sanitizeMetaDetail(raw).slice(0, 40)
+        displayPhoneNumber = normalizeOrgDisplayPhone(raw)
         if (!displayPhoneNumber) {
-          throw new RuleError(400, 'invalid_input', 'displayPhoneNumber must be a valid phone label (e.g. +65 6123 4567).')
+          throw new RuleError(400, 'invalid_phone', 'displayPhoneNumber must use international E.164 format (e.g. +65 8026 2125).')
         }
       }
       const aiDraftingEnabled = body?.aiDraftingEnabled !== undefined ? bool(body.aiDraftingEnabled, 'aiDraftingEnabled') : true
@@ -2768,7 +2777,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
           `INSERT INTO whatsapp_org_settings (id, display_phone_number, last_verified_at, last_verify_ok, last_verify_error, updated_by, updated_at)
            VALUES ('default', $1, $2::timestamptz, $3, $4, $5, now())
            ON CONFLICT (id) DO UPDATE
-           SET display_phone_number = COALESCE(whatsapp_org_settings.display_phone_number, EXCLUDED.display_phone_number),
+           SET display_phone_number = COALESCE(EXCLUDED.display_phone_number, whatsapp_org_settings.display_phone_number),
                last_verified_at = EXCLUDED.last_verified_at,
                last_verify_ok = EXCLUDED.last_verify_ok,
                last_verify_error = EXCLUDED.last_verify_error,

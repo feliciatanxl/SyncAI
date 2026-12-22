@@ -3,7 +3,7 @@
 **Project:** SyncAI — EM Services 12i Smart Work Planner  
 **Team:** Team 24  
 **Scope:** Group Database ER Model (All Integrated Domains)  
-**Source Branch & Commit:** `feature/whatsapp-webhook` (`50d45f1db47175ed12c4a170c6421cd426bfc37e` + V9 shared company WhatsApp collaboration refinement)
+**Source Branch & Commit:** `feature/whatsapp-webhook` (`e5c9cd6fd8f508c7f6e0b04ce892d9d3cad03f70` + assessment-readiness alignment; live `syncai-webhook` deployment `bbf1aa79`)
 
 ---
 

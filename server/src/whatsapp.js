@@ -6,7 +6,19 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { RuleError } from './teams.js'
 
 const E164 = /^\+[1-9]\d{7,14}$/
+const SG_LOCAL_8 = /^[689]\d{7}$/
 const API_VERSION = /^v\d{2}\.\d$/
+
+export function normalizeOrgDisplayPhone(raw) {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null
+  let cleaned = String(raw).trim().replace(/[\s\-().]/g, '')
+  if (!cleaned) return null
+  if (cleaned.startsWith('00')) cleaned = `+${cleaned.slice(2)}`
+  const bare = cleaned.startsWith('+') ? cleaned.slice(1) : cleaned
+  if (SG_LOCAL_8.test(bare)) return `+65${bare}`
+  const candidate = cleaned.startsWith('+') ? cleaned : `+${cleaned}`
+  return E164.test(candidate) ? candidate : null
+}
 
 export function normalizeWebhookPhone(raw) {
   if (typeof raw !== 'string' && typeof raw !== 'number') return null
@@ -149,7 +161,7 @@ export function createWhatsAppService({
   const webhookConfigured = Boolean(verifyToken && appSecret)
   const webhookReceiving = Boolean(webhookConfigured && String(webhookPublicUrl || '').trim())
   const configuredDisplayPhone = String(displayPhoneNumber || '').trim()
-    ? (normalizeWebhookPhone(displayPhoneNumber) || sanitizeMetaDetail(displayPhoneNumber))
+    ? (normalizeOrgDisplayPhone(displayPhoneNumber) || sanitizeMetaDetail(displayPhoneNumber))
     : null
 
   let cachedTemplates = { at: 0, list: null }
@@ -209,7 +221,7 @@ export function createWhatsAppService({
           verifiedAt: checkedAt,
         }
       }
-      const resolvedPhone = normalizeWebhookPhone(payload?.display_phone_number || '') || sanitizeMetaDetail(payload?.display_phone_number || '') || configuredDisplayPhone
+      const resolvedPhone = normalizeOrgDisplayPhone(payload?.display_phone_number || '') || sanitizeMetaDetail(payload?.display_phone_number || '') || configuredDisplayPhone
       return {
         ok: true,
         code: 'ok',

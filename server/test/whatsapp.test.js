@@ -10,7 +10,7 @@ import { createCaseCommsStore, detectMessageLanguage, sanitizeExternalText } fro
 import { createCaseStore } from '../src/cases.js'
 import { createPool, createUserStore, migrate } from '../src/db.js'
 import { databaseHost } from '../src/dbTarget.js'
-import { createWhatsAppService, maskPhone, normalizeE164, normalizeWebhookPhone, safeMetaError } from '../src/whatsapp.js'
+import { createWhatsAppService, maskPhone, normalizeE164, normalizeOrgDisplayPhone, normalizeWebhookPhone, safeMetaError } from '../src/whatsapp.js'
 import { createWhatsAppSyncBus } from '../src/whatsappStream.js'
 
 const signWebhook = (rawBody, appSecret) =>
@@ -25,6 +25,12 @@ describe('WhatsApp & AI Privacy Unit Tests', () => {
     assert.equal(normalizeWebhookPhone('bad'), null)
     assert.throws(() => normalizeE164('91234567'), /country code/i)
     assert.throws(() => normalizeE164('+012345678'), /valid international/i)
+    assert.equal(normalizeOrgDisplayPhone('8026 2125'), '+6580262125')
+    assert.equal(normalizeOrgDisplayPhone('+80262125'), '+6580262125')
+    assert.equal(normalizeOrgDisplayPhone('6580262125'), '+6580262125')
+    assert.equal(normalizeOrgDisplayPhone('+65 8026 2125'), '+6580262125')
+    assert.equal(normalizeOrgDisplayPhone('+60123456789'), '+60123456789')
+    assert.equal(normalizeOrgDisplayPhone('not-a-phone'), null)
     assert.equal(maskPhone('+6591234567'), '+65 •••• 4567')
   })
 
@@ -1466,6 +1472,27 @@ describe('WhatsApp & Communication Intelligence API (PostgreSQL)', { skip }, () 
     })
     assert.equal(deniedDraft.status, 409)
     assert.equal(deniedDraft.body.code, 'ai_drafting_disabled')
+
+    // Verify connection syncs Meta-connected +65 E.164 display number, even replacing stale 8-digit SG values
+    await call('admin', 'PATCH', '/admin/whatsapp/settings', {
+      businessDisplayName: 'Town Council Central Desk',
+      displayPhoneNumber: '8026 2125',
+      aiDraftingEnabled: true,
+    }).then((r) => {
+      assert.equal(r.status, 200)
+      assert.equal(r.body.displayPhoneNumber, '+6565550199')
+    })
+    const invalidPhone = await call('admin', 'PATCH', '/admin/whatsapp/settings', {
+      businessDisplayName: 'Town Council Central Desk',
+      displayPhoneNumber: 'not-a-phone',
+    })
+    assert.equal(invalidPhone.status, 400)
+    assert.equal(invalidPhone.body.code, 'invalid_phone')
+
+    await pool.query(`UPDATE whatsapp_org_settings SET display_phone_number = '+80262125' WHERE id = 'default'`)
+    const repairedRead = await call('mgrA', 'GET', '/whatsapp/status')
+    assert.equal(repairedRead.status, 200)
+    assert.equal(repairedRead.body.displayPhoneNumber, '+6565550199')
 
     await call('admin', 'PATCH', '/admin/whatsapp/settings', {
       businessDisplayName: 'Town Council Central Desk',

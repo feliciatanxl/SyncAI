@@ -93,4 +93,44 @@ describe('WhatsAppIntegrationCard settings & role visibility', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/admin/whatsapp/verify', expect.objectContaining({ method: 'POST' }))
     expect(el.textContent).toContain('Town Council Central Desk')
   })
+
+  it('syncs the Meta-verified +65 display phone number into the edit form after Verify connection', async () => {
+    const fetchMock = vi.fn(async (url, init) => {
+      if (String(url).includes('/api/admin/whatsapp/settings') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify({
+          outboundConfigured: true,
+          webhookConfigured: true,
+          webhookReceiving: true,
+          displayPhoneNumber: null,
+          businessDisplayName: 'SyncAI',
+          aiDraftingEnabled: true,
+          allowCustomerRepliesOnly: true,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (String(url).includes('/api/admin/whatsapp/verify')) {
+        return new Response(JSON.stringify({
+          check: { ok: true, verifiedName: 'Leaf Plant', displayPhoneNumber: '+6580262125' },
+          status: {
+            outboundConfigured: true,
+            webhookConfigured: true,
+            webhookReceiving: true,
+            displayPhoneNumber: '+6580262125',
+            businessDisplayName: 'SyncAI',
+            aiDraftingEnabled: true,
+            allowCustomerRepliesOnly: true,
+            lastVerifyOk: true,
+          },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+    globalThis.fetch = fetchMock
+
+    await renderCard({ me: { id: 'a1', role: 'admin', status: 'active' }, getToken: async () => 'admin-tok' })
+    const verifyBtn = [...el.querySelectorAll('button')].find((b) => b.textContent.includes(en['waSettings.verify']))
+    await act(async () => verifyBtn.click())
+    const inputs = [...el.querySelectorAll('input')]
+    expect(inputs.some((i) => i.value === '+6580262125')).toBe(true)
+    expect(el.textContent).toContain('+6580262125')
+  })
 })

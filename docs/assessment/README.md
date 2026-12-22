@@ -5,7 +5,7 @@
 - **Team:** Team 24
 - **Student (Category C):** Tan Xiu Li Felicia
 - **Documented Branch:** `feature/whatsapp-webhook`
-- **Documented Commit Hash:** `50d45f1db47175ed12c4a170c6421cd426bfc37e` (+ uncommitted V9 shared company WhatsApp collaboration & refinement changes on `feature/whatsapp-webhook`)
+- **Documented Commit Hash:** `e5c9cd6fd8f508c7f6e0b04ce892d9d3cad03f70` (+ final assessment-readiness documentation alignment on `feature/whatsapp-webhook`; live `syncai-webhook` deployment `bbf1aa79`)
 - **Revision Date:** 22 December 2026
 
 ---

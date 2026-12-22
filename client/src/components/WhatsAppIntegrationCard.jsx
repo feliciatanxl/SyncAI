@@ -76,6 +76,12 @@ export function WhatsAppIntegrationCard({ me, getToken, onSaved }) {
         },
       })
       setStatus(updated)
+      setForm({
+        displayPhoneNumber: updated?.displayPhoneNumber || '',
+        businessDisplayName: updated?.businessDisplayName || 'EM Services / Town Council Operations Desk',
+        aiDraftingEnabled: updated?.aiDraftingEnabled !== false,
+        allowCustomerRepliesOnly: updated?.allowCustomerRepliesOnly !== false,
+      })
       setNotice(t('waSettings.saved'))
       onSaved?.(t('waSettings.saved'))
     } catch (err) {
@@ -92,7 +98,16 @@ export function WhatsAppIntegrationCard({ me, getToken, onSaved }) {
     setNotice(null)
     try {
       const res = await apiRequest('/admin/whatsapp/verify', { method: 'POST', getToken, body: {} })
-      if (res?.status) setStatus(res.status)
+      if (res?.status) {
+        setStatus(res.status)
+        setForm((f) => ({
+          ...f,
+          displayPhoneNumber: res.status.displayPhoneNumber || f.displayPhoneNumber,
+          businessDisplayName: res.status.businessDisplayName || f.businessDisplayName,
+          aiDraftingEnabled: res.status.aiDraftingEnabled !== false,
+          allowCustomerRepliesOnly: res.status.allowCustomerRepliesOnly !== false,
+        }))
+      }
       if (res?.check?.ok) {
         const label = res.check.verifiedName || res.check.displayPhoneNumber || 'WhatsApp Business'
         setNotice(t('waSettings.verifiedOk', { name: label }))
