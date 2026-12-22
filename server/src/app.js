@@ -1,18 +1,24 @@
 import express from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { ACTIONS } from './activity.js'
+import { UUID, calendarRange, dutyChange, dutyInput } from './duties.js'
+import { emailIntakeReceiver } from './emailIntake.js'
+import { progressInput } from './dutyProgress.js'
 import {
   buildDeterministicActions, buildDeterministicReply, buildDeterministicSummary, buildDeterministicTranslation, GROQ_MODEL,
 } from './assistant.js'
 import { sanitizeExternalText } from './caseComms.js'
 import { readMultipartFormData } from './evidenceFiles.js'
 import { adminContext, cleanCaseContext } from './guardrails.js'
+import { exceptionInput, planningInstant, preferencesInput } from './planningAvailability.js'
+import { createPlanningAdvisor } from './planningAdvisor.js'
+import { PLANNING_AI_FIXTURES } from './planningAiFixtures.js'
+import { scheduleRange } from './smartSchedule.js'
 import { KINDS, cleanTeamName } from './teams.js'
 import { captureWhatsAppRawBody, mountWhatsAppWebhookRoutes } from './whatsappWebhook.js'
 
 const ROLES = ['admin', 'manager', 'member']
 const STATUSES = ['pending', 'active', 'disabled']
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const fail = (res, status, message) => res.status(status).json({ message })
 
@@ -33,6 +39,21 @@ const ALLOWED_METHODS = {
   '/teams/:id/members': ['POST'],
   '/teams/:id/members/:userId': ['DELETE'],
   '/my-teams': ['GET'],
+  '/planning/calendar': ['GET'],
+  '/planning/preferences': ['GET', 'PUT'],
+  '/planning/exceptions': ['GET', 'POST'],
+  '/planning/exceptions/:id': ['PATCH', 'DELETE'],
+  '/planning/availability': ['GET'],
+  '/planning/drafts': ['GET', 'POST'],
+  '/planning/drafts/:id': ['PATCH'],
+  '/planning/drafts/:id/entries/:assignmentId': ['PUT'],
+  '/planning/drafts/:id/ai-review': ['POST'],
+  '/planning/ai/fixtures': ['GET'],
+  '/planning/assignments': ['POST'],
+  '/planning/assignments/:id': ['PATCH'],
+  '/planning/assignments/:id/progress': ['PUT'],
+  '/planning/assignments/:id/ai-review': ['POST'],
+  '/planning/assignments/:id/ai-approval': ['POST'],
   '/activity': ['GET'],
   '/assistant': ['POST'],
   '/assistant/feedback': ['POST'],
@@ -89,6 +110,9 @@ const ALLOWED_METHODS = {
   '/cases/:id/communications/action': ['POST'],
   '/cases/:id/request/decision': ['POST'],
   '/cases/:id/reassignment': ['POST'],
+  '/integrations/email-intake': ['POST'],
+  '/case-intake': ['GET'],
+  '/case-intake/:id': ['GET'],
   '/whatsapp/status': ['GET'],
   '/whatsapp/unmatched': ['GET'],
   '/whatsapp/unmatched/:messageId/assign': ['POST'],
@@ -101,8 +125,15 @@ const ALLOWED_METHODS = {
 // `trustProxy` is how many proxies sit in front (Railway: 1), so the rate limit sees each person's real IP.
 // `cases` is the Case Action Centre store (see cases.js); without one the case routes answer 503.
 // `assistant` answers Ask SyncAI questions (see assistant.js); without one the route answers 503.
-export function createApp({ verifyToken, users, cases = null, requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30, whatsapp = null, whatsappPerWindow = 60 }) {
+export function createApp({ verifyToken, users, duties, cases = null, emailIntake = null, emailIntakePerMinute,
+  requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30, whatsapp = null, whatsappPerWindow = 60 }) {
   const app = express()
+  const planningAdvisor = createPlanningAdvisor({ assistant })
+  const planningAiLimit = rateLimit({
+    windowMs: 10 * 60 * 1000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false,
+    keyGenerator: (req) => req.user.id,
+    handler: (_req, res) => res.status(429).json({ status: 'busy', message: 'AI review is busy. The schedule remains available.' }),
+  })
   app.disable('x-powered-by')
   app.set('trust proxy', trustProxy)
 
@@ -119,6 +150,18 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
     })
     next()
   })
+  app.use(
+    '/api',
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      limit: requestsPerWindow,
+      standardHeaders: 'draft-8',
+      legacyHeaders: false,
+      handler: (_req, res) => fail(res, 429, 'Too many requests. Wait a few minutes and try again.'),
+    }),
+  )
+  // Integration credentials are checked before parsing the smaller integration payload.
+  app.post('/api/integrations/email-intake', ...emailIntakeReceiver(emailIntake, emailIntakePerMinute))
   // Writes only accept JSON (except case evidence upload routes which accept multipart/form-data).
   app.use((req, res, next) => {
     const isUploadRoute = req.method === 'POST' && /^\/api\/cases\/[^/]+\/evidence(?:\/[^/]+\/file)?\/?$/.test(req.path)
@@ -131,16 +174,6 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
     limit: '100kb',
     verify: captureWhatsAppRawBody,
   }))
-  app.use(
-    '/api',
-    rateLimit({
-      windowMs: 15 * 60 * 1000,
-      limit: requestsPerWindow,
-      standardHeaders: 'draft-8',
-      legacyHeaders: false,
-      handler: (_req, res) => fail(res, 429, 'Too many requests. Wait a few minutes and try again.'),
-    }),
-  )
 
   async function authenticate(req, res, next) {
     const token = req.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
@@ -152,6 +185,7 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
       return fail(res, 401, 'Your sign-in has expired or is not valid. Sign in again.')
     }
     req.user = await users.upsertFromToken(identity)
+    req.planningAuth = { officerId: req.user.id, tenantId: identity.tenantId, assertion: token }
     next()
   }
 
@@ -238,6 +272,133 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
   })
 
   api.get('/my-teams', authenticate, allow('manager'), async (req, res) => res.json(await users.teamsManagedBy(req.user.id)))
+
+  api.get('/planning/calendar', authenticate, allow('member', 'manager'), async (req, res) => {
+    res.json(await duties.list(req.user, calendarRange(req.query)))
+  })
+
+  api.get('/planning/preferences', authenticate, allow('member', 'manager'), async (req, res) => {
+    res.json(await duties.preferences(req.user))
+  })
+
+  api.put('/planning/preferences', authenticate, allow('member', 'manager'), async (req, res) => {
+    if (Object.hasOwn(req.body ?? {}, 'officerId')) return fail(res, 400, 'Schedule preferences apply to your own account.')
+    res.json(await duties.savePreferences(req.user, preferencesInput(req.body)))
+  })
+
+  api.get('/planning/exceptions', authenticate, allow('member', 'manager'), async (req, res) => {
+    res.json({ exceptions: await duties.exceptions(req.user) })
+  })
+
+  api.post('/planning/exceptions', authenticate, allow('member', 'manager'), async (req, res) => {
+    res.status(201).json(await duties.saveException(req.user, null, null, exceptionInput(req.body ?? {})))
+  })
+
+  function exceptionMutation(req, res, next) {
+    if (!UUID.test(req.params.id)) return fail(res, 404, 'Availability exception not found.')
+    const revision = Number(req.query.revision)
+    if (!Number.isInteger(revision) || revision < 1) return fail(res, 400, 'Provide the current exception revision.')
+    req.exceptionRevision = revision
+    next()
+  }
+
+  api.patch('/planning/exceptions/:id', authenticate, allow('member', 'manager'), exceptionMutation, async (req, res) => {
+    res.json(await duties.saveException(req.user, req.params.id, req.exceptionRevision, exceptionInput(req.body ?? {})))
+  })
+
+  api.delete('/planning/exceptions/:id', authenticate, allow('member', 'manager'), exceptionMutation, async (req, res) => {
+    await duties.saveException(req.user, req.params.id, req.exceptionRevision, null)
+    res.status(204).end()
+  })
+
+  api.get('/planning/availability', authenticate, allow('member', 'manager'), async (req, res) => {
+    res.json(await duties.availability(req.user, calendarRange(req.query), req.planningAuth))
+  })
+
+  api.get('/planning/drafts', authenticate, allow('member', 'manager'), async (req, res) => {
+    res.json({ draft: await duties.activeDraft(req.user) })
+  })
+
+  api.post('/planning/drafts', authenticate, allow('member', 'manager'), async (req, res) => {
+    const previousDraftId = req.body?.previousDraftId ?? null
+    if (previousDraftId !== null && (typeof previousDraftId !== 'string' || !UUID.test(previousDraftId))) {
+      return fail(res, 400, 'Provide a valid previous draft ID.')
+    }
+    const revision = req.body?.revision
+    if (revision != null && (!Number.isInteger(revision) || revision < 1)) return fail(res, 400, 'Provide the current draft revision.')
+    res.status(201).json({ draft: await duties.generateDraft(req.user, { ...scheduleRange(req.body ?? {}), previousDraftId, revision }, req.planningAuth) })
+  })
+
+  api.patch('/planning/drafts/:id', authenticate, allow('member', 'manager'), async (req, res) => {
+    if (!UUID.test(req.params.id)) return fail(res, 404, 'Schedule draft not found.')
+    const action = req.body?.action
+    if (!['accept', 'discard'].includes(action)) return fail(res, 400, 'Choose whether to accept or discard the draft.')
+    const revision = req.body?.revision
+    if (revision != null && (!Number.isInteger(revision) || revision < 1)) return fail(res, 400, 'Provide the current draft revision.')
+    res.json(await duties.resolveDraft(req.user, req.params.id, action, req.planningAuth, revision))
+  })
+
+  api.put('/planning/drafts/:id/entries/:assignmentId', authenticate, allow('member', 'manager'), async (req, res) => {
+    const { id, assignmentId } = req.params
+    if (!UUID.test(id) || !UUID.test(assignmentId)) return fail(res, 404, 'Draft or duty not found.')
+    const { revision, startAt, segmentIndex = 1 } = req.body ?? {}
+    if (!Number.isInteger(revision) || revision < 1) return fail(res, 400, 'Provide the current draft revision.')
+    if (!Number.isInteger(segmentIndex) || segmentIndex < 1 || segmentIndex > 1440) return fail(res, 400, 'Choose a valid duty segment.')
+    const nextStart = startAt === null ? null : planningInstant(startAt)
+    res.json({ draft: await duties.editDraft(req.user, id, revision, assignmentId, nextStart, req.planningAuth, segmentIndex) })
+  })
+
+  api.post('/planning/assignments', authenticate, allow('manager'), async (req, res) => {
+    res.status(201).json(await duties.create(req.user, dutyInput(req.body)))
+  })
+
+  api.patch('/planning/assignments/:id', authenticate, allow('manager'), async (req, res) => {
+    if (!UUID.test(req.params.id)) return fail(res, 404, 'Duty assignment not found.')
+    res.json(await duties.update(req.user, req.params.id, dutyChange(req.body)))
+  })
+
+  api.put('/planning/assignments/:id/progress', authenticate, allow('member', 'manager'), async (req, res) => {
+    const entryId = req.body?.entryId ?? null
+    if (!UUID.test(req.params.id) || (entryId !== null && (typeof entryId !== 'string' || !UUID.test(entryId)))) {
+      return fail(res, 404, 'Scheduled duty not found.')
+    }
+    res.json(await duties.recordProgress(req.user, req.params.id, entryId, progressInput(req.body ?? {})))
+  })
+
+  api.get('/planning/ai/fixtures', authenticate, allow('manager'), (_req, res) => {
+    res.json({ fixtures: Object.values(PLANNING_AI_FIXTURES) })
+  })
+
+  api.post('/planning/assignments/:id/ai-review', authenticate, allow('member', 'manager'), planningAiLimit, async (req, res) => {
+    if (!UUID.test(req.params.id)) return fail(res, 404, 'Duty assignment not found.')
+    const duty = await duties.aiDuty(req.user, req.params.id)
+    const result = await planningAdvisor.reviewDuty(duty)
+    res.json({ ...result, ...(result.status === 'available' && {
+      current: { priority: duty.priority, requiresFocus: duty.requiresFocus, minSegmentMinutes: duty.minSegmentMinutes },
+      canApprove: req.user.role === 'manager' && req.user.id !== duty.officer_id && duty.type === 'flexible' && !duty.booked,
+    }) })
+  })
+
+  api.post('/planning/assignments/:id/ai-approval', authenticate, allow('manager'), async (req, res) => {
+    const { recommendationId, changes, minSegmentMinutes } = req.body ?? {}
+    if (!UUID.test(req.params.id)) return fail(res, 404, 'Duty assignment not found.')
+    if (typeof recommendationId !== 'string' || !UUID.test(recommendationId) || !Array.isArray(changes)
+      || !changes.length || changes.length > 3 || new Set(changes).size !== changes.length
+      || changes.some((item) => !['priority', 'focus', 'split'].includes(item))) {
+      return fail(res, 400, 'Select the recommended changes to approve.')
+    }
+    const duty = await duties.aiDuty(req.user, req.params.id, true)
+    const advice = await planningAdvisor.approval(duty, recommendationId)
+    if (!advice) return res.status(409).json({ code: 'ai_recommendation_expired', message: 'The recommendation expired or the duty changed. Request a new review.' })
+    res.json(await duties.approveAdvice(req.user, duty, advice, changes, minSegmentMinutes))
+  })
+
+  api.post('/planning/drafts/:id/ai-review', authenticate, allow('member', 'manager'), planningAiLimit, async (req, res) => {
+    if (!UUID.test(req.params.id)) return fail(res, 404, 'Schedule draft not found.')
+    const { draft, permitted } = await duties.aiDraft(req.user, req.params.id)
+    if (req.body?.revision !== draft.revision) return res.status(409).json({ message: 'The draft changed. Reopen it before requesting AI review.' })
+    res.json(await planningAdvisor.reviewDraft(draft, permitted))
+  })
 
   // The audit trail, newest first. Admins only; read-only by design (there is no route to edit or delete it).
   api.get('/activity', authenticate, allow('admin'), async (req, res) => {
@@ -696,6 +857,20 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
   api.post('/cases/:id/request/decision', ...caseAccess, notYet('Deciding case requests'))
   api.post('/cases/:id/reassignment', ...caseAccess, notYet('Reassigning cases'))
 
+  const reviewIntake = [authenticate, allow('manager'), (_req, res, next) => {
+    if (!emailIntake) return fail(res, 503, 'Email intake is not enabled.')
+    next()
+  }]
+  api.get('/case-intake', ...reviewIntake, async (req, res) => {
+    const before = req.query.before ?? null
+    if (before !== null && (typeof before !== 'string' || !UUID.test(before))) return fail(res, 400, 'Provide a valid queue cursor.')
+    res.json(await emailIntake.list(req.user, before))
+  })
+  api.get('/case-intake/:id', ...reviewIntake, async (req, res) => {
+    const receipt = UUID.test(req.params.id) && await emailIntake.get(req.user, req.params.id)
+    return receipt ? res.json(receipt) : fail(res, 404, 'Intake item not found.')
+  })
+
   // A known path with the wrong method is 405 with an Allow header, not 404. Registered after every route.
   for (const [path, methods] of Object.entries(ALLOWED_METHODS)) {
     api.all(path, (_req, res) => {
@@ -706,12 +881,30 @@ export function createApp({ verifyToken, users, cases = null, requestsPerWindow 
 
   app.use('/api', api)
   app.use((_req, res) => fail(res, 404, 'Not found.'))
-  app.use((err, _req, res, _next) => {
+  app.use((err, req, res, _next) => {
     // Broken team rules carry a code the app translates into the person's language.
     if (err.expose && err.code) return res.status(err.status).json({ message: err.message, code: err.code, ...err.extra })
     // Malformed JSON is the client's mistake; everything else stays vague so internals aren't exposed.
     if (err.type === 'entity.parse.failed') return fail(res, 400, 'The request body is not valid JSON.')
     if (err.type === 'entity.too.large') return fail(res, 413, 'The request body is too large.')
+    if (/^\/api\/(?:integrations\/email-intake\/?$|case-intake(?:\/|$))/i.test(req.path)) {
+      if (err.status === 415) return fail(res, 415, 'Use uncompressed JSON encoded as UTF-8.')
+      if (err.status === 400) return fail(res, 400, 'The request body is invalid.')
+      console.error('Email intake request failed.')
+      return fail(res, 503, 'Email intake is temporarily unavailable. Retry shortly.')
+    }
+    if (req.path.startsWith('/api/planning/')) {
+      const code = err.code
+      const schema = ['42P01', '42703'].includes(code)
+      const unavailable = typeof code === 'string' && (code.startsWith('08')
+        || ['57P01', '57P02', '57P03', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'].includes(code))
+      if (schema || unavailable) {
+        console.error('Planning database request failed:', { method: req.method, sqlState: code })
+        return res.status(503).json(schema
+          ? { code: 'planning_schema_unavailable', message: 'The scheduling database is missing required tables or columns. Ask an administrator to restart the current SyncAI API so it can run its migrations.' }
+          : { code: 'planning_database_unavailable', message: 'SyncAI could not connect to the scheduling database. Retry shortly. If it persists, ask an administrator to check PostgreSQL.' })
+      }
+    }
     console.error(err)
     fail(res, 500, 'Something went wrong on our side.')
   })

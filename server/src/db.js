@@ -1,7 +1,9 @@
 import pg from 'pg'
 import { eventsForChange } from './activity.js'
+import { DUTY_SCHEMA } from './dutySchema.js'
 import { RuleError, checkPlacement, staleKinds } from './teams.js'
 import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4, CASE_SCHEMA_V7 } from './cases.js'
+import { EMAIL_INTAKE_SCHEMA } from './emailIntake.js'
 export { DEFAULT_DB_RETRY, isTransientConnectionError, retryTransientDbOperation, runTransactionBeforeBeginRetry } from './dbRetry.js'
 
 const SCHEMA = `
@@ -50,6 +52,8 @@ CREATE TABLE IF NOT EXISTS team_memberships (
   PRIMARY KEY (team_id, user_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_team_per_member ON team_memberships (user_id) WHERE kind = 'member';
+
+${DUTY_SCHEMA}
 `
 
 const COLUMNS = 'id, email, display_name AS "displayName", role, status, created_at AS "createdAt", last_active_at AS "lastActiveAt"'
@@ -122,7 +126,7 @@ export const MIGRATIONS = [
   { version: 3, name: 'case_action_centre_v2_crud', sql: CASE_SCHEMA_V2 },
   { version: 4, name: 'whatsapp_communication_intelligence', sql: CASE_SCHEMA_V4 },
   { version: 5, name: 'planning_duty_case_link', sql: PLANNING_DUTY_CASE_LINK_SQL },
-  { version: 6, name: 'case_email_intake_foundation', sql: CASE_EMAIL_INTAKE_FOUNDATION_SQL },
+  { version: 6, name: 'case_email_intake_foundation', sql: CASE_EMAIL_INTAKE_FOUNDATION_SQL || EMAIL_INTAKE_SCHEMA },
   { version: 7, name: 'case_action_centre_v3_complete_crud', sql: CASE_SCHEMA_V7 },
 ]
 
@@ -283,6 +287,7 @@ const REQUIRED_TABLES = ['users', 'activity', 'teams', 'team_memberships', 'sche
   'whatsapp_webhook_events', 'case_email_intake', 'case_email_intake_audit']
 const REQUIRED_COLUMNS = [
   ['users', 'last_active_at'],
+  ['duties', 'case_id'],
   ['cases', 'follow_up_due'],
   ['cases', 'version'],
   ['cases', 'created_by'],
