@@ -835,9 +835,12 @@ describe('Category C full-stack CRUD UI workflows', () => {
       expect(svc.translateMessage).toHaveBeenCalledWith('c1', expect.objectContaining({ messageId: 'wa-in-1' }))
       expect(document.body.textContent).toContain('When will someone come check the pipe?')
 
-      // Summarise conversation displays structured insights
+      // Insights starts closed by default; clicking Insights opens the drawer without wiping unsaved draft
+      expect(document.querySelector('.comm-insights')).toBeNull()
+      await act(async () => byText('.comm-top-actions button', en['cases.comm.insights']).click())
       await act(async () => byText('.comm-insights button', en['cases.comm.summariseChat']).click())
       expect(document.body.textContent).toContain('Asks when plumbing check is scheduled.')
+      expect(document.querySelector(`[aria-label="${en['cases.wa.draftLabel']}"]`).value).toBe('Officer unsaved draft text')
 
       // AI failure surfaces clear error message cleanly
       await act(async () => byText('.comm-ai-bar button', en['cases.comm.suggestReply']).click())

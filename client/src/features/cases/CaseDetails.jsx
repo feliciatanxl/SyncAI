@@ -7,8 +7,8 @@ import {
 import {
   Archive16Regular, ArrowCounterclockwise16Regular, ArrowTrending16Regular, Chat16Regular,
   Checkmark16Regular, Clock16Regular, Dismiss20Regular, DismissCircle16Regular, Edit16Regular, Folder16Regular, History16Regular,
-  Info16Regular, Location16Regular, MoreHorizontal16Regular, People16Regular, PersonAdd16Regular,
-  Shield16Regular, Sparkle16Regular, TargetArrow16Regular, Warning16Regular,
+  Info16Regular, Location16Regular, MoreHorizontal16Regular, PanelLeftContract16Regular, PanelLeftExpand16Regular,
+  People16Regular, PersonAdd16Regular, Shield16Regular, Sparkle16Regular, TargetArrow16Regular, Warning16Regular,
 } from '@fluentui/react-icons'
 import { useLocale, useT } from '../../lib/i18n.js'
 import { activeBlockers, activeEvidence, caseStage, checkArchive, checkCancel, checkReinstate, closureReadiness, detectFollowUps } from './caseLogic.js'
@@ -139,6 +139,7 @@ export function CaseDetailsBody({
 }) {
   const t = useT()
   const locale = useLocale()
+  const [navCollapsed, setNavCollapsed] = useState(false)
   const stage = caseStage(kase)
   const closed = stage === 'closed'
   const cancelled = stage === 'cancelled'
@@ -270,7 +271,7 @@ export function CaseDetailsBody({
         </div>
       </div>
 
-      <header className="case-ws-header">
+      <header className={`case-ws-header${tab === 'comms' ? ' is-comms' : ''}`}>
         <div className="case-ws-heading">
           <h2 id="case-ws-title" className="case-ws-title">{kase.title}</h2>
           <div className="case-ws-owner">
@@ -314,31 +315,47 @@ export function CaseDetailsBody({
         </MessageBar>
       )}
 
-      <div className={`case-ws-main${tab === 'comms' ? ' is-comms' : ''}`}>
-        <TabList vertical selectedValue={tab} onTabSelect={(_e, d) => { onClearFocus?.(); onTab(d.value) }} className="case-ws-nav" aria-label={t('cases.ws.sections')}>
-          {TAB_GROUPS.flatMap((grp) => [
-            <div key={`g-${grp.key}`} className="case-ws-nav-group" role="presentation">{t(`cases.nav.${grp.key}`)}</div>,
-            ...grp.tabs.map((id) => {
-              const Icon = TAB_ICONS[id]
-              const n = counts[id]
-              const hasWaAlert = id === 'comms' && waTotal > 0
-              return (
-                <Tab key={id} value={id} icon={<Icon />}>
-                  <span className="case-ws-tab">
-                    <span className="case-ws-tab-label">{t(`cases.d.${id}`)}</span>
-                    {id === 'closure'
-                      ? <span className={`case-ws-count ${readiness.ready ? 'is-ok' : 'is-alert'}`} aria-label={readyLabel}>{readiness.ready ? '✓' : '!'}</span>
-                      : n != null && (
-                        <span className={`case-ws-count ${(n > 0 && (id === 'followUps' || id === 'blockers')) || hasWaAlert ? 'is-warn' : ''}`}>
-                          {n}
-                        </span>
-                      )}
-                  </span>
-                </Tab>
-              )
-            }),
-          ])}
-        </TabList>
+      <div className={`case-ws-main${tab === 'comms' ? ' is-comms' : ''}${navCollapsed ? ' is-nav-collapsed' : ''}`}>
+        <div className="case-ws-nav-col">
+          <div className="case-ws-nav-head">
+            <Button
+              size="small"
+              appearance="subtle"
+              className="case-ws-nav-toggle"
+              icon={navCollapsed ? <PanelLeftExpand16Regular /> : <PanelLeftContract16Regular />}
+              aria-expanded={!navCollapsed}
+              aria-label={navCollapsed ? t('cases.ws.expandNav') : t('cases.ws.collapseNav')}
+              title={navCollapsed ? t('cases.ws.expandNav') : t('cases.ws.collapseNav')}
+              onClick={() => setNavCollapsed((v) => !v)}
+            >
+              {!navCollapsed && <span>{t('cases.ws.collapseNav')}</span>}
+            </Button>
+          </div>
+          <TabList vertical selectedValue={tab} onTabSelect={(_e, d) => { onClearFocus?.(); onTab(d.value) }} className="case-ws-nav" aria-label={t('cases.ws.sections')}>
+            {TAB_GROUPS.flatMap((grp) => [
+              <div key={`g-${grp.key}`} className="case-ws-nav-group" role="presentation">{t(`cases.nav.${grp.key}`)}</div>,
+              ...grp.tabs.map((id) => {
+                const Icon = TAB_ICONS[id]
+                const n = counts[id]
+                const hasWaAlert = id === 'comms' && waTotal > 0
+                return (
+                  <Tab key={id} value={id} icon={<Icon />} title={t(`cases.d.${id}`)}>
+                    <span className="case-ws-tab">
+                      <span className="case-ws-tab-label">{t(`cases.d.${id}`)}</span>
+                      {id === 'closure'
+                        ? <span className={`case-ws-count ${readiness.ready ? 'is-ok' : 'is-alert'}`} aria-label={readyLabel}>{readiness.ready ? '✓' : '!'}</span>
+                        : n != null && (
+                          <span className={`case-ws-count ${(n > 0 && (id === 'followUps' || id === 'blockers')) || hasWaAlert ? 'is-warn' : ''}`}>
+                            {n}
+                          </span>
+                        )}
+                    </span>
+                  </Tab>
+                )
+              }),
+            ])}
+          </TabList>
+        </div>
         <div className={`case-ws-content${tab === 'comms' ? ' is-comms' : ''}`}>
           <TabPanel
             kase={kase}
