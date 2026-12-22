@@ -175,16 +175,55 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     verify: captureWhatsAppRawBody,
   }))
 
+  const DB_DOWN_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', '57P01', '57P02', '57P03', '08000', '08001', '08003', '08006'])
+
   async function authenticate(req, res, next) {
     const token = req.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
-    if (!token) return fail(res, 401, 'Sign in to continue.')
+    if (!token) {
+      return res.status(401).json({ code: 'auth_required', message: 'Sign in to continue.' })
+    }
     let identity
     try {
       identity = await verifyToken(token)
-    } catch {
-      return fail(res, 401, 'Your sign-in has expired or is not valid. Sign in again.')
+    } catch (err) {
+      const status = err?.status === 403 || err?.status === 503 ? err.status : 401
+      const code = err?.code || (status === 503 ? 'auth_service_unavailable' : 'token_invalid')
+      const message = err?.code && err?.message
+        ? err.message
+        : 'Your sign-in has expired or is not valid. Sign in again.'
+      const diag = err?.diagnostic || {
+        errorName: err?.name || 'Error',
+        errorCode: err?.code || err?.cause?.code || 'ERR_UNKNOWN',
+        claim: err?.claim || null,
+        reason: typeof err?.message === 'string' ? err.message.slice(0, 200) : 'verification_failed',
+      }
+      console.warn('[auth] Token verification failed', JSON.stringify({
+        method: req.method,
+        path: req.path,
+        status,
+        code,
+        ...diag,
+      }))
+      return res.status(status).json({ code, message })
     }
-    req.user = await users.upsertFromToken(identity)
+    try {
+      req.user = await users.upsertFromToken(identity)
+    } catch (err) {
+      const pgCode = err?.code || err?.cause?.code
+      if (DB_DOWN_CODES.has(pgCode) || /timeout|terminating connection|Connection terminated/i.test(err?.message || '')) {
+        console.error('[auth] User upsert failed because PostgreSQL is unavailable', JSON.stringify({
+          method: req.method,
+          path: req.path,
+          errorName: err?.name || 'Error',
+          errorCode: pgCode || 'DB_UNAVAILABLE',
+        }))
+        return res.status(503).json({
+          code: 'database_unavailable',
+          message: 'SyncAI database is temporarily unavailable. Try again shortly.',
+        })
+      }
+      throw err
+    }
     req.planningAuth = { officerId: req.user.id, tenantId: identity.tenantId, assertion: token }
     next()
   }
