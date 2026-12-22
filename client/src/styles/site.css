@@ -1752,3 +1752,22 @@ code { font-size: 0.9em; }
 
 /* People table: keep the status pill on one line so its text stays inside the pill. */
 .status-pill { white-space: nowrap; }
+
+/* Company WhatsApp Business integration card (Admin & Member/Manager Settings) */
+.wa-settings-card { margin-top: 16px; display: grid; gap: 12px; }
+.wa-status-grid {
+  margin: 4px 0 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px 16px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--colorNeutralBackground2);
+  border: 1px solid var(--colorNeutralStroke2);
+}
+.wa-status-grid > div { display: grid; gap: 4px; align-content: start; min-width: 0; }
+.wa-status-grid dt { font-size: 0.75rem; font-weight: 600; color: var(--colorNeutralForeground3); }
+.wa-status-grid dd { margin: 0; font-size: 0.875rem; font-weight: 600; color: var(--colorNeutralForeground1); overflow-wrap: anywhere; }
+.wa-settings-form { display: grid; gap: 12px; margin-top: 4px; }
+.wa-settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.wa-settings-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }

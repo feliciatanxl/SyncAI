@@ -225,14 +225,28 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
       return undefined
     }
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null
+    let prevStatus = 'idle'
     const stop = service.subscribeWhatsAppSync({
       signal: ctrl?.signal,
-      onStatusChange: (status) => setSseConnected(status === 'connected'),
+      onStatusChange: (status) => {
+        const next = status || 'idle'
+        const reconnected = next === 'connected' && prevStatus === 'reconnecting'
+        prevStatus = next
+        setSseConnected(next === 'connected')
+        if (reconnected) {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+          loadRef.current(archiveModeRef.current, { background: true })
+          onCasesChangedRef.current?.()
+          if (openIdRef.current) hydrateCaseRef.current(openIdRef.current, { silent: true })
+        }
+      },
       onEvent: (ev) => {
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
         loadRef.current(archiveModeRef.current, { background: true })
         onCasesChangedRef.current?.()
-        if (ev?.caseId && ev.caseId === openIdRef.current) {
+        if (ev?.type === 'resync' && openIdRef.current) {
+          hydrateCaseRef.current(openIdRef.current, { silent: true })
+        } else if (ev?.caseId && ev.caseId === openIdRef.current) {
           hydrateCaseRef.current(ev.caseId, { silent: true })
         }
       },
@@ -380,7 +394,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
     : (activeCasesCache ? visibleCases(activeCasesCache, me, data?.managedOfficerIds) : [])
   const shift = shiftCounts(activeSource, now)
   const unreadCommsCount = activeSource.filter((c) =>
-    (c.whatsappUnreadCount || 0) > 0 || (c.whatsappAlertCount || 0) > 0 || (c.whatsappUnackedCount || 0) > 0).length
+    (c.whatsappUnreadCount || 0) > 0 || (c.whatsappAlertCount || 0) > 0).length
   const unmatchedCount = data?.unmatchedWhatsappCount ?? 0
   const unmatchedConversationCount = data?.unmatchedConversationCount ?? unmatchedCount
 
@@ -441,7 +455,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
     if (filters.quick === 'blocked') return isActiveWorkflowCase(c) && caseStage(c) === 'pending_external'
     if (filters.quick === 'ready') return isActiveWorkflowCase(c) && caseStage(c) === 'ready_for_closure'
     if (filters.quick === 'unreadComms') {
-      return (c.whatsappUnreadCount || 0) > 0 || (c.whatsappAlertCount || 0) > 0 || (c.whatsappUnackedCount || 0) > 0
+      return (c.whatsappUnreadCount || 0) > 0 || (c.whatsappAlertCount || 0) > 0
     }
     return true
   }

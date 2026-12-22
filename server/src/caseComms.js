@@ -52,10 +52,11 @@ export function sanitizeExternalText(raw) {
   return { text: s.slice(0, 600), masked: s !== before, injectionBlocked: false }
 }
 
-function deriveConversationStatus({ failedCount = 0, unreadCount = 0, unackedCount = 0, lastMessageDirection = null }) {
+function deriveConversationStatus({ failedCount = 0, repliedStatus = null, unreadCount = 0, lastMessageDirection = null }) {
   if (failedCount > 0) return 'sending_failed'
+  if (repliedStatus === 'awaiting_reply') return 'needs_reply'
+  if (repliedStatus === 'replied') return 'awaiting_response'
   if (unreadCount > 0 || lastMessageDirection === 'inbound') return 'needs_reply'
-  if (unackedCount > 0) return 'followup_required'
   if (lastMessageDirection === 'outbound') return 'awaiting_response'
   return 'up_to_date'
 }
@@ -91,11 +92,22 @@ const mapContact = (r, windowInfo = null) => ({
   lastInboundAt: windowInfo?.lastInboundAt ?? null,
   unreadCount: windowInfo?.unreadCount ?? 0,
   failedCount: windowInfo?.failedCount ?? 0,
+  historicalFailedCount: windowInfo?.historicalFailedCount ?? 0,
   unackedCount: windowInfo?.unackedCount ?? 0,
+  repliedStatus: windowInfo?.repliedStatus ?? 'no_messages',
+  lastSuccessfulReplyAt: windowInfo?.lastSuccessfulReplyAt ?? null,
+  lastReplyByUserId: windowInfo?.lastReplyByUserId ?? null,
+  lastReplyByLabel: windowInfo?.lastReplyByLabel ?? '',
+  lastReplyByRole: windowInfo?.lastReplyByRole ?? null,
+  lastReplyMethod: windowInfo?.lastReplyMethod ?? null,
+  lastReplyStatus: windowInfo?.lastReplyStatus ?? null,
   lastMessagePreview: windowInfo?.lastMessagePreview ?? '',
   lastMessageAt: windowInfo?.lastMessageAt ?? null,
   lastMessageDirection: windowInfo?.lastMessageDirection ?? null,
   lastMessageStatus: windowInfo?.lastMessageStatus ?? null,
+  lastMessageSenderUserId: windowInfo?.lastMessageSenderUserId ?? null,
+  lastMessageSenderLabel: windowInfo?.lastMessageSenderLabel ?? '',
+  lastMessageSenderRole: windowInfo?.lastMessageSenderRole ?? null,
   conversationStatus: deriveConversationStatus(windowInfo ?? {}),
   inboundRouting: windowInfo?.inboundRouting ?? null,
 })
@@ -123,6 +135,9 @@ const mapMessage = (r) => {
     providerMessageId: r.providerMessageId ?? r.provider_message_id ?? null,
     senderUserId: r.senderUserId ?? r.sender_user_id ?? null,
     senderLabel: r.senderLabel ?? r.sender_label ?? '',
+    senderRole: r.senderRole ?? r.sender_role ?? null,
+    sendMethod: r.sendMethod ?? r.send_method ?? (direction === 'inbound' ? 'inbound' : 'manual'),
+    readByMe: r.readByMe ?? r.read_by_me ?? false,
     errorCode: r.errorCode ?? r.error_code ?? null,
     errorMessage: r.errorMessage ?? r.error_message ?? null,
     sentAt: r.sentAt ?? r.sent_at ?? null,
@@ -140,7 +155,12 @@ const mapMessage = (r) => {
   }
 }
 
-export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransaction = transaction, webhookMaxTotalMs = 12_000, hydrate, audit, recordCaseHistory, actorLabel, text, bool, when, whatsapp, onWhatsAppSync = null }) {
+export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransaction = transaction, webhookMaxTotalMs = 12_000, hydrate, audit, recordCaseHistory, actorLabel, text, bool, when, whatsapp, getEnrichedWhatsAppStatus = null, onWhatsAppSync = null }) {
+  const configuredBizPhoneId = () => String(whatsapp?.getPhoneNumberId?.() || '').trim() || 'default'
+  const resolveRouteBizId = (rawBizId) => {
+    const cleaned = String(rawBizId || '').trim()
+    return cleaned && cleaned !== 'default' ? cleaned : configuredBizPhoneId()
+  }
   const emitSync = (payload) => {
     if (typeof onWhatsAppSync === 'function') {
       Promise.resolve(onWhatsAppSync(payload)).catch(() => {})
@@ -158,7 +178,7 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
       [user.id, caseId],
     )).rows
     if (!rows.length) throw new RuleError(404, 'case_not_found', 'Case not found.')
-    return (await hydrate(db, rows))[0]
+    return (await hydrate(db, rows, { userId: user?.id ?? null }))[0]
   }
 
   function assertCommsCaseEditable(kase, verb = 'modifying contacts') {
@@ -182,22 +202,66 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
     )).rows
 
     const msgStats = (await db.query(
-      `SELECT contact_id AS "contactId",
-              max(created_at) FILTER (WHERE direction = 'inbound' AND match_status = 'matched') AS "lastInboundAt",
-              count(*) FILTER (WHERE direction = 'inbound' AND match_status = 'matched' AND staff_read_at IS NULL)::int AS "unreadCount",
-              count(*) FILTER (WHERE match_status = 'matched' AND status IN ('failed', 'delivery_unknown'))::int AS "failedCount",
-              count(*) FILTER (WHERE direction = 'inbound' AND match_status = 'matched' AND acknowledged_at IS NULL)::int AS "unackedCount"
-       FROM case_whatsapp_messages
-       WHERE case_id = $1 AND contact_id IS NOT NULL
+      `SELECT m.contact_id AS "contactId",
+              max(m.created_at) FILTER (WHERE m.direction = 'inbound' AND m.match_status = 'matched') AS "lastInboundAt",
+              max(m.created_at) FILTER (
+                WHERE m.direction = 'outbound' AND m.match_status = 'matched'
+                  AND m.status IN ('accepted', 'sent', 'delivered', 'read')
+              ) AS "lastSuccessfulReplyAt",
+              count(*) FILTER (
+                WHERE m.direction = 'inbound' AND m.match_status = 'matched'
+                  AND ($2::uuid IS NULL OR NOT EXISTS (
+                    SELECT 1 FROM case_whatsapp_message_reads r WHERE r.message_id = m.id AND r.user_id = $2
+                  ))
+              )::int AS "unreadCount",
+              count(*) FILTER (
+                WHERE m.direction = 'outbound' AND m.match_status = 'matched' AND m.status IN ('failed', 'delivery_unknown')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM case_whatsapp_messages r
+                    WHERE r.retry_of_message_id = m.id
+                      AND r.status IN ('sending', 'accepted', 'sent', 'delivered', 'read')
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM case_whatsapp_messages newer
+                    WHERE newer.case_id = m.case_id
+                      AND newer.contact_id = m.contact_id
+                      AND newer.match_status = 'matched'
+                      AND newer.created_at > m.created_at
+                      AND (
+                        newer.direction = 'inbound'
+                        OR (newer.direction = 'outbound' AND newer.status IN ('accepted', 'sent', 'delivered', 'read'))
+                      )
+                  )
+              )::int AS "failedCount",
+              count(*) FILTER (
+                WHERE m.direction = 'outbound' AND m.match_status = 'matched' AND m.status IN ('failed', 'delivery_unknown')
+              )::int AS "historicalFailedCount",
+              count(*) FILTER (WHERE m.direction = 'inbound' AND m.match_status = 'matched' AND m.acknowledged_at IS NULL)::int AS "unackedCount"
+       FROM case_whatsapp_messages m
+       WHERE m.case_id = $1 AND m.contact_id IS NOT NULL
        GROUP BY contact_id`,
-      [caseId],
+      [caseId, user?.id ?? null],
     )).rows
 
     const lastMsgs = (await db.query(
       `SELECT DISTINCT ON (contact_id)
-              contact_id AS "contactId", direction, status, body, created_at AS "createdAt"
+              contact_id AS "contactId", direction, status, body, created_at AS "createdAt",
+              sender_user_id AS "senderUserId", sender_label AS "senderLabel", sender_role AS "senderRole",
+              send_method AS "sendMethod"
        FROM case_whatsapp_messages
        WHERE case_id = $1 AND contact_id IS NOT NULL AND match_status = 'matched'
+       ORDER BY contact_id, created_at DESC`,
+      [caseId],
+    )).rows
+
+    const lastSuccessfulReplies = (await db.query(
+      `SELECT DISTINCT ON (contact_id)
+              contact_id AS "contactId", created_at AS "createdAt", direction, status,
+              sender_user_id AS "senderUserId", sender_label AS "senderLabel", sender_role AS "senderRole",
+              send_method AS "sendMethod"
+       FROM case_whatsapp_messages
+       WHERE case_id = $1 AND contact_id IS NOT NULL AND match_status = 'matched'
+         AND direction = 'outbound' AND status IN ('accepted', 'sent', 'delivered', 'read')
        ORDER BY contact_id, created_at DESC`,
       [caseId],
     )).rows
@@ -249,8 +313,8 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
                 assigned_by_label AS "assignedByLabel", reason, updated_at AS "updatedAt"
          FROM whatsapp_conversation_routes
          WHERE sender_phone_e164 = ANY($1::text[]) AND active = true
-         ORDER BY updated_at DESC`,
-        [uniquePhones],
+         ORDER BY (business_phone_number_id = $2) DESC, updated_at DESC`,
+        [uniquePhones, configuredBizPhoneId()],
       )).rows
       for (const rr of routeRows) {
         if (!routesByPhone.has(rr.phoneE164)) routesByPhone.set(rr.phoneE164, rr)
@@ -259,10 +323,24 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
 
     const statByContact = new Map(msgStats.map((s) => [s.contactId, s]))
     const lastByContact = new Map(lastMsgs.map((m) => [m.contactId, m]))
+    const lastReplyByContact = new Map(
+      lastSuccessfulReplies
+        .filter((m) => m.direction !== 'inbound' && ['accepted', 'sent', 'delivered', 'read'].includes(m.status))
+        .map((m) => [m.contactId, m]),
+    )
     return rows.map((r) => {
       const st = statByContact.get(r.id)
       const lm = lastByContact.get(r.id)
+      const lr = lastReplyByContact.get(r.id)
       const lastIn = st?.lastInboundAt ? new Date(st.lastInboundAt) : null
+      const lastRep = st?.lastSuccessfulReplyAt
+        ? new Date(st.lastSuccessfulReplyAt)
+        : (lr?.createdAt ? new Date(lr.createdAt) : null)
+      const repliedStatus = lastIn
+        ? (!lastRep || lastIn > lastRep ? 'awaiting_reply' : 'replied')
+        : lastRep
+          ? 'replied'
+          : (lm?.direction === 'inbound' ? 'awaiting_reply' : lm?.direction === 'outbound' && !['failed', 'delivery_unknown', 'sending'].includes(lm?.status) ? 'replied' : 'no_messages')
       const windowUntil = lastIn ? new Date(lastIn.getTime() + 24 * 3_600_000) : null
       const preview = lm?.body ? String(lm.body).replace(/\s+/g, ' ').trim().slice(0, 90) : ''
 
@@ -313,11 +391,22 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         windowOpen: Boolean(windowUntil && windowUntil > now),
         unreadCount: st?.unreadCount ?? 0,
         failedCount: st?.failedCount ?? 0,
+        historicalFailedCount: st?.historicalFailedCount ?? st?.failedCount ?? 0,
         unackedCount: st?.unackedCount ?? 0,
+        repliedStatus,
+        lastSuccessfulReplyAt: lastRep?.toISOString() ?? null,
+        lastReplyByUserId: lr?.senderUserId ?? null,
+        lastReplyByLabel: lr?.senderLabel ?? '',
+        lastReplyByRole: lr?.senderRole ?? null,
+        lastReplyMethod: lr?.sendMethod ?? null,
+        lastReplyStatus: lr?.status ?? null,
         lastMessagePreview: preview,
         lastMessageAt: lm?.createdAt ? new Date(lm.createdAt).toISOString() : null,
         lastMessageDirection: lm?.direction ?? null,
         lastMessageStatus: lm?.status ?? null,
+        lastMessageSenderUserId: lm?.senderUserId ?? null,
+        lastMessageSenderLabel: lm?.senderLabel ?? '',
+        lastMessageSenderRole: lm?.senderRole ?? null,
         inboundRouting,
       })
     })
@@ -352,7 +441,8 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
           'SELECT id, from_phone_e164 AS "fromPhoneE164", business_phone_number_id AS "businessPhoneNumberId" FROM case_whatsapp_messages WHERE match_status = \'unmatched\' ORDER BY created_at LIMIT 300',
         )).rows
         const matchedIds = candidates
-          .filter((r) => conversationKeyOf(r.fromPhoneE164, r.businessPhoneNumberId || 'default') === conversationId)
+          .filter((r) => conversationKeyOf(r.fromPhoneE164, resolveRouteBizId(r.businessPhoneNumberId || 'default')) === conversationId
+            || conversationKeyOf(r.fromPhoneE164, r.businessPhoneNumberId || 'default') === conversationId)
           .map((r) => r.id)
         if (matchedIds.length) {
           lockedRows = (await db.query(
@@ -368,14 +458,18 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
       }
 
       const senderPhones = new Set(lockedRows.map((r) => r.from_phone_e164 || ''))
-      const bizIds = new Set(lockedRows.map((r) => r.business_phone_number_id || 'default'))
-      if (senderPhones.size > 1 || bizIds.size > 1) {
+      const rawBizIds = [...new Set(lockedRows.map((r) => r.business_phone_number_id || 'default'))]
+      const normalizedBizIds = new Set(rawBizIds.map((b) => resolveRouteBizId(b)))
+      if (senderPhones.size > 1 || normalizedBizIds.size > 1) {
         throw new RuleError(400, 'mixed_conversations', 'Assign messages from one sender conversation at a time.')
       }
       const senderPhone = lockedRows[0].from_phone_e164
-      const bizPhoneId = lockedRows[0].business_phone_number_id || 'default'
-      const bizPhoneE164 = lockedRows[0].business_phone_e164 || lockedRows[0].to_phone_e164 || null
-      if (conversationId && conversationKeyOf(senderPhone, bizPhoneId) !== conversationId) {
+      const messageBizPhoneId = lockedRows[0].business_phone_number_id || 'default'
+      const bizPhoneId = resolveRouteBizId(rawBizIds.find((b) => b && b !== 'default') || messageBizPhoneId)
+      const bizPhoneE164 = lockedRows.find((r) => r.business_phone_e164 || r.to_phone_e164)?.business_phone_e164
+        || lockedRows[0].to_phone_e164
+        || null
+      if (conversationId && !rawBizIds.some((b) => conversationKeyOf(senderPhone, b) === conversationId || conversationKeyOf(senderPhone, resolveRouteBizId(b)) === conversationId)) {
         throw new RuleError(400, 'conversation_mismatch', 'Selected messages do not belong to the specified conversation.')
       }
 
@@ -421,21 +515,31 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
 
       let routePersisted = false
       if (rememberRoute && senderPhone) {
-        const existingRoute = (await db.query(
-          `SELECT id, case_id AS "caseId", active
+        const existingRoutes = (await db.query(
+          `SELECT id, case_id AS "caseId", business_phone_number_id AS "businessPhoneNumberId", active
            FROM whatsapp_conversation_routes
-           WHERE sender_phone_e164 = $1 AND business_phone_number_id = $2
+           WHERE sender_phone_e164 = $1 AND business_phone_number_id IN ($2, 'default')
+           ORDER BY (business_phone_number_id = $2) DESC, active DESC, updated_at DESC
            FOR UPDATE`,
           [senderPhone, bizPhoneId],
-        )).rows[0]
-        if (existingRoute?.active && existingRoute.caseId !== targetCaseId) {
+        )).rows
+        const activeOther = existingRoutes.find((r) => r.active && r.caseId !== targetCaseId)
+        if (activeOther) {
           const canManageExisting = (await db.query(
             `SELECT 1 FROM cases c WHERE c.id = $2 AND ${scope}`,
-            [user.id, existingRoute.caseId],
+            [user.id, activeOther.caseId],
           )).rowCount > 0
           if (!canManageExisting) {
             throw new RuleError(403, 'route_managed_elsewhere', 'Inbound conversation routing is already managed on another authorised case.')
           }
+        }
+        if (bizPhoneId !== 'default') {
+          await db.query(
+            `UPDATE whatsapp_conversation_routes
+             SET active = false, updated_at = now()
+             WHERE sender_phone_e164 = $1 AND business_phone_number_id = 'default' AND active = true`,
+            [senderPhone],
+          )
         }
         await db.query(
           `INSERT INTO whatsapp_conversation_routes (
@@ -496,12 +600,15 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
     async listContacts(user, caseId) {
       await loadScopedCase(pool, user, caseId)
       const contacts = await queryContactsWithWindows(pool, caseId, new Date(), user)
-      return {
-        contacts,
-        whatsappStatus: whatsapp?.getPublicStatus?.() ?? {
+      const whatsappStatus = typeof getEnrichedWhatsAppStatus === 'function'
+        ? await getEnrichedWhatsAppStatus()
+        : (whatsapp?.getPublicStatus?.() ?? {
           enabled: false, outboundConfigured: false, templatesConfigured: false,
           webhookConfigured: false, webhookReceiving: false, allowlistActive: false, retentionDays: 180,
-        },
+        })
+      return {
+        contacts,
+        whatsappStatus,
       }
     },
 
@@ -825,6 +932,18 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         ? query.status
         : null
 
+      if (markRead) {
+        await pool.query(
+          `INSERT INTO case_whatsapp_message_reads (message_id, user_id, read_at)
+           SELECT id, $2, now()
+           FROM case_whatsapp_messages
+           WHERE case_id = $1 AND direction = 'inbound' AND match_status = 'matched'
+             AND ($3::uuid IS NULL OR contact_id = $3)
+           ON CONFLICT (message_id, user_id) DO NOTHING`,
+          [caseId, user.id, contactId],
+        )
+      }
+
       const rows = (await pool.query(
         `SELECT m.id, m.case_id AS "caseId", m.contact_id AS "contactId", cc.name AS "contactName",
                 cc.contact_type AS "contactType", m.direction, m.message_mode AS "messageMode",
@@ -832,13 +951,17 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
                 m.body, m.status, m.match_status AS "matchStatus", m.client_request_id AS "clientRequestId",
                 m.retry_of_message_id AS "retryOfMessageId",
                 m.provider_message_id AS "providerMessageId", m.sender_user_id AS "senderUserId",
-                m.sender_label AS "senderLabel", m.from_phone_e164 AS "fromPhoneE164", m.to_phone_e164 AS "toPhoneE164",
+                m.sender_label AS "senderLabel", m.sender_role AS "senderRole", m.send_method AS "sendMethod",
+                m.from_phone_e164 AS "fromPhoneE164", m.to_phone_e164 AS "toPhoneE164",
                 m.error_code AS "errorCode", m.error_message AS "errorMessage",
                 m.sent_at AS "sentAt", m.delivered_at AS "deliveredAt", m.read_at AS "readAt", m.failed_at AS "failedAt",
                 m.status_updated_at AS "statusUpdatedAt", m.staff_read_at AS "staffReadAt",
                 m.acknowledged_at AS "acknowledgedAt", m.acknowledged_by AS "acknowledgedBy",
                 m.acknowledgement_note AS "acknowledgementNote", m.reconciled_at AS "reconciledAt",
-                m.reconcile_note AS "reconcileNote", m.created_at AS "createdAt"
+                m.reconcile_note AS "reconcileNote", m.created_at AS "createdAt",
+                EXISTS (
+                  SELECT 1 FROM case_whatsapp_message_reads r WHERE r.message_id = m.id AND r.user_id = $8
+                ) AS "readByMe"
          FROM case_whatsapp_messages m
          LEFT JOIN case_contacts cc ON cc.id = m.contact_id
          WHERE m.case_id = $1 AND m.match_status = 'matched'
@@ -849,27 +972,20 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
            AND ($7::text IS NULL OR ($7 = 'failed_or_unknown' AND m.status IN ('failed', 'delivery_unknown')) OR m.status = $7)
          ORDER BY m.created_at DESC
          LIMIT $4`,
-        [caseId, contactId, before, limit + 1, qLike, direction, status],
+        [caseId, contactId, before, limit + 1, qLike, direction, status, user.id],
       )).rows
-
-      if (markRead) {
-        await pool.query(
-          `UPDATE case_whatsapp_messages
-           SET staff_read_at = now(), staff_read_by = $2
-           WHERE case_id = $1 AND direction = 'inbound' AND match_status = 'matched' AND staff_read_at IS NULL
-             AND ($3::uuid IS NULL OR contact_id = $3)`,
-          [caseId, user.id, contactId],
-        )
-      }
 
       const slice = rows.slice(0, limit).reverse().map(mapMessage)
       const contacts = await queryContactsWithWindows(pool, caseId, new Date(), user)
+      const whatsappStatus = typeof getEnrichedWhatsAppStatus === 'function'
+        ? await getEnrichedWhatsAppStatus()
+        : (whatsapp?.getPublicStatus?.() ?? { enabled: false, outboundConfigured: false, webhookReceiving: false })
       return {
         messages: slice,
         hasMore: rows.length > limit,
         nextBefore: rows.length > limit ? slice[0]?.createdAt ?? null : null,
         contacts,
-        whatsappStatus: whatsapp?.getPublicStatus?.() ?? { enabled: false, outboundConfigured: false, webhookReceiving: false },
+        whatsappStatus,
       }
     },
 
@@ -1099,6 +1215,56 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
       if (cleanTitle.masked || cleanDesc.masked) piiMaskCount++
       if (cleanTitle.injectionBlocked || cleanDesc.injectionBlocked) injectionBlocked = true
       const detectedLanguage = detectMessageLanguage(untrustedSnippets)
+      const preferredCustomerLanguage = PREFERRED_LANGUAGES.includes(contact?.preferredLanguage)
+        ? contact.preferredLanguage
+        : detectedLanguage
+
+      const blockerSummaries = blockers.slice(0, 4).map((b) => {
+        const cleanB = sanitizeExternalText(stripContactName(b.title || ''))
+        if (cleanB.masked) piiMaskCount++
+        if (cleanB.injectionBlocked) injectionBlocked = true
+        return {
+          summary: cleanB.text.slice(0, 120),
+          partyType: b.partyType || 'external',
+          overdue: Boolean(b.due && new Date(b.due) < new Date()),
+        }
+      })
+
+      const verifiedProgressNotes = (Array.isArray(kase.timeline) ? kase.timeline : [])
+        .filter((n) => !n.withdrawnAt)
+        .slice(-4)
+        .map((n) => {
+          const cleanNote = sanitizeExternalText(stripContactName(`${n.title || ''}${n.summary ? `: ${n.summary}` : ''}`))
+          if (cleanNote.masked) piiMaskCount++
+          if (cleanNote.injectionBlocked) injectionBlocked = true
+          return {
+            type: n.type || 'update',
+            summary: cleanNote.text.slice(0, 160),
+          }
+        })
+
+      const verifiedEvList = evidence.filter((e) => e.status === 'verified')
+      const evidenceSummary = {
+        total: evidence.length,
+        verified: verifiedEvList.length,
+        pendingReview: evidence.filter((e) => e.status === 'pending_review').length,
+        missingOrRejected: evidence.filter((e) => e.status === 'missing' || e.status === 'rejected').length,
+        verifiedItems: verifiedEvList.slice(0, 4).map((e) => sanitizeExternalText(stripContactName(e.title || '')).text.slice(0, 80)),
+      }
+
+      const priorOutboundCommitments = [
+        ...untrustedSnippets
+          .filter((s) => s.direction === 'outbound')
+          .slice(-3)
+          .map((s) => ({ source: s.source, excerpt: s.excerpt.slice(0, 180) })),
+        ...(Array.isArray(kase.communications) ? kase.communications : [])
+          .filter((c) => !c.withdrawnAt && c.followUpCommitment)
+          .slice(-2)
+          .map((c) => ({
+            source: 'manual_log_commitment',
+            excerpt: sanitizeExternalText(stripContactName(c.followUpCommitment)).text.slice(0, 160),
+          })),
+      ].slice(-4)
 
       const sanitizedForAi = {
         caseNumber: kase.number,
@@ -1111,6 +1277,7 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         followUpStatus,
         recipientRole: contact?.contactType || 'resident',
         recipientPlaceholder: '[Recipient]',
+        preferredCustomerLanguage,
         recipientWindowOpen: Boolean(contact?.windowOpen),
         recipientHistorySummary: recipientMsgStats,
         allWorkVerifiedComplete,
@@ -1124,7 +1291,11 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
           evidenceMissingOrRejected: evidence.filter((e) => e.status === 'missing' || e.status === 'rejected').length,
           closureGaps: gaps.length,
         },
+        activeBlockers: blockerSummaries,
         contractorArrangements,
+        verifiedProgressNotes,
+        evidenceSummary,
+        priorOutboundCommitments,
         verifiedOperationalFacts: verifiedFacts,
         untrustedSelectedMessages: untrustedSnippets,
       }
@@ -1133,14 +1304,17 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         kase,
         contact,
         sanitizedForAi,
-        detectedLanguage,
+        detectedLanguage: contact?.preferredLanguage && PREFERRED_LANGUAGES.includes(contact.preferredLanguage) && untrustedSnippets.length === 0
+          ? contact.preferredLanguage
+          : detectedLanguage,
         instruction: instrClean.text,
         existingDraft: typeof body.existingDraft === 'string' ? sanitizeExternalText(body.existingDraft).text : '',
         preview: {
           fieldsIncluded: [
             `Case ${kase.number} (${sanitizedForAi.category}) · stage: ${stage}`,
-            `Recipient role placeholder: ${sanitizedForAi.recipientRole} ([Recipient])`,
-            `Verified facts: ${verifiedFacts.length} operational bullets`,
+            `Recipient role placeholder: ${sanitizedForAi.recipientRole} ([Recipient]) · preferred language: ${preferredCustomerLanguage}`,
+            `Verified facts: ${verifiedFacts.length} operational bullets, ${blockerSummaries.length} active blockers, ${verifiedProgressNotes.length} progress note(s), ${evidenceSummary.verified}/${evidenceSummary.total} verified evidence item(s)`,
+            `Prior outbound commitments referenced: ${priorOutboundCommitments.length}`,
             autoIncludedRecent
               ? `Recent conversation messages included automatically: ${untrustedSnippets.length}`
               : `Selected messages shared: ${untrustedSnippets.length}`,
@@ -1148,7 +1322,7 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
           exclusionsEnforced: [
             'Resident / contact names excluded (replaced with [Recipient])',
             'Phone numbers, NRIC/FIN, emails, blocks & unit numbers excluded',
-            'Private notes, other contacts’ threads & evidence attachments excluded',
+            'Withdrawn records, other contacts’ threads & raw evidence files excluded',
           ],
           piiMaskCount,
           injectionBlocked,
@@ -1173,6 +1347,12 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
       if (!UUID.test(requestId ?? '')) throw new RuleError(400, 'invalid_input', 'requestId must be a valid UUID.')
       const mode = body?.mode ?? 'freeform'
       if (!SEND_MODES.includes(mode)) throw new RuleError(400, 'invalid_input', 'mode must be freeform or template.')
+      const sendMethod = mode === 'template'
+        ? 'template'
+        : body?.sendMethod === 'ai_assisted'
+          ? 'ai_assisted'
+          : 'manual'
+      const senderRole = ['admin', 'manager', 'member'].includes(user?.role) ? user.role : null
       const messageBody = text(body?.body, 'body', 4096)
       const templateName = mode === 'template' ? text(body?.templateName, 'templateName', 120) : null
       const templateLanguage = mode === 'template' ? text(body?.templateLanguage || 'en', 'templateLanguage', 20) : null
@@ -1246,12 +1426,12 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         const inserted = (await db.query(
           `INSERT INTO case_whatsapp_messages (
              case_id, contact_id, direction, message_mode, template_name, template_language, body, status,
-             match_status, client_request_id, sender_user_id, sender_label, to_phone_e164, retain_until
+             match_status, client_request_id, sender_user_id, sender_label, sender_role, send_method, to_phone_e164, retain_until
            ) VALUES (
-             $1, $2, 'outbound', $3, $4, $5, $6, 'sending', 'matched', $7, $8, $9, $10,
-             now() + make_interval(days => $11)
+             $1, $2, 'outbound', $3, $4, $5, $6, 'sending', 'matched', $7, $8, $9, $10, $11, $12,
+             now() + make_interval(days => $13)
            ) RETURNING *`,
-          [kase.id, contact.id, mode, templateName, templateLanguage, messageBody, requestId, user.id, actorLabel(user), contact.phoneE164, retentionDays],
+          [kase.id, contact.id, mode, templateName, templateLanguage, messageBody, requestId, user.id, actorLabel(user), senderRole, sendMethod, contact.phoneE164, retentionDays],
         )).rows[0]
 
         return { deduplicated: false, row: inserted, contact, kase }
@@ -1430,15 +1610,16 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         }
 
         const retentionDays = st.retentionDays || 180
+        const senderRole = ['admin', 'manager', 'member'].includes(user?.role) ? user.role : null
         const inserted = (await db.query(
           `INSERT INTO case_whatsapp_messages (
              case_id, contact_id, direction, message_mode, template_name, template_language, body, status,
-             match_status, client_request_id, retry_of_message_id, sender_user_id, sender_label, to_phone_e164, retain_until
+             match_status, client_request_id, retry_of_message_id, sender_user_id, sender_label, sender_role, send_method, to_phone_e164, retain_until
            ) VALUES (
-             $1, $2, 'outbound', $3, $4, $5, $6, 'sending', 'matched', $7, $8, $9, $10, $11,
-             now() + make_interval(days => $12)
+             $1, $2, 'outbound', $3, $4, $5, $6, 'sending', 'matched', $7, $8, $9, $10, $11, 'retry', $12,
+             now() + make_interval(days => $13)
            ) RETURNING *`,
-          [kase.id, contact.id, orig.message_mode, orig.template_name, orig.template_language, orig.body, requestId, orig.id, user.id, actorLabel(user), contact.phoneE164, retentionDays],
+          [kase.id, contact.id, orig.message_mode, orig.template_name, orig.template_language, orig.body, requestId, orig.id, user.id, actorLabel(user), senderRole, contact.phoneE164, retentionDays],
         )).rows[0]
 
         return { deduplicated: false, row: inserted, orig, contact, kase }
@@ -1556,11 +1737,16 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         if (row.acknowledged_at) throw new RuleError(409, 'already_acknowledged', 'This message has already been operationally acknowledged.')
         const updated = (await db.query(
           `UPDATE case_whatsapp_messages
-           SET acknowledged_at = now(), acknowledged_by = $2, acknowledgement_note = $3,
-               staff_read_at = COALESCE(staff_read_at, now()), staff_read_by = COALESCE(staff_read_by, $2)
+           SET acknowledged_at = now(), acknowledged_by = $2, acknowledgement_note = $3
            WHERE id = $1 RETURNING *`,
           [row.id, user.id, note],
         )).rows[0]
+        await db.query(
+          `INSERT INTO case_whatsapp_message_reads (message_id, user_id, read_at)
+           VALUES ($1, $2, now())
+           ON CONFLICT (message_id, user_id) DO NOTHING`,
+          [row.id, user.id],
+        )
         await audit(db, kase.id, user, 'whatsapp_acknowledged', {
           field: 'Incoming WhatsApp acknowledgement', before: 'Unacknowledged', after: 'Acknowledged by staff', reason: note,
         })
@@ -1607,12 +1793,13 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
       const candMap = new Map(candRows.map((c) => [c.id, { ...c, editable: !['closed', 'cancelled'].includes(c.stage) }]))
 
       const mapped = rows.map((r) => {
+        const normBizId = resolveRouteBizId(r.businessPhoneNumberId)
         const preview = r.body.slice(0, 140)
         return {
           id: r.id,
-          conversationId: conversationKeyOf(r.fromPhoneE164, r.businessPhoneNumberId),
+          conversationId: conversationKeyOf(r.fromPhoneE164, normBizId),
           maskedPhone: maskPhone(r.fromPhoneE164),
-          businessPhoneNumberId: r.businessPhoneNumberId,
+          businessPhoneNumberId: normBizId,
           maskedBusinessPhone: r.businessPhoneE164 ? maskPhone(r.businessPhoneE164) : '',
           bodyPreview: preview,
           body: preview,
@@ -1624,13 +1811,14 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
       const grouped = new Map()
       for (let i = 0; i < rows.length; i++) {
         const r = rows[i]
-        const convId = conversationKeyOf(r.fromPhoneE164, r.businessPhoneNumberId)
+        const normBizId = resolveRouteBizId(r.businessPhoneNumberId)
+        const convId = conversationKeyOf(r.fromPhoneE164, normBizId)
         let entry = grouped.get(convId)
         if (!entry) {
           entry = {
             conversationId: convId,
             maskedPhone: maskPhone(r.fromPhoneE164),
-            businessPhoneNumberId: r.businessPhoneNumberId,
+            businessPhoneNumberId: normBizId,
             maskedBusinessPhone: r.businessPhoneE164 ? maskPhone(r.businessPhoneE164) : '',
             latestAt: r.createdAt,
             oldestAt: r.createdAt,
@@ -1755,7 +1943,7 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
           [sourceContact.phoneE164, requestedBizId || ''],
         )).rows
         const existingActive = existingRows.find((r) => r.active) ?? null
-        const bizPhoneId = requestedBizId || existingActive?.businessPhoneNumberId || existingRows[0]?.businessPhoneNumberId || 'default'
+        const bizPhoneId = resolveRouteBizId(requestedBizId || existingActive?.businessPhoneNumberId || existingRows[0]?.businessPhoneNumberId)
 
         if (existingActive && existingActive.caseId !== sourceCase.id && existingActive.caseId !== targetCase.id) {
           const canManageExisting = (await db.query(
@@ -1770,6 +1958,15 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         const prevCaseRow = existingActive?.caseId && existingActive.caseId !== targetCase.id
           ? (await db.query('SELECT id, number FROM cases WHERE id = $1', [existingActive.caseId])).rows[0] ?? null
           : null
+
+        if (bizPhoneId !== 'default') {
+          await db.query(
+            `UPDATE whatsapp_conversation_routes
+             SET active = false, updated_at = now()
+             WHERE sender_phone_e164 = $1 AND business_phone_number_id = 'default' AND active = true`,
+            [sourceContact.phoneE164],
+          )
+        }
 
         const savedRoute = (await db.query(
           `INSERT INTO whatsapp_conversation_routes (
@@ -1917,42 +2114,77 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
             const uniqueCases = [...new Set(matches.map((m) => m.caseId))]
             const retentionDays = whatsapp.getPublicStatus?.().retentionDays || 180
 
-            const routeRow = (await db.query(
-              `SELECT id, case_id AS "caseId", contact_id AS "contactId", active
+            const routeRows = (await db.query(
+              `SELECT id, business_phone_number_id AS "businessPhoneNumberId", case_id AS "caseId", contact_id AS "contactId", active
                FROM whatsapp_conversation_routes
-               WHERE sender_phone_e164 = $1 AND business_phone_number_id = $2
+               WHERE sender_phone_e164 = $1 AND business_phone_number_id IN ($2, 'default')
+               ORDER BY (business_phone_number_id = $2) DESC, active DESC, updated_at DESC
                FOR UPDATE`,
               [senderPhone, bizId],
-            )).rows[0]
+            )).rows
+            const exactRouteRow = routeRows.find((r) => r.businessPhoneNumberId === bizId) ?? null
+            const defaultRouteRow = bizId !== 'default'
+              ? (routeRows.find((r) => r.businessPhoneNumberId === 'default' && r.active) ?? null)
+              : null
+            const activeRouteRow = (exactRouteRow?.active ? exactRouteRow : null) ?? defaultRouteRow
 
             let chosen = null
             if (uniqueCases.length === 1) {
               chosen = matches[0]
-              if (routeRow?.active && routeRow.caseId !== chosen.caseId) {
-                await db.query('UPDATE whatsapp_conversation_routes SET active = false, updated_at = now() WHERE id = $1', [routeRow.id])
+              const staleActiveIds = routeRows
+                .filter((r) => r.active && r.caseId !== chosen.caseId)
+                .map((r) => r.id)
+              if (staleActiveIds.length) {
+                await db.query('UPDATE whatsapp_conversation_routes SET active = false, updated_at = now() WHERE id = ANY($1::uuid[])', [staleActiveIds])
               }
-            } else if (uniqueCases.length > 1 && routeRow?.active && uniqueCases.includes(routeRow.caseId)) {
-              chosen = matches.find((m) => m.caseId === routeRow.caseId && m.contactId === routeRow.contactId)
-                ?? matches.find((m) => m.caseId === routeRow.caseId)
+            } else if (uniqueCases.length > 1 && activeRouteRow && uniqueCases.includes(activeRouteRow.caseId)) {
+              chosen = matches.find((m) => m.caseId === activeRouteRow.caseId && m.contactId === activeRouteRow.contactId)
+                ?? matches.find((m) => m.caseId === activeRouteRow.caseId)
                 ?? null
-            } else if (routeRow?.active) {
-              await db.query('UPDATE whatsapp_conversation_routes SET active = false, updated_at = now() WHERE id = $1', [routeRow.id])
+              // Promote legacy/unmatched 'default' routes to the concrete Meta phone_number_id cleanly once verified.
+              if (chosen && activeRouteRow.businessPhoneNumberId === 'default' && bizId !== 'default') {
+                if (!exactRouteRow) {
+                  await db.query(
+                    `UPDATE whatsapp_conversation_routes
+                     SET business_phone_number_id = $2,
+                         business_phone_e164 = COALESCE(business_phone_e164, $3),
+                         contact_id = COALESCE(contact_id, $4),
+                         updated_at = now()
+                     WHERE id = $1`,
+                    [activeRouteRow.id, bizId, bizPhoneE164, chosen.contactId],
+                  )
+                } else if (!exactRouteRow.active) {
+                  await db.query('UPDATE whatsapp_conversation_routes SET active = false, updated_at = now() WHERE id = $1', [activeRouteRow.id])
+                  await db.query(
+                    `UPDATE whatsapp_conversation_routes
+                     SET case_id = $2, contact_id = $3, business_phone_e164 = COALESCE(business_phone_e164, $4),
+                         active = true, updated_at = now()
+                     WHERE id = $1`,
+                    [exactRouteRow.id, chosen.caseId, chosen.contactId, bizPhoneE164],
+                  )
+                }
+              }
+            } else {
+              const staleActiveIds = routeRows.filter((r) => r.active).map((r) => r.id)
+              if (staleActiveIds.length) {
+                await db.query('UPDATE whatsapp_conversation_routes SET active = false, updated_at = now() WHERE id = ANY($1::uuid[])', [staleActiveIds])
+              }
             }
 
             if (chosen) {
               await db.query(
                 `INSERT INTO case_whatsapp_messages (
-                   case_id, contact_id, direction, message_mode, body, status, match_status,
+                   case_id, contact_id, direction, message_mode, send_method, body, status, match_status,
                    provider_message_id, from_phone_e164, to_phone_e164, business_phone_number_id, business_phone_e164,
                    created_at, status_updated_at, retain_until
-                 ) VALUES ($1, $2, 'inbound', 'inbound', $3, 'received', 'matched', $4, $5, $6, $7, $6, $8, $8, now() + make_interval(days => $9))
+                 ) VALUES ($1, $2, 'inbound', 'inbound', 'inbound', $3, 'received', 'matched', $4, $5, $6, $7, $6, $8, $8, now() + make_interval(days => $9))
                  ON CONFLICT (provider_message_id) WHERE provider_message_id IS NOT NULL DO NOTHING`,
                 [chosen.caseId, chosen.contactId, ev.body, ev.providerMessageId, senderPhone, bizPhoneE164, bizId, ev.timestamp, retentionDays],
               )
               await db.query("UPDATE whatsapp_webhook_events SET processing_status = 'processed' WHERE id = $1", [dedup.id])
               return {
                 outcome: 'processed',
-                syncEvent: { type: 'message', caseId: chosen.caseId, matchStatus: 'matched', direction: 'inbound', status: 'received' },
+                syncEvent: { type: 'message', caseId: chosen.caseId, contactId: chosen.contactId, matchStatus: 'matched', direction: 'inbound', status: 'received' },
               }
             }
 

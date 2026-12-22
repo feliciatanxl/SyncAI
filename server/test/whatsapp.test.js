@@ -423,6 +423,17 @@ describe('WhatsApp & Communication Intelligence API (PostgreSQL)', { skip }, () 
         }), { status: 200 })
       }
 
+      if (parsed.hostname === 'graph.facebook.com' && parsed.pathname.endsWith(`/${PHONE_NUMBER_ID}`)) {
+        if (metaMode === 'expired_token') {
+          return new Response(JSON.stringify({ error: { code: 190, message: 'Invalid OAuth access token raw-secret-debug' } }), { status: 401 })
+        }
+        return new Response(JSON.stringify({
+          id: PHONE_NUMBER_ID,
+          display_phone_number: '+65 6555 0199',
+          verified_name: 'EM Services Town Council Desk',
+          quality_rating: 'GREEN',
+        }), { status: 200 })
+      }
       if (parsed.hostname === 'graph.facebook.com' && parsed.pathname.endsWith('/message_templates')) {
         if (metaMode === 'expired_token') {
           return new Response(JSON.stringify({ error: { code: 190, message: 'Invalid OAuth access token raw-secret-debug' } }), { status: 401 })
@@ -454,6 +465,7 @@ describe('WhatsApp & Communication Intelligence API (PostgreSQL)', { skip }, () 
       accessToken: 'wa-super-secret-token',
       phoneNumberId: PHONE_NUMBER_ID,
       businessAccountId: WABA_ID,
+      displayPhoneNumber: '+6565550199',
       verifyToken: VERIFY_TOKEN,
       appSecret: APP_SECRET,
       testAllowlist: '+6591234567,+6581112222',
@@ -548,12 +560,20 @@ describe('WhatsApp & Communication Intelligence API (PostgreSQL)', { skip }, () 
     assert.equal(revealOk.status, 200)
     assert.equal(revealOk.body.phone, '+6591234567')
 
-    // Admin, pending, disabled blocked on all WhatsApp & case endpoints
-    for (const who of ['admin', 'pending', 'disabled']) {
+    // Pending & disabled blocked on all WhatsApp & case endpoints; Admin only gets non-secret org status/settings and 403 on all case/stream/unmatched endpoints
+    for (const who of ['pending', 'disabled']) {
       assert.equal((await call(who, 'GET', `/cases/${ids.A1}/contacts`)).status, 403)
       assert.equal((await call(who, 'POST', `/cases/${ids.A1}/whatsapp/send`, { contactId })).status, 403)
       assert.equal((await call(who, 'GET', '/whatsapp/status')).status, 403)
+      assert.equal((await call(who, 'GET', '/admin/whatsapp/settings')).status, 403)
     }
+    assert.equal((await call('admin', 'GET', `/cases/${ids.A1}/contacts`)).status, 403)
+    assert.equal((await call('admin', 'POST', `/cases/${ids.A1}/whatsapp/send`, { contactId })).status, 403)
+    assert.equal((await call('admin', 'GET', '/whatsapp/stream')).status, 403)
+    assert.equal((await call('admin', 'GET', '/whatsapp/unmatched')).status, 403)
+    assert.equal((await call('admin', 'GET', '/whatsapp/status')).status, 200)
+    assert.equal((await call('offA', 'GET', '/admin/whatsapp/settings')).status, 403)
+    assert.equal((await call('mgrA', 'GET', '/admin/whatsapp/settings')).status, 403)
 
     // Cross-team (mgrB / offB) and unowned team peer (offA2) get 404
     for (const outsider of ['mgrB', 'offB', 'offA2']) {
@@ -1170,5 +1190,286 @@ describe('WhatsApp & Communication Intelligence API (PostgreSQL)', { skip }, () 
     assert.ok(a1Msgs.some((m) => m.body === 'Now routed automatically to A1'))
     const a1Hist = (await call('offA', 'GET', `/cases/${ids.A1}`)).body.history
     assert.ok(a1Hist.some((h) => h.action === 'whatsapp_route_changed'))
+  })
+
+  test('promotes legacy default routes cleanly and auto-routes 5 consecutive webhooks across manager & officer SSE sessions', async () => {
+    // Reproduce exact production failure: two active cases share +6599880822, legacy webhook inserted business_phone_number_id='default',
+    // officer assigned it -> DB route saved under 'default', then real Meta webhooks arrive with PHONE_NUMBER_ID across a separate process.
+    const c2 = (await call('offA', 'POST', `/cases/${ids.A1}/contacts`, {
+      name: 'Contractor 0822', contactType: 'contractor', phone: '+6599880822', consentStatus: 'granted', whatsappEligible: true,
+    })).body.contact
+    await call('offA', 'POST', `/cases/${ids.A3}/contacts`, {
+      name: 'Resident 0822', contactType: 'resident', phone: '+6599880822', consentStatus: 'granted', whatsappEligible: true,
+    })
+    await pool.query(
+      `INSERT INTO whatsapp_conversation_routes (sender_phone_e164, business_phone_number_id, case_id, contact_id, route_source, reason, active)
+       VALUES ('+6599880822', 'default', $1, $2, 'unmatched_assigned', 'Legacy default route from pre-V8 unmatched message', true)`,
+      [ids.A1, c2.id],
+    )
+
+    const ctrlMgr = new AbortController()
+    const ctrlOff = new AbortController()
+    const ctrlOther = new AbortController()
+    const openSse = async (who, ctrl) => {
+      const res = await fetch(`${base}/api/whatsapp/stream`, { headers: { authorization: `Bearer t/${who}` }, signal: ctrl.signal })
+      assert.equal(res.status, 200)
+      return { res, reader: res.body.getReader() }
+    }
+    const sseMgr = await openSse('mgrA', ctrlMgr)
+    const sseOff = await openSse('offA', ctrlOff)
+    const sseOther = await openSse('offB', ctrlOther)
+
+    const readUntil = async (reader, needle, timeoutMs = 1500) => {
+      const dec = new TextDecoder()
+      let buf = ''
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        const r = await Promise.race([
+          reader.read(),
+          new Promise((res) => setTimeout(() => res({ timeout: true }), Math.max(20, deadline - Date.now()))),
+        ])
+        if (r.timeout || r.done) break
+        buf += dec.decode(r.value, { stream: true })
+        if (buf.includes(needle)) return buf
+      }
+      return buf
+    }
+    await readUntil(sseMgr.reader, 'connected', 500)
+    await readUntil(sseOff.reader, 'connected', 500)
+    await readUntil(sseOther.reader, 'connected', 500)
+
+    // Separate standalone webhook store (simulating Railway webhook restart + isolated process) processes 5 consecutive webhooks
+    const hookPool = createPool(url)
+    try {
+      const hookCases = createCaseStore(hookPool, { whatsapp })
+      const baseSec = Math.floor(Date.now() / 1000)
+      for (let i = 1; i <= 5; i++) {
+        const res = await hookCases.processWebhookPayload({
+          object: 'whatsapp_business_account',
+          entry: [{
+            id: WABA_ID,
+            changes: [{
+              value: {
+                metadata: { phone_number_id: PHONE_NUMBER_ID, display_phone_number: '6565550199' },
+                messages: [{
+                  id: `wamid.consec.${i}`,
+                  from: '6599880822',
+                  timestamp: String(baseSec + i),
+                  type: 'text',
+                  text: { body: `Consecutive message #${i}` },
+                }],
+              },
+            }],
+          }],
+        })
+        assert.equal(res.processed, 1, `message #${i} must auto-route via promoted route`)
+        assert.equal(res.unmatched, 0, `message #${i} must not land in unmatched`)
+      }
+
+      // Live SSE broadcasts reached both Manager & assigned Officer via PG LISTEN, while offB receives nothing
+      assert.ok((await readUntil(sseMgr.reader, ids.A1, 1500)).includes(ids.A1))
+      assert.ok((await readUntil(sseOff.reader, ids.A1, 1500)).includes(ids.A1))
+      assert.equal((await readUntil(sseOther.reader, ids.A1, 150)).includes(ids.A1), false)
+
+      // Route row was auto-promoted to concrete PHONE_NUMBER_ID and stays active; unmatched stays empty
+      const routes = (await pool.query("SELECT business_phone_number_id, case_id, active FROM whatsapp_conversation_routes WHERE sender_phone_e164 = '+6599880822'")).rows
+      assert.equal(routes.length, 1)
+      assert.equal(routes[0].business_phone_number_id, PHONE_NUMBER_ID)
+      assert.equal(routes[0].case_id, ids.A1)
+      assert.equal(routes[0].active, true)
+      assert.equal((await call('offA', 'GET', '/whatsapp/unmatched')).body.conversations.length, 0)
+
+      // Simulate restart of webhook store & API read: 6th message still auto-routes to A1 and both mgrA & offA see all 6
+      const restartedHookCases = createCaseStore(hookPool, { whatsapp })
+      const msg6 = await restartedHookCases.processWebhookPayload({
+        object: 'whatsapp_business_account',
+        entry: [{
+          id: WABA_ID,
+          changes: [{
+            value: {
+              metadata: { phone_number_id: PHONE_NUMBER_ID },
+              messages: [{ id: 'wamid.consec.6', from: '6599880822', timestamp: String(baseSec + 10), type: 'text', text: { body: 'Post-restart message #6' } }],
+            },
+          }],
+        }],
+      })
+      assert.equal(msg6.processed, 1)
+      assert.equal(msg6.unmatched, 0)
+      assert.equal((await call('mgrA', 'GET', `/cases/${ids.A1}/whatsapp/messages?contactId=${c2.id}`)).body.messages.length, 6)
+      assert.equal((await call('offA', 'GET', `/cases/${ids.A1}/whatsapp/messages?contactId=${c2.id}`)).body.messages.length, 6)
+    } finally {
+      ctrlMgr.abort()
+      ctrlOff.abort()
+      ctrlOther.abort()
+      await hookPool.end()
+    }
+  })
+
+  test('shared company WhatsApp enforces per-user unreads, shared reply status, non-sticky failures, private drafts, AI actions & case reassignment', async () => {
+    const postSigned = async (payload) => {
+      const raw = JSON.stringify(payload)
+      return call(null, 'POST', '/webhooks/whatsapp', raw, {
+        'content-type': 'application/json',
+        'x-hub-signature-256': signWebhook(Buffer.from(raw), APP_SECRET),
+      })
+    }
+
+    const contact = (await call('offA', 'POST', `/cases/${ids.A1}/contacts`, {
+      name: 'Mrs Lee Collab', contactType: 'resident', countryCode: '+65', phone: '91234567',
+      consentStatus: 'granted', whatsappEligible: true, preferredLanguage: 'en',
+    })).body.contact
+
+    // Inbound message arrives for A1 -> both mgrA & offA see 1 unread and awaiting_reply
+    const hookIn = await postSigned({
+      object: 'whatsapp_business_account',
+      entry: [{
+        id: WABA_ID,
+        changes: [{
+          value: {
+            metadata: { phone_number_id: PHONE_NUMBER_ID, display_phone_number: '6565550199' },
+            messages: [{ id: 'wamid.collab.in.1', from: '6591234567', timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body: 'When can electrician arrive?' } }],
+          },
+        }],
+      }],
+    })
+    assert.equal(hookIn.body.processed, 1)
+
+    // Manager opens conversation (markRead=true) -> Manager unreadCount becomes 0, Officer unreadCount STAYS 1 + notification stays active!
+    await call('mgrA', 'GET', `/cases/${ids.A1}/whatsapp/messages?contactId=${contact.id}&markRead=true`)
+    const mgrContactsAfterRead = (await call('mgrA', 'GET', `/cases/${ids.A1}/contacts`)).body.contacts
+    const offContactsAfterMgrRead = (await call('offA', 'GET', `/cases/${ids.A1}/contacts`)).body.contacts
+    assert.equal(mgrContactsAfterRead[0].unreadCount, 0)
+    assert.equal(mgrContactsAfterRead[0].repliedStatus, 'awaiting_reply')
+    assert.equal(mgrContactsAfterRead[0].conversationStatus, 'needs_reply')
+    assert.equal(offContactsAfterMgrRead[0].unreadCount, 1)
+    assert.equal(offContactsAfterMgrRead[0].repliedStatus, 'awaiting_reply')
+    const offCasesList = (await call('offA', 'GET', '/cases')).body.cases
+    assert.equal(offCasesList.find((c) => c.id === ids.A1).whatsappUnreadCount, 1)
+    const offNotifs = (await call('offA', 'GET', '/notifications')).body.items
+    assert.ok(offNotifs.some((n) => n.type === 'wa_inbound' && n.caseId === ids.A1))
+
+    // Failed outbound reply does NOT mark replied & increments failedCount cleanly
+    metaMode = 'bad_phone_id'
+    const failedSend = await call('offA', 'POST', `/cases/${ids.A1}/whatsapp/send`, {
+      contactId: contact.id, requestId: randomUUID(), confirmed: true, mode: 'freeform', body: 'Temporary failure attempt',
+    })
+    assert.equal(failedSend.body.message.status, 'failed')
+    metaMode = 'ok'
+    const afterFail = (await call('offA', 'GET', `/cases/${ids.A1}/contacts`)).body.contacts[0]
+    assert.equal(afterFail.failedCount, 1)
+    assert.equal(afterFail.repliedStatus, 'awaiting_reply')
+    assert.equal(afterFail.conversationStatus, 'sending_failed')
+
+    // Manager saves a private draft -> Officer cannot read or see Manager's draft; AI modes require confirmation to send
+    await call('mgrA', 'PUT', `/cases/${ids.A1}/whatsapp/drafts/${contact.id}`, {
+      mode: 'freeform', body: 'Manager private WIP draft',
+    })
+    assert.equal((await call('mgrA', 'GET', `/cases/${ids.A1}/whatsapp/drafts`)).body.drafts.length, 1)
+    assert.equal((await call('offA', 'GET', `/cases/${ids.A1}/whatsapp/drafts`)).body.drafts.length, 0)
+
+    for (const mode of ['professional', 'shorten', 'progress_update']) {
+      const aiRes = await call('mgrA', 'POST', `/cases/${ids.A1}/whatsapp/draft`, {
+        contactId: contact.id, mode, existingDraft: 'Checking electrical team now.', language: 'en',
+      })
+      assert.equal(aiRes.status, 200)
+      assert.ok(aiRes.body.draft.length > 5)
+    }
+    const unconfirmed = await call('mgrA', 'POST', `/cases/${ids.A1}/whatsapp/send`, {
+      contactId: contact.id, requestId: randomUUID(), confirmed: false, mode: 'freeform', body: 'Must fail without confirmation',
+    })
+    assert.equal(unconfirmed.status, 400)
+
+    // Manager sends AI-assisted reply -> BOTH see shared repliedStatus='replied', old failure cleared (failedCount=0), attribution saved, Officer still has unread=1 until read!
+    const mgrReply = await call('mgrA', 'POST', `/cases/${ids.A1}/whatsapp/send`, {
+      contactId: contact.id, requestId: randomUUID(), confirmed: true, mode: 'freeform', sendMethod: 'ai_assisted',
+      body: 'Manager reply after reviewing case notes.',
+    })
+    assert.equal(mgrReply.status, 201)
+    assert.equal(mgrReply.body.message.senderRole, 'manager')
+    assert.equal(mgrReply.body.message.sendMethod, 'ai_assisted')
+
+    const mgrAfterReply = (await call('mgrA', 'GET', `/cases/${ids.A1}/contacts`)).body.contacts[0]
+    const offAfterReply = (await call('offA', 'GET', `/cases/${ids.A1}/contacts`)).body.contacts[0]
+    assert.equal(mgrAfterReply.repliedStatus, 'replied')
+    assert.equal(offAfterReply.repliedStatus, 'replied')
+    assert.equal(offAfterReply.failedCount, 0)
+    assert.equal(offAfterReply.conversationStatus, 'awaiting_response')
+    assert.equal(offAfterReply.unreadCount, 1)
+    assert.equal(offAfterReply.lastReplyByRole, 'manager')
+    assert.equal(offAfterReply.lastReplyMethod, 'ai_assisted')
+
+    // Case reassignment (offA -> offA2) preserves complete conversation history, revokes offA access, grants offA2 access, keeps mgrA oversight
+    const currentCase = (await call('mgrA', 'GET', `/cases/${ids.A1}`)).body
+    const reassign = await call('mgrA', 'POST', `/cases/${ids.A1}/assignee`, {
+      toOfficerId: ids.offA2, reason: 'Shift handover', expectedVersion: currentCase.version,
+    })
+    assert.equal(reassign.status, 200)
+    assert.equal((await call('offA', 'GET', `/cases/${ids.A1}/whatsapp/messages`)).status, 404)
+    const offA2Thread = await call('offA2', 'GET', `/cases/${ids.A1}/whatsapp/messages?contactId=${contact.id}`)
+    assert.equal(offA2Thread.status, 200)
+    assert.equal(offA2Thread.body.messages.length, 3)
+    const offA2Contacts = (await call('offA2', 'GET', `/cases/${ids.A1}/contacts`)).body.contacts
+    assert.equal(offA2Contacts[0].unreadCount, 1)
+    assert.equal(offA2Contacts[0].repliedStatus, 'replied')
+    const histAfter = (await call('mgrA', 'GET', `/cases/${ids.A1}`)).body.history
+    assert.ok(histAfter.some((h) => h.action === 'assignee_changed'))
+  })
+
+  test('admin manages non-secret organisation WhatsApp settings and connection check without accessing conversations', async () => {
+    const initial = await call('admin', 'GET', '/admin/whatsapp/settings')
+    assert.equal(initial.status, 200)
+    assert.equal(initial.body.displayPhoneNumber, '+6565550199')
+    const serialized = JSON.stringify(initial.body)
+    assert.ok(!serialized.includes('wa-super-secret-token'))
+    assert.ok(!serialized.includes(VERIFY_TOKEN))
+    assert.ok(!serialized.includes(APP_SECRET))
+
+    const wrongMethod = await call('admin', 'POST', '/admin/whatsapp/settings', {})
+    assert.equal(wrongMethod.status, 405)
+
+    const verifyOk = await call('admin', 'POST', '/admin/whatsapp/verify', {})
+    assert.equal(verifyOk.status, 200)
+    assert.equal(verifyOk.body.check.ok, true)
+    assert.equal(verifyOk.body.check.verifiedName, 'EM Services Town Council Desk')
+    assert.equal(verifyOk.body.status.lastVerifyOk, true)
+    assert.ok(verifyOk.body.status.lastVerifiedAt)
+
+    // Disable AI drafting via Admin settings -> Officer gets 409 ai_drafting_disabled -> Re-enable
+    const patched = await call('admin', 'PATCH', '/admin/whatsapp/settings', {
+      businessDisplayName: 'Town Council Central Desk',
+      displayPhoneNumber: '+6565550199',
+      aiDraftingEnabled: false,
+    })
+    assert.equal(patched.status, 200)
+    assert.equal(patched.body.aiDraftingEnabled, false)
+    assert.equal(patched.body.businessDisplayName, 'Town Council Central Desk')
+
+    const cRes = await call('offA', 'POST', `/cases/${ids.A1}/contacts`, {
+      name: 'Toggle Check', contactType: 'resident', phone: '+6591234567', consentStatus: 'granted', whatsappEligible: true,
+    })
+    const webhookRaw = JSON.stringify({
+      object: 'whatsapp_business_account',
+      entry: [{ changes: [{ value: { metadata: { phone_number_id: PHONE_NUMBER_ID }, messages: [{ id: 'wamid.admin.check.1', from: '6591234567', timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body: 'Webhook timestamp check' } }] } }] }],
+    })
+    const whRes = await call(null, 'POST', '/webhooks/whatsapp', webhookRaw, {
+      'content-type': 'application/json',
+      'x-hub-signature-256': signWebhook(Buffer.from(webhookRaw), APP_SECRET),
+    })
+    assert.equal(whRes.status, 200)
+    const afterHook = await call('admin', 'GET', '/admin/whatsapp/settings')
+    assert.equal(afterHook.status, 200)
+    assert.ok(afterHook.body.lastWebhookAt, 'expected lastWebhookAt from whatsapp_webhook_events.received_at')
+    assert.equal(afterHook.body.lastWebhookStatus, 'processed')
+
+    const deniedDraft = await call('offA', 'POST', `/cases/${ids.A1}/whatsapp/draft`, {
+      contactId: cRes.body.contact.id, mode: 'generate',
+    })
+    assert.equal(deniedDraft.status, 409)
+    assert.equal(deniedDraft.body.code, 'ai_drafting_disabled')
+
+    await call('admin', 'PATCH', '/admin/whatsapp/settings', {
+      businessDisplayName: 'Town Council Central Desk',
+      aiDraftingEnabled: true,
+    })
   })
 })

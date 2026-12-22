@@ -16,6 +16,7 @@ export function createWhatsAppSyncBus({
   let closed = false
   let pgClient = null
   let pgListening = false
+  let hadListeningOnce = false
   let reconnectTimer = null
   let reconnectDelayMs = 2000
   let currentCases = cases
@@ -69,13 +70,15 @@ export function createWhatsAppSyncBus({
         const allowed = new Set(scoped)
         if (event.caseId && allowed.has(event.caseId)) {
           const payload = {
-            type: 'message',
+            type: event.type === 'case_reassigned' ? 'case_reassigned' : 'message',
             caseId: event.caseId,
+            ...(event.contactId ? { contactId: event.contactId } : {}),
+            ...(event.senderUserId ? { senderUserId: event.senderUserId } : {}),
             ...(event.direction ? { direction: event.direction } : {}),
             ...(event.status ? { status: event.status } : {}),
             at,
           }
-          scheduleFlush(sub, `msg:${event.caseId}`, payload)
+          scheduleFlush(sub, `${payload.type}:${event.caseId}`, payload)
         }
         if (event.type === 'unmatched' || event.matchStatus === 'unmatched') {
           scheduleFlush(sub, 'unmatched', { type: 'unmatched', at })
@@ -153,12 +156,25 @@ export function createWhatsAppSyncBus({
     reconnectTimer.unref?.()
   }
 
+  const broadcastResync = () => {
+    if (closed || subscribers.size === 0) return
+    const at = new Date().toISOString()
+    for (const sub of [...subscribers.values()]) {
+      scheduleFlush(sub, 'resync', { type: 'resync', at })
+    }
+  }
+
   const startListening = async () => {
     if (closed || (!connectionString && !clientFactory)) return false
     try {
       const client = clientFactory
         ? clientFactory()
-        : new pg.Client({ connectionString, keepAlive: true })
+        : new pg.Client({
+          connectionString,
+          keepAlive: true,
+          keepAliveInitialDelayMillis: 10_000,
+          connectionTimeoutMillis: 10_000,
+        })
       pgClient = client
       client.on('error', (err) => {
         pgListening = false
@@ -183,6 +199,10 @@ export function createWhatsAppSyncBus({
       await client.query('LISTEN syncai_wa_sync')
       pgListening = true
       reconnectDelayMs = 2000
+      if (hadListeningOnce) {
+        broadcastResync()
+      }
+      hadListeningOnce = true
       return true
     } catch (err) {
       pgListening = false

@@ -983,3 +983,35 @@
 .comm-draft-bar { display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--colorNeutralForeground3); }
 .comm-manual-badge { border: 1px dashed var(--colorNeutralStroke1); background: var(--colorNeutralBackground2); }
 .comm-card-voided { opacity: 0.72; }
+.comm-bubble-sender-wrap { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
+.comm-role-chip,
+.comm-method-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.comm-role-chip {
+  background: var(--colorNeutralBackground3);
+  color: var(--colorNeutralForeground2);
+}
+.comm-method-chip {
+  background: var(--colorBrandBackground2);
+  color: var(--colorBrandForeground1);
+  border: 1px solid var(--colorBrandStroke2);
+}
+.comm-status-chip.is-awaiting_response {
+  background: var(--sync-success-bg, var(--colorNeutralBackground3));
+  color: var(--sync-success, var(--colorNeutralForeground2));
+  border: 1px solid var(--sync-success-border, transparent);
+}
+.comm-conflict-bar { font-size: 0.8125rem; }
+.comm-conflict-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.comm-conflict-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.comm-settings-meta { margin: 0; display: grid; gap: 6px; }
+.comm-settings-meta > div { display: flex; justify-content: space-between; gap: 12px; font-size: 0.8125rem; }
+.comm-settings-meta dt { color: var(--colorNeutralForeground3); }
+.comm-settings-meta dd { margin: 0; font-weight: 600; text-align: right; }

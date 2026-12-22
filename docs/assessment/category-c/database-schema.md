@@ -2,16 +2,16 @@
 
 **Student:** Tan Xiu Li Felicia  
 **Category:** Category C — Operations Command & Case Action Centre  
-**Source Branch & Commit:** `feature/whatsapp-webhook` (`ff6f204915979d432ee35fb33ab58992c5c289e9`)
+**Source Branch & Commit:** `feature/whatsapp-webhook` (`50d45f1db47175ed12c4a170c6421cd426bfc37e` + V9 shared company WhatsApp collaboration refinement)
 
 ---
 
 ## 1. Database Overview
 
-SyncAI uses a single shared **PostgreSQL** relational database hosted on Railway (`pg` driver in Node.js). Category C operational data spans **16 Category C-specific tables** defined in [server/src/cases.js](../../../server/src/cases.js) across migrations **V1, V3, V4, V7, and V8**, linked directly to **4 shared group tables** (`users`, `teams`, `activity`, and V5 `duties.case_id`).
+SyncAI uses a single shared **PostgreSQL** relational database hosted on Railway (`pg` driver in Node.js). Category C operational data spans **18 Category C-specific tables** defined in [server/src/cases.js](../../../server/src/cases.js) across migrations **V1, V3, V4, V7, V8, and V9**, linked directly to **4 shared group tables** (`users`, `teams`, `activity`, and V5 `duties.case_id`).
 
 - **Transactional Integrity:** All operational mutations execute inside explicit `BEGIN ... COMMIT` / `ROLLBACK` transactions in `cases.js` and `caseComms.js` using row-level `FOR UPDATE` locks and PostgreSQL advisory locks (`727001` for migrations, `727002` for sequential `CAS-YYYY-XXXX` numbering).
-- **Real-Time Notification Trigger:** Migration V8 attaches `trg_case_whatsapp_messages_notify` (`notify_whatsapp_sync()`) to `case_whatsapp_messages` so inserts/updates from both the main API and standalone webhook receiver emit non-PII routing JSON on `pg_notify('syncai_wa_sync', ...)`.
+- **Real-Time Notification Trigger:** Migration V8 attaches `trg_case_whatsapp_messages_notify` (`notify_whatsapp_sync()`) to `case_whatsapp_messages` (extended in V9 with `contactId` and `senderUserId`) so inserts/updates from both the main API and standalone webhook receiver emit non-PII routing JSON on `pg_notify('syncai_wa_sync', ...)`.
 - **Schema Verification Safety:** When pointed at a remote PostgreSQL host (such as Railway), the API server and standalone webhook server execute read-only `verifySchema(pool)` checks against expected tables, columns, and `schema_migrations` entries rather than auto-migrating on startup.
 
 ---
@@ -190,6 +190,9 @@ erDiagram
         uuid case_id FK
         uuid contact_id FK
         uuid retry_of_message_id FK
+        uuid sender_user_id FK
+        text sender_role
+        text send_method
         text direction
         text message_mode
         text body
@@ -202,6 +205,25 @@ erDiagram
         text to_phone_e164
         text business_phone_number_id
         text business_phone_e164
+    }
+
+    case_whatsapp_message_reads {
+        uuid message_id PK,FK
+        uuid user_id PK,FK
+        timestamptz read_at
+    }
+
+    whatsapp_org_settings {
+        text id PK
+        text display_phone_number
+        text business_display_name
+        boolean ai_drafting_enabled
+        boolean allow_customer_replies_only
+        timestamptz last_verified_at
+        boolean last_verify_ok
+        text last_verify_error
+        uuid updated_by FK
+        timestamptz updated_at
     }
 
     case_whatsapp_drafts {
@@ -253,13 +275,16 @@ erDiagram
     cases o|--o{ case_whatsapp_messages : "case_id"
     case_contacts o|--o{ case_whatsapp_messages : "contact_id"
     case_whatsapp_messages o|--o{ case_whatsapp_messages : "retry_of_message_id"
+    case_whatsapp_messages ||--o{ case_whatsapp_message_reads : "message_id"
+    users ||--o{ case_whatsapp_message_reads : "user_id"
+    users ||--o{ whatsapp_org_settings : "updated_by"
     cases ||--o{ case_whatsapp_drafts : "case_id"
     case_contacts ||--o{ case_whatsapp_drafts : "contact_id"
     users ||--o{ case_whatsapp_drafts : "updated_by"
     cases ||--o{ whatsapp_conversation_routes : "case_id"
     case_contacts o|--o{ whatsapp_conversation_routes : "contact_id"
 ```
-*Figure 1: Focused Category C database schema distinguishing the 16 Category C tables (`cases`, `case_*`, `user_notification_reads`, `whatsapp_*`) from shared reference tables (`teams`, `users`, `activity`, `duties`).*
+*Figure 1: Focused Category C database schema distinguishing the 18 Category C tables (`cases`, `case_*`, `user_notification_reads`, `whatsapp_*`) from shared reference tables (`teams`, `users`, `activity`, `duties`).*
 
 ---
 
@@ -495,7 +520,7 @@ erDiagram
 
 ---
 
-### 3.9 `case_whatsapp_messages` (Introduced V4; extended V7, V8)
+### 3.9 `case_whatsapp_messages` (Introduced V4; extended V7, V8, V9)
 
 | Column | PostgreSQL Type | Key | Nullable | Default | Description |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -512,26 +537,30 @@ erDiagram
 | `client_request_id` | `UUID` | — | Yes | `NULL` | Outbound idempotency key per `(case_id, client_request_id)`. |
 | `retry_of_message_id` | `UUID` | FK | Yes | `NULL` | Self-reference -> `case_whatsapp_messages(id)` `ON DELETE SET NULL` (V7). |
 | `provider_message_id` | `TEXT` | UK | Yes | `NULL` | Meta WhatsApp message ID (`wamid...`), unique where not null. |
-| `sender_user_id` / `sender_label` | `UUID` / `TEXT` | FK | Yes / No | `NULL` / `''` | Officer sending outbound message (`-> users(id)`). |
+| `sender_user_id` / `sender_label` | `UUID` / `TEXT` | FK | Yes / No | `NULL` / `''` | Employee sending outbound message (`-> users(id)`). |
+| `sender_role` | `TEXT` | — | Yes | `NULL` | Employee role (`'manager'`, `'member'`, or `'admin'`) at time of send (V9). |
+| `send_method` | `TEXT` | — | No | `'manual'` | `'manual'`, `'ai_assisted'`, `'retry'`, `'template'`, or `'inbound'` (V9). |
 | `from_phone_e164` / `to_phone_e164` | `TEXT` | — | Yes | `NULL` | Canonical E.164 sender and recipient phones. |
 | `business_phone_number_id` | `TEXT` | — | No | `'default'` | Receiving Meta Cloud API phone number ID for conversation grouping (V8). |
 | `business_phone_e164` | `TEXT` | — | Yes | `NULL` | Canonical E.164 business display line from webhook metadata (V8). |
 | `error_code` / `error_message` | `TEXT` | — | Yes | `NULL` | Sanitised Meta error details on failure/timeout. |
 | `sent_at`, `delivered_at`, `read_at`, `failed_at`, `status_updated_at` | `TIMESTAMPTZ` | — | Yes / No | `NULL` / `now()` | Monotonic Meta lifecycle timestamps. |
-| `staff_read_at` / `staff_read_by` | `TIMESTAMPTZ` / `UUID` | FK | Yes | `NULL` | Unread tracking for staff inbox (`-> users(id)`). |
+| `staff_read_at` / `staff_read_by` | `TIMESTAMPTZ` / `UUID` | FK | Yes | `NULL` | Legacy global read columns retained for compatibility; V9 reads use `case_whatsapp_message_reads`. |
 | `acknowledged_at` / `_by` / `acknowledgement_note` | `TIMESTAMPTZ` / `UUID` / `TEXT` | FK | Yes | `NULL` | Operational follow-up acknowledgement on inbound replies (`-> users(id)`). |
 | `reconciled_at` / `_by` / `reconcile_note` | `TIMESTAMPTZ` / `UUID` / `TEXT` | FK | Yes | `NULL` | Manual resolution of `'sending'` / `'delivery_unknown'` submissions (`-> users(id)`). |
 | `retain_until` / `created_at` | `TIMESTAMPTZ` | — | No | `now() + 180d` / `now()` | Retention horizon (`WHATSAPP_RETENTION_DAYS`) & message time. |
 
 - **Indexes:** `case_wa_request_once UNIQUE (case_id, client_request_id) WHERE case_id IS NOT NULL AND client_request_id IS NOT NULL`, `case_wa_provider_msg_once UNIQUE (provider_message_id) WHERE provider_message_id IS NOT NULL`, `case_wa_case_created`, `case_wa_contact_created`, `case_wa_unmatched`, and V8 `case_wa_unmatched_conv (from_phone_e164, business_phone_number_id, created_at DESC) WHERE match_status = 'unmatched'`.
-- **Database Trigger (V8):** `trg_case_whatsapp_messages_notify AFTER INSERT OR UPDATE OF status, match_status, case_id, contact_id, acknowledged_at` executes `notify_whatsapp_sync()`.
+- **Database Trigger (V8 -> V9):** `trg_case_whatsapp_messages_notify AFTER INSERT OR UPDATE OF status, match_status, case_id, contact_id, acknowledged_at` executes `notify_whatsapp_sync()` (including `contactId` and `senderUserId` in V9).
 
 ---
 
-### 3.10 `case_whatsapp_drafts` (V7), `whatsapp_conversation_routes` (V8), & `whatsapp_webhook_events` (V4)
+### 3.10 `case_whatsapp_message_reads` (V9), `whatsapp_org_settings` (V9), `case_whatsapp_drafts` (V7), `whatsapp_conversation_routes` (V8), & `whatsapp_webhook_events` (V4)
 
-1. **`case_whatsapp_drafts`** (V7): `id UUID PK`, `case_id UUID FK -> cases(id) ON DELETE CASCADE`, `contact_id UUID FK -> case_contacts(id) ON DELETE CASCADE`, `mode TEXT DEFAULT 'freeform' CHECK (mode IN ('freeform', 'template'))`, `template_name TEXT`, `template_language TEXT`, `template_variables JSONB DEFAULT '[]'`, `body TEXT DEFAULT ''`, `updated_by UUID FK -> users(id) ON DELETE CASCADE`, `updated_by_label TEXT`, `created_at`, `updated_at`. Enforces `UNIQUE (case_id, contact_id, updated_by)` and index `case_wa_drafts_case_user`.
-2. **`whatsapp_conversation_routes`** (V8):
+1. **`case_whatsapp_message_reads`** (V9): `message_id UUID NOT NULL REFERENCES case_whatsapp_messages(id) ON DELETE CASCADE`, `user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE`, `read_at TIMESTAMPTZ NOT NULL DEFAULT now()`. Enforces `PRIMARY KEY (message_id, user_id)` and index `case_wa_reads_user (user_id, message_id)`. Backfilled from existing `staff_read_by`/`staff_read_at` rows during V9 upgrade so per-employee unread tracking starts cleanly without losing history.
+2. **`whatsapp_org_settings`** (V9): Singleton table (`id TEXT PRIMARY KEY DEFAULT 'default' CHECK (id = 'default')`) storing non-secret company WhatsApp settings and diagnostics: `display_phone_number TEXT`, `business_display_name TEXT NOT NULL DEFAULT 'EM Services / Town Council Operations Desk'`, `ai_drafting_enabled BOOLEAN NOT NULL DEFAULT true`, `allow_customer_replies_only BOOLEAN NOT NULL DEFAULT true`, `last_verified_at TIMESTAMPTZ`, `last_verify_ok BOOLEAN`, `last_verify_error TEXT`, `updated_by UUID REFERENCES users(id) ON DELETE SET NULL`, `updated_at TIMESTAMPTZ NOT NULL DEFAULT now()`. Seeded with `'default'` row in V9.
+3. **`case_whatsapp_drafts`** (V7): `id UUID PK`, `case_id UUID FK -> cases(id) ON DELETE CASCADE`, `contact_id UUID FK -> case_contacts(id) ON DELETE CASCADE`, `mode TEXT DEFAULT 'freeform' CHECK (mode IN ('freeform', 'template'))`, `template_name TEXT`, `template_language TEXT`, `template_variables JSONB DEFAULT '[]'`, `body TEXT DEFAULT ''`, `updated_by UUID FK -> users(id) ON DELETE CASCADE`, `updated_by_label TEXT`, `created_at`, `updated_at`. Enforces `UNIQUE (case_id, contact_id, updated_by)` and index `case_wa_drafts_case_user`.
+4. **`whatsapp_conversation_routes`** (V8):
 
 | Column | PostgreSQL Type | Key | Nullable | Default | Description |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -549,13 +578,15 @@ erDiagram
 
 - **Constraints & Indexes (V8):** `UNIQUE (sender_phone_e164, business_phone_number_id)`, `wa_conv_routes_case (case_id) WHERE active = true`, `wa_conv_routes_sender (sender_phone_e164, business_phone_number_id) WHERE active = true`.
 
-3. **`whatsapp_webhook_events`** (V4): `id BIGSERIAL PK`, `dedup_key TEXT UNIQUE NOT NULL (length 1..240)`, `event_type CHECK ('message', 'status', 'other')`, `provider_message_id`, `phone_number_id`, `business_account_id`, `event_timestamp TIMESTAMPTZ`, `processing_status CHECK ('processed', 'unmatched', 'ignored', 'out_of_order')`, `detail_code`, `received_at TIMESTAMPTZ DEFAULT now()`. Indexed on `wa_webhook_received (received_at DESC)`.
+5. **`whatsapp_webhook_events`** (V4): `id BIGSERIAL PK`, `dedup_key TEXT UNIQUE NOT NULL (length 1..240)`, `event_type CHECK ('message', 'status', 'other')`, `provider_message_id`, `phone_number_id`, `business_account_id`, `event_timestamp TIMESTAMPTZ`, `processing_status CHECK ('processed', 'unmatched', 'ignored', 'out_of_order')`, `detail_code`, `received_at TIMESTAMPTZ DEFAULT now()`. Indexed on `wa_webhook_received (received_at DESC)`.
+
+*(Item numbering corrected: items 1–4 above cover `case_whatsapp_message_reads`, `whatsapp_org_settings`, `case_whatsapp_drafts`, and `whatsapp_conversation_routes`.)*
 
 ### 3.11 Shared Tables Referenced by Category C
 
-- **`users` (`db.js`):** Entra `(tenant_id, object_id)` identity, `role` (`admin` / `manager` / `member`), `status` (`pending` / `active` / `disabled`). Referenced by `cases.owner_id`, actor columns, and drafts.
+- **`users` (`db.js`):** Entra `(tenant_id, object_id)` identity, `role` (`admin` / `manager` / `member`), `status` (`pending` / `active` / `disabled`). Referenced by `cases.owner_id`, actor columns, `case_whatsapp_message_reads`, `case_whatsapp_drafts`, and `whatsapp_org_settings`.
 - **`teams` (`db.js`):** Team units referenced by `cases.team_id` (`ON DELETE RESTRICT`).
-- **`activity` (`db.js`):** Append-only system governance log receiving redacted `case_*` metadata events alongside `case_history`.
+- **`activity` (`db.js`):** Append-only system governance log receiving redacted `case_*` and `whatsapp_settings_*` metadata events alongside `case_history`.
 - **`duties` (`dutySchema.js`):** Planning work items storing optional V5 link `case_id UUID REFERENCES cases(id) ON DELETE SET NULL`.
 
 ---
@@ -564,12 +595,12 @@ erDiagram
 
 1. **Restricted Deletion & Soft Removal States:** `case_history.case_id` (`ON DELETE RESTRICT`) prevents physically deleting cases with audit logs. Operational errors use soft state columns (`cancelled_at`, `archived_at`, `withdrawn_at`, `active = false`) instead of `DELETE`, preserving historical messages, contacts, and notes for statutory accountability.
 2. **Immutable Revisions (`case_evidence_revisions`, `case_event_revisions`):** Replaced evidence uploads and edited notes/manual communication logs append immutable versioned snapshots while updating the active pointer, preventing silent tampering with verified documents or officer records.
-3. **Outbox-Style Send Pattern & Idempotency:** Outbound WhatsApp records are inserted in PostgreSQL (`status = 'sending'`) with unique `(case_id, client_request_id)` *before* making the external HTTP request to Meta, preventing double-sending during timeouts and capturing exact `provider_message_id` and `retry_of_message_id` lineage.
-4. **Cross-Process Live Notification Without Polling Overhead:** `notify_whatsapp_sync()` sends lightweight case/candidate UUIDs via `pg_notify` rather than phone numbers or message bodies, enabling `whatsappStream.js` to enforce per-user case scope before broadcasting SSE updates.
+3. **Outbox-Style Send Pattern & Idempotency:** Outbound WhatsApp records are inserted in PostgreSQL (`status = 'sending'`) with unique `(case_id, client_request_id)` *before* making the external HTTP request to Meta, preventing double-sending during timeouts and capturing exact `provider_message_id`, `sender_role`, `send_method`, and `retry_of_message_id` lineage.
+4. **Cross-Process Live Notification & Shared Collaboration Without Polling Overhead:** `notify_whatsapp_sync()` sends lightweight case/contact/sender UUIDs via `pg_notify` rather than phone numbers or message bodies, enabling `whatsappStream.js` to enforce per-user case scope before broadcasting SSE updates, while `case_whatsapp_message_reads` keeps unread counts independent per employee across shared manager/officer conversations.
 
 ---
 
-## 5. Complete Shared Database Migration History (V1–V8)
+## 5. Complete Shared Database Migration History (V1–V9)
 
 | Version | Migration Name | Owner / Module | Objects Introduced / Modified | Code & Deployment Verification Status |
 | :--- | :--- | :--- | :--- | :--- |
@@ -579,5 +610,6 @@ erDiagram
 | `4` | `whatsapp_communication_intelligence` | Category C (`CASE_SCHEMA_V4`) | `case_contacts.id` PK promotion + consent/phone columns, `case_whatsapp_messages`, `whatsapp_webhook_events` | Registered in `db.js`; confirmed on `origin/main` & prior Railway ledger. |
 | `5` | `planning_duty_case_link` | Team — Category B Planning | Nullable `duties.case_id` FK (`ON DELETE SET NULL`) + `duties_case_id` index | Reconciled in `db.js`; preserved from `origin/main`. |
 | `6` | `case_email_intake_foundation` | Team — Email Intake | `case_email_intake`, `case_email_intake_audit` | Reconciled in `db.js`; preserved from `origin/main`. |
-| `7` | `case_action_centre_v3_complete_crud` | Category C (`CASE_SCHEMA_V7`) | `cases.cancelled_*`, `case_evidence_revisions`, `case_event_revisions`, `case_whatsapp_drafts`, `case_contacts.active`/channels, `retry_of_message_id` | Registered in `db.js`; verified on isolated Postgres 16/18 and documented as applied V7 baseline prior to V8 work. |
-| `8` | `whatsapp_persistent_conversation_routing` | Category C (`CASE_SCHEMA_V8`) | `business_phone_number_id`, `business_phone_e164`, `whatsapp_conversation_routes`, `notify_whatsapp_sync()` trigger | Registered in `db.js` on `feature/whatsapp-webhook`; verified on isolated local PostgreSQL 18 (V7->V8 upgrade, preservation, and idempotency tests); **not yet executed against shared Railway PostgreSQL in this documentation pass.** |
+| `7` | `case_action_centre_v3_complete_crud` | Category C (`CASE_SCHEMA_V7`) | `cases.cancelled_*`, `case_evidence_revisions`, `case_event_revisions`, `case_whatsapp_drafts`, `case_contacts.active`/channels, `retry_of_message_id` | Registered in `db.js`; verified on isolated Postgres 16/18 and confirmed applied on Railway. |
+| `8` | `whatsapp_persistent_conversation_routing` | Category C (`CASE_SCHEMA_V8`) | `business_phone_number_id`, `business_phone_e164`, `whatsapp_conversation_routes`, `notify_whatsapp_sync()` trigger | Registered in `db.js` on `feature/whatsapp-webhook`; verified on isolated local PostgreSQL 18 (V7->V8 upgrade, preservation, and idempotency tests); **pending Railway execution alongside V9.** |
+| `9` | `whatsapp_shared_collaboration_v9` | Category C (`CASE_SCHEMA_V9`) | `case_whatsapp_messages.sender_role` & `send_method`, `case_whatsapp_message_reads` (backfilled from `staff_read_*`), `whatsapp_org_settings` (`'default'`), `notify_whatsapp_sync()` trigger update | Registered in `db.js` on `feature/whatsapp-webhook`; verified on isolated local PostgreSQL 18 (V6->V9, V7->V9, V8->V9 upgrades, data preservation & idempotency tests); **not yet executed against shared Railway PostgreSQL (awaiting user approval).** |

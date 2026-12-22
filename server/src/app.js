@@ -115,6 +115,8 @@ const ALLOWED_METHODS = {
   '/case-intake': ['GET'],
   '/case-intake/:id': ['GET'],
   '/whatsapp/status': ['GET'],
+  '/admin/whatsapp/settings': ['GET', 'PATCH'],
+  '/admin/whatsapp/verify': ['POST'],
   '/whatsapp/stream': ['GET'],
   '/whatsapp/unmatched': ['GET'],
   '/whatsapp/unmatched/assign': ['POST'],
@@ -523,7 +525,13 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     if (req.params.id !== undefined && !UUID.test(req.params.id)) return fail(res, 404, 'Case not found.')
     next()
   }]
-  api.get('/cases', ...caseAccess, async (req, res) => res.json(await cases.list(req.user, req.query)))
+  api.get('/cases', ...caseAccess, async (req, res) => {
+    const out = await cases.list(req.user, req.query)
+    if (whatsappSync && out?.whatsappStatus) {
+      out.whatsappStatus.realtimeSync = { listening: Boolean(whatsappSync.stats?.pgListening), activeStreams: whatsappSync.stats?.subscribers ?? 0 }
+    }
+    res.json(out)
+  })
   api.post('/cases', ...caseAccess, async (req, res) => {
     const saved = await cases.create(req.user, req.body)
     const { deduplicated, ...payload } = saved
@@ -678,16 +686,52 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     enabled: false,
     outboundConfigured: false,
     templatesConfigured: false,
+    wabaConfigured: false,
     webhookConfigured: false,
     webhookReceiving: false,
+    webhookUrlConfigured: false,
+    displayPhoneNumber: null,
+    businessDisplayName: 'EM Services / Town Council Operations Desk',
+    aiDraftingEnabled: true,
+    allowCustomerRepliesOnly: true,
     allowlistActive: false,
     allowlistCount: 0,
     apiVersion: 'v22.0',
     retentionDays: 180,
+    lastWebhookAt: null,
+    lastInboundAt: null,
+    lastOutboundAt: null,
+    lastErrorCode: null,
+    lastErrorMessage: null,
+    lastVerifiedAt: null,
+    lastVerifyOk: null,
+    realtimeSync: null,
+  }
+  const readWhatsAppStatus = async () => {
+    if (cases?.getWhatsAppOrgSettings) {
+      return cases.getWhatsAppOrgSettings({ whatsappSync })
+    }
+    const base = whatsapp ? whatsapp.getPublicStatus() : defaultWhatsappStatus
+    return {
+      ...defaultWhatsappStatus,
+      ...base,
+      realtimeSync: whatsappSync ? { listening: Boolean(whatsappSync.stats?.pgListening), activeStreams: whatsappSync.stats?.subscribers ?? 0 } : null,
+    }
   }
 
-  api.get('/whatsapp/status', authenticate, allow('manager', 'member'), (_req, res) => {
-    res.json(whatsapp ? whatsapp.getPublicStatus() : defaultWhatsappStatus)
+  api.get('/whatsapp/status', authenticate, allow('admin', 'manager', 'member'), async (_req, res) => {
+    res.json(await readWhatsAppStatus())
+  })
+  api.get('/admin/whatsapp/settings', authenticate, allow('admin'), async (_req, res) => {
+    res.json(await readWhatsAppStatus())
+  })
+  api.patch('/admin/whatsapp/settings', authenticate, allow('admin'), async (req, res) => {
+    if (!cases?.updateWhatsAppOrgSettings) return fail(res, 503, 'The case service is not available.')
+    res.json(await cases.updateWhatsAppOrgSettings(req.user, req.body, { whatsappSync }))
+  })
+  api.post('/admin/whatsapp/verify', authenticate, allow('admin'), async (req, res) => {
+    if (!cases?.verifyWhatsAppConnection) return fail(res, 503, 'The case service is not available.')
+    res.json(await cases.verifyWhatsAppConnection(req.user, { whatsappSync }))
   })
   api.get('/whatsapp/stream', authenticate, allow('manager', 'member'), (req, res) => {
     if (!whatsappSync || !cases) return fail(res, 503, 'Live WhatsApp stream is not available.')
@@ -707,7 +751,11 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   })
 
   api.get('/cases/:id/contacts', ...caseAccess, async (req, res) => {
-    res.json(await cases.listContacts(req.user, req.params.id))
+    const out = await cases.listContacts(req.user, req.params.id)
+    if (whatsappSync && out?.whatsappStatus) {
+      out.whatsappStatus.realtimeSync = { listening: Boolean(whatsappSync.stats?.pgListening), activeStreams: whatsappSync.stats?.subscribers ?? 0 }
+    }
+    res.json(out)
   })
   api.post('/cases/:id/contacts', ...caseAccess, async (req, res) => {
     res.status(201).json(await cases.upsertContact(req.user, req.params.id, req.body))
@@ -729,7 +777,11 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   })
 
   api.get('/cases/:id/whatsapp/messages', ...caseAccess, async (req, res) => {
-    res.json(await cases.listWhatsAppMessages(req.user, req.params.id, req.query))
+    const out = await cases.listWhatsAppMessages(req.user, req.params.id, req.query)
+    if (whatsappSync && out?.whatsappStatus) {
+      out.whatsappStatus.realtimeSync = { listening: Boolean(whatsappSync.stats?.pgListening), activeStreams: whatsappSync.stats?.subscribers ?? 0 }
+    }
+    res.json(out)
   })
   api.get('/cases/:id/whatsapp/drafts', ...caseAccess, async (req, res) => {
     res.json(await cases.listWhatsAppDrafts(req.user, req.params.id))
@@ -750,8 +802,14 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     res.json({ preview: ctx.preview })
   })
   api.post('/cases/:id/whatsapp/draft', ...caseAccess, assistantLimit, async (req, res) => {
+    const status = await readWhatsAppStatus()
+    if (status?.aiDraftingEnabled === false) {
+      return res.status(409).json({ code: 'ai_drafting_disabled', message: 'AI reply drafting is turned off in organisation WhatsApp settings.' })
+    }
     const requestedLang = req.body?.language
-    const mode = ['generate', 'rewrite', 'improve', 'translate', 'progress_update'].includes(req.body?.mode) ? req.body.mode : 'generate'
+    const mode = ['generate', 'rewrite', 'improve', 'professional', 'shorten', 'concise', 'translate', 'progress_update'].includes(req.body?.mode)
+      ? req.body.mode
+      : 'generate'
     const tone = ['professional', 'friendly', 'concise', 'empathetic'].includes(req.body?.tone) ? req.body.tone : 'professional'
     const ctx = await cases.buildDraftContext(req.user, req.params.id, req.body)
     const language = ['en', 'zh', 'ms', 'ta'].includes(requestedLang)

@@ -12,6 +12,7 @@ import {
 import { validateEvidenceFile } from './evidenceFiles.js'
 import { redact } from './guardrails.js'
 import { createCaseCommsStore } from './caseComms.js'
+import { normalizeWebhookPhone, sanitizeMetaDetail } from './whatsapp.js'
 
 export const CASE_SCHEMA = `
 -- Operational cases. Resident contact details live in case_contacts, not here.
@@ -461,6 +462,77 @@ CREATE TRIGGER trg_case_whatsapp_messages_notify
   EXECUTE FUNCTION notify_whatsapp_sync();
 `
 
+export const CASE_SCHEMA_V9 = `
+ALTER TABLE case_whatsapp_messages
+  ADD COLUMN IF NOT EXISTS sender_role TEXT CHECK (sender_role IS NULL OR sender_role IN ('manager', 'member', 'admin'));
+ALTER TABLE case_whatsapp_messages
+  ADD COLUMN IF NOT EXISTS send_method TEXT NOT NULL DEFAULT 'manual' CHECK (send_method IN ('manual', 'ai_assisted', 'retry', 'template', 'inbound'));
+
+UPDATE case_whatsapp_messages
+SET send_method = CASE
+  WHEN direction = 'inbound' OR message_mode = 'inbound' THEN 'inbound'
+  WHEN message_mode = 'template' THEN 'template'
+  WHEN retry_of_message_id IS NOT NULL THEN 'retry'
+  ELSE send_method
+END
+WHERE send_method = 'manual'
+  AND (direction = 'inbound' OR message_mode IN ('inbound', 'template') OR retry_of_message_id IS NOT NULL);
+
+UPDATE case_whatsapp_messages m
+SET sender_role = u.role
+FROM users u
+WHERE m.sender_user_id = u.id
+  AND m.sender_role IS NULL
+  AND u.role IN ('manager', 'member', 'admin');
+
+CREATE TABLE IF NOT EXISTS case_whatsapp_message_reads (
+  message_id UUID NOT NULL REFERENCES case_whatsapp_messages(id) ON DELETE CASCADE,
+  user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  read_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (message_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS case_wa_reads_user ON case_whatsapp_message_reads (user_id, message_id);
+
+INSERT INTO case_whatsapp_message_reads (message_id, user_id, read_at)
+SELECT id, staff_read_by, staff_read_at
+FROM case_whatsapp_messages
+WHERE staff_read_by IS NOT NULL AND staff_read_at IS NOT NULL
+ON CONFLICT (message_id, user_id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS whatsapp_org_settings (
+  id                          TEXT PRIMARY KEY DEFAULT 'default' CHECK (id = 'default'),
+  display_phone_number        TEXT,
+  business_display_name       TEXT NOT NULL DEFAULT 'EM Services / Town Council Operations Desk',
+  ai_drafting_enabled         BOOLEAN NOT NULL DEFAULT true,
+  allow_customer_replies_only BOOLEAN NOT NULL DEFAULT true,
+  last_verified_at            TIMESTAMPTZ,
+  last_verify_ok              BOOLEAN,
+  last_verify_error           TEXT,
+  updated_by                  UUID REFERENCES users(id) ON DELETE SET NULL,
+  updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO whatsapp_org_settings (id) VALUES ('default') ON CONFLICT (id) DO NOTHING;
+
+CREATE OR REPLACE FUNCTION notify_whatsapp_sync() RETURNS trigger AS $$
+BEGIN
+  PERFORM pg_notify(
+    'syncai_wa_sync',
+    json_build_object(
+      'type', CASE WHEN NEW.match_status = 'unmatched' THEN 'unmatched' ELSE 'message' END,
+      'caseId', NEW.case_id,
+      'contactId', NEW.contact_id,
+      'senderUserId', NEW.sender_user_id,
+      'matchStatus', NEW.match_status,
+      'direction', NEW.direction,
+      'status', NEW.status,
+      'candidateCaseIds', COALESCE(NEW.candidate_case_ids[1:32], '{}'::uuid[])
+    )::text
+  );
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+`
+
 export const CHANNELS = ['Phone', 'Email', 'SMS', 'In person', 'WhatsApp (manual)', 'Teams (manual)', 'Telegram (manual)']
 export const CATEGORIES = ['Inspection', 'Maintenance', 'Resident Feedback', 'Contractor', 'Admin', 'Cleaning', 'Horticulture']
 export const PARTY_TYPES = ['resident', 'contractor', 'agency', 'internal']
@@ -583,7 +655,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
     }
   }
 
-  async function hydrate(db, rows, { summaryOnly = false } = {}) {
+  async function hydrate(db, rows, { summaryOnly = false, userId = null } = {}) {
     if (!rows.length) return []
     const ids = rows.map((r) => r.id)
     const q = async (sql, params = [ids]) => (await db.query(sql, params)).rows
@@ -631,13 +703,38 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
     }
 
     // WhatsApp messages and phone numbers are NEVER hydrated into general case list responses; only aggregate counts load here.
-    const waStats = await q(`SELECT case_id AS "caseId",
-      count(*) FILTER (WHERE direction = 'inbound' AND match_status = 'matched' AND staff_read_at IS NULL)::int AS "whatsappUnreadCount",
-      count(*) FILTER (WHERE match_status = 'matched' AND status IN ('failed', 'delivery_unknown'))::int AS "whatsappAlertCount",
-      count(*) FILTER (WHERE direction = 'inbound' AND match_status = 'matched' AND acknowledged_at IS NULL)::int AS "whatsappUnackedCount",
-      count(*) FILTER (WHERE match_status = 'matched')::int AS "whatsappTotalCount",
-      max(created_at) FILTER (WHERE match_status = 'matched') AS "lastWhatsappAt"
-      FROM case_whatsapp_messages WHERE case_id = ANY($1) GROUP BY case_id`)
+    const waStats = await q(`SELECT m.case_id AS "caseId",
+      count(*) FILTER (
+        WHERE m.direction = 'inbound' AND m.match_status = 'matched'
+          AND (
+            ($2::uuid IS NULL AND m.staff_read_at IS NULL)
+            OR ($2::uuid IS NOT NULL AND NOT EXISTS (
+              SELECT 1 FROM case_whatsapp_message_reads r WHERE r.message_id = m.id AND r.user_id = $2
+            ))
+          )
+      )::int AS "whatsappUnreadCount",
+      count(*) FILTER (
+        WHERE m.direction = 'outbound' AND m.match_status = 'matched' AND m.status IN ('failed', 'delivery_unknown')
+          AND NOT EXISTS (
+            SELECT 1 FROM case_whatsapp_messages r
+            WHERE r.retry_of_message_id = m.id AND r.status IN ('sending', 'accepted', 'sent', 'delivered', 'read')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM case_whatsapp_messages newer
+            WHERE newer.case_id = m.case_id
+              AND newer.contact_id = m.contact_id
+              AND newer.match_status = 'matched'
+              AND newer.created_at > m.created_at
+              AND (
+                newer.direction = 'inbound'
+                OR (newer.direction = 'outbound' AND newer.status IN ('accepted', 'sent', 'delivered', 'read'))
+              )
+          )
+      )::int AS "whatsappAlertCount",
+      count(*) FILTER (WHERE m.direction = 'inbound' AND m.match_status = 'matched' AND m.acknowledged_at IS NULL)::int AS "whatsappUnackedCount",
+      count(*) FILTER (WHERE m.match_status = 'matched')::int AS "whatsappTotalCount",
+      max(m.created_at) FILTER (WHERE m.match_status = 'matched') AS "lastWhatsappAt"
+      FROM case_whatsapp_messages m WHERE m.case_id = ANY($1) GROUP BY m.case_id`, [ids, userId])
 
     let events = []
     let history = []
@@ -770,7 +867,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
     return transaction(async (db) => {
       const row = (await db.query(`SELECT ${CASE_COLUMNS} FROM cases c WHERE c.id = $2 AND ${scope} FOR UPDATE OF c`, [user.id, id])).rows[0]
       if (!row) throw new RuleError(404, 'case_not_found', 'Case not found.')
-      const [kase] = await hydrate(db, [row])
+      const [kase] = await hydrate(db, [row], { userId: user.id })
       if (!allowArchived && kase.archivedAt) throw new RuleError(409, 'case_archived', 'Restore this archived case before modifying it.')
       if (!allowCancelled && (kase.cancelledAt || caseStage(kase) === 'cancelled')) {
         throw new RuleError(409, 'case_cancelled', 'Reinstate this cancelled case before modifying it.')
@@ -787,7 +884,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
          WHERE c.id = $1`,
         [id],
       )).rows
-      return (await hydrate(db, fresh))[0]
+      return (await hydrate(db, fresh, { userId: user.id }))[0]
     })
   }
 
@@ -823,7 +920,82 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
        ORDER BY c.deadline NULLS LAST, c.number`,
       [user.id],
     )).rows
-    return hydrate(db, rows, { summaryOnly })
+    return hydrate(db, rows, { summaryOnly, userId: user.id })
+  }
+
+  async function getWhatsAppIntegrationStatus({ whatsappSync = null } = {}) {
+    const base = whatsapp?.getPublicStatus?.() ?? {
+      enabled: false,
+      outboundConfigured: false,
+      templatesConfigured: false,
+      wabaConfigured: false,
+      webhookConfigured: false,
+      webhookReceiving: false,
+      webhookUrlConfigured: false,
+      displayPhoneNumber: null,
+      allowlistActive: false,
+      allowlistCount: 0,
+      apiVersion: 'v22.0',
+      retentionDays: 180,
+    }
+    const [orgRow, whRow, msgAgg, latestErr] = await Promise.all([
+      pool.query(
+        `SELECT display_phone_number AS "displayPhoneNumber",
+                business_display_name AS "businessDisplayName",
+                ai_drafting_enabled AS "aiDraftingEnabled",
+                allow_customer_replies_only AS "allowCustomerRepliesOnly",
+                last_verified_at AS "lastVerifiedAt",
+                last_verify_ok AS "lastVerifyOk",
+                last_verify_error AS "lastVerifyError",
+                updated_at AS "settingsUpdatedAt"
+         FROM whatsapp_org_settings WHERE id = 'default'`,
+      ).then((r) => r.rows[0] ?? null).catch(() => null),
+      pool.query(
+        `SELECT received_at AS "lastWebhookAt", processing_status AS "lastWebhookStatus"
+         FROM whatsapp_webhook_events
+         ORDER BY received_at DESC LIMIT 1`,
+      ).then((r) => r.rows[0] ?? null).catch(() => null),
+      pool.query(
+        `SELECT max(created_at) FILTER (WHERE direction = 'inbound' AND match_status = 'matched') AS "lastInboundAt",
+                max(created_at) FILTER (WHERE direction = 'outbound' AND status IN ('accepted', 'sent', 'delivered', 'read')) AS "lastOutboundAt"
+         FROM case_whatsapp_messages`,
+      ).then((r) => r.rows[0] ?? null).catch(() => null),
+      pool.query(
+        `SELECT m.error_code AS "errorCode", m.error_message AS "errorMessage", m.created_at AS at
+         FROM case_whatsapp_messages m
+         WHERE m.direction = 'outbound' AND m.status = 'failed'
+           AND m.created_at >= COALESCE((
+             SELECT max(ok.created_at) FROM case_whatsapp_messages ok
+             WHERE ok.direction = 'outbound' AND ok.status IN ('accepted', 'sent', 'delivered', 'read')
+           ), '1970-01-01'::timestamptz)
+         ORDER BY m.created_at DESC LIMIT 1`,
+      ).then((r) => r.rows[0] ?? null).catch(() => null),
+    ])
+    const displayNumber = base.displayPhoneNumber || orgRow?.displayPhoneNumber || null
+    const lastError = latestErr
+      ? { code: latestErr.errorCode || null, message: sanitizeMetaDetail(latestErr.errorMessage || ''), at: latestErr.at }
+      : orgRow?.lastVerifyOk === false && orgRow?.lastVerifyError
+        ? { code: 'verify_failed', message: sanitizeMetaDetail(orgRow.lastVerifyError), at: orgRow.lastVerifiedAt }
+        : null
+    return {
+      ...base,
+      displayPhoneNumber: displayNumber,
+      businessDisplayName: orgRow?.businessDisplayName || 'EM Services / Town Council Operations Desk',
+      aiDraftingEnabled: orgRow?.aiDraftingEnabled !== false,
+      allowCustomerRepliesOnly: orgRow?.allowCustomerRepliesOnly !== false,
+      lastVerifiedAt: orgRow?.lastVerifiedAt ?? null,
+      lastVerifyOk: orgRow?.lastVerifyOk ?? null,
+      lastVerifyError: orgRow?.lastVerifyError ?? null,
+      settingsUpdatedAt: orgRow?.settingsUpdatedAt ?? null,
+      lastWebhookAt: whRow?.lastWebhookAt ?? null,
+      lastWebhookStatus: whRow?.lastWebhookStatus ?? null,
+      lastInboundAt: msgAgg?.lastInboundAt ?? null,
+      lastOutboundAt: msgAgg?.lastOutboundAt ?? null,
+      lastErrorCode: lastError?.code ?? null,
+      lastErrorMessage: lastError?.message ?? null,
+      lastErrorAt: lastError?.at ?? null,
+      realtimeSync: whatsappSync ? { listening: Boolean(whatsappSync.stats?.pgListening), activeStreams: whatsappSync.stats?.subscribers ?? 0 } : null,
+    }
   }
 
   const webhookMaxTotalMs = Math.max(10, Number(webhookRetry?.maxTotalMs ?? DEFAULT_DB_RETRY.maxTotalMs))
@@ -834,7 +1006,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       ...perCallOpts,
     })
 
-  const comms = createCaseCommsStore({ pool, scopeOf, transaction, webhookTransaction, webhookMaxTotalMs, hydrate, audit, recordCaseHistory, actorLabel, text, bool, when, whatsapp, onWhatsAppSync })
+  const comms = createCaseCommsStore({ pool, scopeOf, transaction, webhookTransaction, webhookMaxTotalMs, hydrate, audit, recordCaseHistory, actorLabel, text, bool, when, whatsapp, getEnrichedWhatsAppStatus: getWhatsAppIntegrationStatus, onWhatsAppSync })
 
   return {
     async list(user, query = {}) {
@@ -943,19 +1115,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         workloadByOfficer,
         unmatchedWhatsappCount,
         unmatchedConversationCount,
-        whatsappStatus: whatsapp
-          ? whatsapp.getPublicStatus()
-          : {
-            enabled: false,
-            outboundConfigured: false,
-            templatesConfigured: false,
-            webhookConfigured: false,
-            webhookReceiving: false,
-            allowlistActive: false,
-            allowlistCount: 0,
-            apiVersion: 'v22.0',
-            retentionDays: 180,
-          },
+        whatsappStatus: await getWhatsAppIntegrationStatus(),
         officers,
         managedOfficerIds,
         reassignableOfficers,
@@ -976,7 +1136,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
          WHERE c.id = $2 AND ${scope}`,
         [user.id, id],
       )).rows
-      return (await hydrate(pool, rows))[0] ?? null
+      return (await hydrate(pool, rows, { userId: user.id }))[0] ?? null
     },
 
     async create(user, body) {
@@ -1003,7 +1163,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
             `SELECT ${CASE_COLUMNS}, NULL::text AS "archivedByName", NULL::text AS "cancelledByName" FROM cases c WHERE c.created_by = $1 AND c.client_request_id = $2`,
             [user.id, requestId],
           )).rows
-          if (existing.length) return { ...(await hydrate(db, existing))[0], deduplicated: true }
+          if (existing.length) return { ...(await hydrate(db, existing, { userId: user.id }))[0], deduplicated: true }
         }
         const year = new Date().getFullYear()
         const last = (await db.query(`SELECT max(substring(number from '^CAS-${year}-([0-9]+)$')::int) AS n FROM cases`)).rows[0].n ?? 0
@@ -1026,7 +1186,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         )
         await audit(db, id, user, 'case_created', { field: 'stage', before: null, after: 'open', reason: 'Case created' })
         const rows = (await db.query(`SELECT ${CASE_COLUMNS}, NULL::text AS "archivedByName", NULL::text AS "cancelledByName" FROM cases c WHERE c.id = $1`, [id])).rows
-        return (await hydrate(db, rows))[0]
+        return (await hydrate(db, rows, { userId: user.id }))[0]
       })
     },
 
@@ -1113,11 +1273,11 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
       })
     },
 
-    changeAssignee(user, id, body) {
+    async changeAssignee(user, id, body) {
       assertManager(user, 'Team members must submit reassignment requests through Approvals & Audit.')
       const toOfficerId = uuidOrNull(body?.toOfficerId, 'toOfficerId')
       const reason = text(body?.reason, 'reason', 500)
-      return change(user, id, async (db, kase) => {
+      const updated = await change(user, id, async (db, kase) => {
         assertVersion(kase, body?.expectedVersion)
         if (toOfficerId === user.id) throw new RuleError(400, 'self_reassign_not_allowed', 'You cannot reassign a case to yourself.')
         if (toOfficerId === kase.ownerId) throw new RuleError(400, 'same_officer', 'Choose a different officer.')
@@ -1138,6 +1298,10 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
           reason,
         })
       })
+      if (typeof onWhatsAppSync === 'function') {
+        Promise.resolve(onWhatsAppSync({ type: 'case_reassigned', caseId: updated.id, matchStatus: 'matched' })).catch(() => {})
+      }
+      return updated
     },
 
     archive(user, id, body) {
@@ -2192,8 +2356,22 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
          LEFT JOIN case_contacts cc ON cc.id = m.contact_id
          WHERE ${scopeSql} AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage <> 'cancelled'
            AND (
-             (m.direction = 'inbound' AND m.match_status = 'matched' AND m.acknowledged_at IS NULL)
-             OR (m.direction = 'outbound' AND m.match_status = 'matched' AND m.status IN ('failed', 'delivery_unknown'))
+             (m.direction = 'inbound' AND m.match_status = 'matched' AND NOT EXISTS (
+               SELECT 1 FROM case_whatsapp_message_reads r WHERE r.message_id = m.id AND r.user_id = $1
+             ))
+             OR (
+               m.direction = 'outbound' AND m.match_status = 'matched' AND m.status IN ('failed', 'delivery_unknown')
+               AND NOT EXISTS (
+                 SELECT 1 FROM case_whatsapp_messages r
+                 WHERE r.retry_of_message_id = m.id AND r.status IN ('sending', 'accepted', 'sent', 'delivered', 'read')
+               )
+               AND NOT EXISTS (
+                 SELECT 1 FROM case_whatsapp_messages newer
+                 WHERE newer.case_id = m.case_id AND newer.contact_id = m.contact_id
+                   AND newer.match_status = 'matched' AND newer.created_at > m.created_at
+                   AND (newer.direction = 'inbound' OR (newer.direction = 'outbound' AND newer.status IN ('accepted', 'sent', 'delivered', 'read')))
+               )
+             )
            )
          ORDER BY m.created_at DESC
          LIMIT 20`,
@@ -2534,6 +2712,77 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         [user.id, cleanIds],
       )).rows
       return rows.map((r) => r.id)
+    },
+
+    getWhatsAppOrgSettings({ whatsappSync = null } = {}) {
+      return getWhatsAppIntegrationStatus({ whatsappSync })
+    },
+
+    async updateWhatsAppOrgSettings(user, body = {}, { whatsappSync = null } = {}) {
+      if (user?.role !== 'admin' || user?.status !== 'active') {
+        throw new RuleError(403, 'forbidden', 'Only active administrators can update organisation WhatsApp settings.')
+      }
+      const businessDisplayName = text(body?.businessDisplayName, 'businessDisplayName', 120)
+      let displayPhoneNumber = null
+      if (body?.displayPhoneNumber !== undefined && body?.displayPhoneNumber !== null && String(body.displayPhoneNumber).trim() !== '') {
+        const raw = String(body.displayPhoneNumber).trim()
+        displayPhoneNumber = normalizeWebhookPhone(raw) || sanitizeMetaDetail(raw).slice(0, 40)
+        if (!displayPhoneNumber) {
+          throw new RuleError(400, 'invalid_input', 'displayPhoneNumber must be a valid phone label (e.g. +65 6123 4567).')
+        }
+      }
+      const aiDraftingEnabled = body?.aiDraftingEnabled !== undefined ? bool(body.aiDraftingEnabled, 'aiDraftingEnabled') : true
+      const allowCustomerRepliesOnly = body?.allowCustomerRepliesOnly !== undefined ? bool(body.allowCustomerRepliesOnly, 'allowCustomerRepliesOnly') : true
+
+      await transaction(async (db) => {
+        await db.query(
+          `INSERT INTO whatsapp_org_settings (id, display_phone_number, business_display_name, ai_drafting_enabled, allow_customer_replies_only, updated_by, updated_at)
+           VALUES ('default', $1, $2, $3, $4, $5, now())
+           ON CONFLICT (id) DO UPDATE
+           SET display_phone_number = EXCLUDED.display_phone_number,
+               business_display_name = EXCLUDED.business_display_name,
+               ai_drafting_enabled = EXCLUDED.ai_drafting_enabled,
+               allow_customer_replies_only = EXCLUDED.allow_customer_replies_only,
+               updated_by = EXCLUDED.updated_by,
+               updated_at = now()`,
+          [displayPhoneNumber, businessDisplayName, aiDraftingEnabled, allowCustomerRepliesOnly, user.id],
+        )
+        await db.query(
+          'INSERT INTO activity (actor_id, action, details) VALUES ($1, $2, $3)',
+          [user.id, 'whatsapp_settings_updated', { aiDraftingEnabled, allowCustomerRepliesOnly, hasDisplayPhone: Boolean(displayPhoneNumber) }],
+        )
+      })
+      return getWhatsAppIntegrationStatus({ whatsappSync })
+    },
+
+    async verifyWhatsAppConnection(user, { whatsappSync = null } = {}) {
+      if (user?.role !== 'admin' || user?.status !== 'active') {
+        throw new RuleError(403, 'forbidden', 'Only active administrators can run WhatsApp connection verification.')
+      }
+      const check = whatsapp?.verifyConnection
+        ? await whatsapp.verifyConnection()
+        : { ok: false, code: 'whatsapp_not_configured', message: 'WhatsApp service is unavailable.', verifiedAt: new Date().toISOString() }
+
+      await transaction(async (db) => {
+        await db.query(
+          `INSERT INTO whatsapp_org_settings (id, display_phone_number, last_verified_at, last_verify_ok, last_verify_error, updated_by, updated_at)
+           VALUES ('default', $1, $2::timestamptz, $3, $4, $5, now())
+           ON CONFLICT (id) DO UPDATE
+           SET display_phone_number = COALESCE(whatsapp_org_settings.display_phone_number, EXCLUDED.display_phone_number),
+               last_verified_at = EXCLUDED.last_verified_at,
+               last_verify_ok = EXCLUDED.last_verify_ok,
+               last_verify_error = EXCLUDED.last_verify_error,
+               updated_by = EXCLUDED.updated_by,
+               updated_at = now()`,
+          [check.displayPhoneNumber || null, check.verifiedAt || new Date().toISOString(), Boolean(check.ok), check.ok ? null : sanitizeMetaDetail(check.message || ''), user.id],
+        )
+        await db.query(
+          'INSERT INTO activity (actor_id, action, details) VALUES ($1, $2, $3)',
+          [user.id, 'whatsapp_connection_checked', { ok: Boolean(check.ok), code: check.code || null }],
+        )
+      })
+      const status = await getWhatsAppIntegrationStatus({ whatsappSync })
+      return { check, status }
     },
 
     ...comms,

@@ -16,6 +16,7 @@ import PageHeader, { HeroStat } from '../components/PageHeader.jsx'
 import PortalShell from '../components/PortalShell.jsx'
 import SettingsPanel from '../components/SettingsPanel.jsx'
 import { GraphConnectionTest } from '../components/GraphConnectionTest.jsx'
+import WhatsAppIntegrationCard from '../components/WhatsAppIntegrationCard.jsx'
 import { clearReturnSection, returnSection } from '../auth/msal.js'
 import { apiRequest } from '../lib/api.js'
 import { useLocale, useT } from '../lib/i18n.js'
@@ -150,6 +151,7 @@ export default function AdminPortal({ me, photo, chat, tenantId, getToken, onSig
         <>
           <SettingsPanel onReset={() => notify(t('settings.resetDone'))} />
           <GraphConnectionTest />
+          <WhatsAppIntegrationCard me={me} getToken={getToken} onSaved={notify} />
         </>
       ) : loadError ? (
         <MessageBar intent="error" className="portal-error">

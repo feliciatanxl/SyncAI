@@ -16,6 +16,7 @@ export const ACTIONS = [
   'case_whatsapp_draft_saved', 'case_whatsapp_draft_discarded',
   'case_whatsapp_route_set', 'case_whatsapp_route_changed', 'case_whatsapp_route_cleared',
   'case_communication_action_created',
+  'whatsapp_settings_updated', 'whatsapp_connection_checked',
   'assistant_helpful', 'assistant_not_helpful', 'assistant_blocked', 'assistant_masked',
 ]
 

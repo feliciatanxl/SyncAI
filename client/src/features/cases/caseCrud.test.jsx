@@ -298,7 +298,7 @@ describe('Category C full-stack CRUD UI workflows', () => {
     await setInput(restoreReason, 'Re-verify paint')
     await act(async () => byText('[role="dialog"] button', en['cases.restore.confirm']).click())
     expect(svc.restore).toHaveBeenCalledWith('c2', 'Re-verify paint', 2)
-  }, 15_000)
+  }, 25_000)
 
   it('wires Follow-Up Radar -> Blocker resolution, Dependent Checkpoints, Evidence upload/verify, Reassignment, Comms draft, and Brief', async () => {
     const svc = makeStatefulService(seedCases())

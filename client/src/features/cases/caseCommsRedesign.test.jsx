@@ -433,4 +433,157 @@ describe('Communications workspace layout & direct in-app MVP WhatsApp workflow'
     }))
     expect(document.body.textContent).toContain(en['cases.wa.routeBadgeHere'])
   })
+
+  it('shows employee role/method attribution, moves ack to overflow menu, clears sticky failure & warns on concurrent colleague reply', async () => {
+    const kase = seedCase()
+    const officer = { id: 'u1', status: 'active', role: 'member', displayName: 'Officer One', email: 'off@em.sg' }
+    const contacts = [
+      {
+        id: 'ct-1',
+        caseId: 'c1',
+        name: 'Mrs Tan',
+        contactType: 'resident',
+        hasPhone: true,
+        maskedPhone: '+65 •••• 1122',
+        whatsappEligible: true,
+        consentStatus: 'granted',
+        windowOpen: true,
+        active: true,
+        unreadCount: 1,
+        failedCount: 0,
+        historicalFailedCount: 1,
+        repliedStatus: 'replied',
+        lastReplyByUserId: 'm1',
+        lastReplyByLabel: 'Manager One',
+        lastReplyByRole: 'manager',
+        lastSuccessfulReplyAt: pastMin(2),
+        conversationStatus: 'awaiting_response',
+      },
+    ]
+    let threadMsgs = [
+      { id: 'wa-in-1', caseId: 'c1', contactId: 'ct-1', direction: 'inbound', messageMode: 'inbound', body: 'Need help with corridor light.', status: 'received', matchStatus: 'matched', createdAt: pastMin(10) },
+      { id: 'wa-out-old-fail', caseId: 'c1', contactId: 'ct-1', direction: 'outbound', messageMode: 'freeform', senderUserId: 'u1', senderLabel: 'Officer One', senderRole: 'member', sendMethod: 'manual', body: 'Old failed send', status: 'failed', matchStatus: 'matched', createdAt: pastMin(8) },
+      { id: 'wa-out-ok', caseId: 'c1', contactId: 'ct-1', direction: 'outbound', messageMode: 'freeform', senderUserId: 'm1', senderLabel: 'Manager One', senderRole: 'manager', sendMethod: 'ai_assisted', body: 'Manager replied just now.', status: 'delivered', matchStatus: 'matched', createdAt: pastMin(2) },
+    ]
+    let sseEmit = null
+    const actions = {
+      listContacts: vi.fn(async () => ({
+        contacts: structuredClone(contacts),
+        whatsappStatus: { outboundConfigured: true, webhookConfigured: true, webhookReceiving: true, displayPhoneNumber: '+6565550199', aiDraftingEnabled: true },
+      })),
+      listWhatsAppDrafts: vi.fn(async () => ({ drafts: [] })),
+      listWhatsAppMessages: vi.fn(async () => ({ messages: structuredClone(threadMsgs), hasMore: false, contacts: structuredClone(contacts) })),
+      subscribeWhatsAppSync: vi.fn(({ onEvent, onStatusChange }) => {
+        sseEmit = onEvent
+        onStatusChange?.('connected')
+        return () => {}
+      }),
+      draftWhatsAppReply: vi.fn(async (_cid, body) => ({
+        draft: body.mode === 'shorten' ? 'Short reply.' : 'Formal Town Council reply.',
+        aiSource: 'groq',
+      })),
+      acknowledgeWhatsAppMessage: vi.fn(async () => ({ message: { id: 'wa-in-1', acknowledgedAt: new Date().toISOString() } })),
+      sendWhatsAppMessage: vi.fn(async () => ({ deduplicated: false, outcome: 'accepted', message: { id: 'wa-sent-1', status: 'accepted' } })),
+    }
+
+    await renderNode(<CaseCommsWorkspace kase={kase} me={officer} teams={teams} actions={actions} />)
+
+    // Sidebar displays shared "Replied by Manager One" instead of old resolved Sending failed, while Officer unread=1 remains visible
+    expect(document.querySelector('.comm-status-chip.is-sending_failed')).toBeNull()
+    expect(document.querySelector('.comm-conv-item').textContent).toContain('Replied by Manager One')
+    expect(document.querySelector('.comm-unread-badge').textContent).toBe('1')
+
+    // Outgoing bubble shows employee name + role chip + AI-assisted sendMethod chip
+    expect(document.body.textContent).toContain(en['cases.comm.roleManager'])
+    expect(document.body.textContent).toContain(en['cases.comm.sendMethodAi'])
+
+    // No large inline Acknowledge button on every inbound message; optional Operational acknowledgement is inside overflow menu
+    expect(byText('.comm-bubble-status-ops button', en['cases.wa.ackBtn'])).toBeUndefined()
+    await act(async () => document.querySelector(`button[aria-label="${en['cases.comm.messageActions']}"]`).click())
+    await act(async () => byText('[role="menuitem"]', en['cases.comm.ackMenuAction']).click())
+    await setInput(document.querySelector(`input[placeholder="${en['cases.wa.ackPlaceholder']}"]`), 'Logged contractor commitment')
+    await act(async () => byText('.comm-bubble-status-ops button', en['cases.wa.ackConfirm']).click())
+    expect(actions.acknowledgeWhatsAppMessage).toHaveBeenCalledWith('c1', 'wa-in-1', { note: 'Logged contractor commitment' })
+
+    // Type draft as Officer, then Manager replies concurrently via SSE -> discreet warning banner appears WITHOUT wiping draft
+    const composer = () => document.querySelector(`textarea[aria-label="${en['cases.wa.draftLabel']}"]`)
+    await setInput(composer(), 'Officer ongoing draft text')
+    threadMsgs = [
+      ...threadMsgs,
+      { id: 'wa-out-concurrent', caseId: 'c1', contactId: 'ct-1', direction: 'outbound', messageMode: 'freeform', senderUserId: 'm1', senderLabel: 'Manager One', senderRole: 'manager', sendMethod: 'manual', body: 'Concurrent colleague reply', status: 'accepted', matchStatus: 'matched', createdAt: new Date(Date.now() + 2000).toISOString() },
+    ]
+    await act(async () => {
+      sseEmit?.({ type: 'message', caseId: 'c1', senderUserId: 'm1', direction: 'outbound', status: 'accepted' })
+    })
+    expect(document.querySelector('.comm-conflict-bar')).toBeTruthy()
+    expect(document.querySelector('.comm-conflict-bar').textContent).toContain('Manager One')
+    expect(composer().value).toBe('Officer ongoing draft text')
+
+    // AI composer overflow actions ("Make more professional", "Make shorter") work inside SyncAI
+    await act(async () => document.querySelector(`button[aria-label="${en['cases.comm.moreActions']}"]`).click())
+    await act(async () => byText('[role="menuitem"]', en['cases.comm.makeShorter']).click())
+    expect(actions.draftWhatsAppReply).toHaveBeenCalledWith('c1', expect.objectContaining({ mode: 'shorten' }))
+    expect(composer().value).toBe('Short reply.')
+  }, 15000)
+
+  it('queues forced SSE refreshes arriving mid-poll and catches up on reconnect without wiping drafts', async () => {
+    const kase = seedCase()
+    const manager = { id: 'm1', status: 'active', role: 'manager', displayName: 'Manager One' }
+    const contacts = [
+      { id: 'ct-1', caseId: 'c1', name: 'Contractor 0822', contactType: 'contractor', hasPhone: true, maskedPhone: '+65 •••• 0822', whatsappEligible: true, consentStatus: 'granted', windowOpen: true, active: true, unreadCount: 0 },
+    ]
+    let threadMsgs = [
+      { id: 'wa-1', caseId: 'c1', contactId: 'ct-1', direction: 'inbound', messageMode: 'inbound', body: 'Initial message 1', status: 'received', createdAt: pastMin(5) },
+    ]
+    let sseEmit = null
+    let sseStatus = null
+    let holdDeferred = null
+    let callCount = 0
+    const actions = {
+      listContacts: vi.fn(async () => ({ contacts: structuredClone(contacts), whatsappStatus: { outboundConfigured: true, webhookConfigured: true, webhookReceiving: true } })),
+      listWhatsAppDrafts: vi.fn(async () => ({ drafts: [] })),
+      listWhatsAppMessages: vi.fn(async () => {
+        callCount++
+        if (callCount === 2) {
+          await new Promise((r) => { holdDeferred = r })
+        }
+        return { messages: structuredClone(threadMsgs), hasMore: false, contacts: structuredClone(contacts) }
+      }),
+      subscribeWhatsAppSync: vi.fn(({ onEvent, onStatusChange }) => {
+        sseEmit = onEvent
+        sseStatus = onStatusChange
+        onStatusChange?.('connected')
+        return () => {}
+      }),
+    }
+
+    await renderNode(<CaseCommsWorkspace kase={kase} me={manager} teams={teams} actions={actions} />)
+    const composer = () => document.querySelector(`textarea[aria-label="${en['cases.wa.draftLabel']}"]`)
+    await setInput(composer(), 'Draft kept across reconnect')
+
+    // Call #2 simulates an in-flight silent poll; while it is pending, SSE pushes message #2 -> must queue follow-up fetch
+    await act(async () => {
+      sseStatus?.('reconnecting')
+      await Promise.resolve()
+    })
+    await act(async () => {
+      sseStatus?.('connected')
+      await Promise.resolve()
+    })
+    threadMsgs = [
+      ...threadMsgs,
+      { id: 'wa-2', caseId: 'c1', contactId: 'ct-1', direction: 'inbound', messageMode: 'inbound', body: 'Queued SSE message #2', status: 'received', createdAt: pastMin(1) },
+    ]
+    await act(async () => {
+      sseEmit?.({ type: 'message', caseId: 'c1' })
+      await Promise.resolve()
+    })
+    await act(async () => {
+      holdDeferred?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(document.body.textContent).toContain('Queued SSE message #2')
+    expect(composer().value).toBe('Draft kept across reconnect')
+  }, 15000)
 })

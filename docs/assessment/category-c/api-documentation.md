@@ -2,7 +2,7 @@
 
 **Student:** Tan Xiu Li Felicia  
 **Category:** Category C — Operations Command & Case Action Centre  
-**Source Branch & Commit:** `feature/whatsapp-webhook` (`ff6f204915979d432ee35fb33ab58992c5c289e9`)  
+**Source Branch & Commit:** `feature/whatsapp-webhook` (`50d45f1db47175ed12c4a170c6421cd426bfc37e` + V9 shared WhatsApp collaboration refinement)  
 **Machine-Readable Specification:** [openapi.yaml](./openapi.yaml)
 
 ---
@@ -17,8 +17,8 @@ SyncAI exposes a RESTful JSON API built on Node.js 22 and Express 5 under the `/
 
 - **Entra ID Bearer JWT:** Every operational endpoint requires `Authorization: Bearer <token>`. The middleware in [auth.js](../../../server/src/auth.js) verifies the token's `RS256` signature against Microsoft's common JWKS keys, enforces `ALLOWED_TENANT_IDS` (if configured), validates the `v2.0` issuer and `api://<ENTRA_CLIENT_ID>` audience, and resolves the persisted account via `(tenant_id, object_id)`.
 - **Role & Scope Enforcement (`scopeOf`):**
-  - Only `status = 'active'` users with `role IN ('manager', 'member')` may access `/api/cases*`, `/api/whatsapp*`, and `/api/notifications*`.
-  - **Administrators (`admin`), pending accounts, and disabled accounts** are rejected with `403 Forbidden`.
+  - Only `status = 'active'` users with `role IN ('manager', 'member')` may access `/api/cases*`, `/api/whatsapp/stream`, `/api/whatsapp/unmatched*`, and `/api/notifications*`.
+  - **Administrators (`admin`)** are allowed on `GET /api/whatsapp/status` (read-only) and organisation WhatsApp integration settings (`GET`/`PATCH /api/admin/whatsapp/settings`, `POST /api/admin/whatsapp/verify`), while still rejected with `403 Forbidden` on all case, conversation, stream, unmatched-queue, and notification routes. Pending and disabled accounts are rejected everywhere.
   - **Managers (`manager`)** see cases within teams where they hold `team_memberships.kind = 'manager'`.
   - **Team Members (`member`)** see only cases inside their team where `cases.owner_id = user.id`. Out-of-scope IDs answer `404 Not Found` (`case_not_found`) so hidden cases cannot be enumerated.
 
@@ -31,7 +31,7 @@ SyncAI exposes a RESTful JSON API built on Node.js 22 and Express 5 under the `/
 
 ---
 
-## 2. Endpoint Catalogue (62 Paths / 68 Operations)
+## 2. Endpoint Catalogue (64 Paths / 71 Operations)
 
 | Group | Method & Path | Role / Scope | Status | Summary |
 | :--- | :--- | :--- | :--- | :--- |
@@ -77,24 +77,27 @@ SyncAI exposes a RESTful JSON API built on Node.js 22 and Express 5 under the `/
 | | `POST /api/cases/:id/contacts/:contactId/phone` | Manager / Member | Implemented | Reveal unmasked `phoneE164` and record privacy audit |
 | | `POST /api/cases/:id/contacts/:contactId/deactivate` | Manager / Member | Implemented | Soft-deactivate contact & disable active inbound routes |
 | | `POST /api/cases/:id/contacts/:contactId/reactivate` | Manager / Member | Implemented | Reactivate contact without auto-granting WhatsApp eligibility |
-| **10. WhatsApp Comms** | `GET /api/whatsapp/status` | Manager / Member | Implemented | Retrieve public integration flags (zero secrets exposed) |
+| **10. WhatsApp Comms & Settings** | `GET /api/whatsapp/status` | Admin / Manager / Member | Implemented | Retrieve non-secret company WhatsApp connection & sync status |
+| | `GET /api/admin/whatsapp/settings` | Admin | Implemented | Retrieve non-secret organisation WhatsApp settings |
+| | `PATCH /api/admin/whatsapp/settings` | Admin | Implemented | Update organisation display info & AI/reply policy toggles |
+| | `POST /api/admin/whatsapp/verify` | Admin | Implemented | Run live Meta Cloud API connection check (stores non-secret result) |
 | | `GET /api/whatsapp/stream` | Manager / Member | Implemented | Subscribe to scoped SSE live updates (`wa_sync` events) |
-| | `GET /api/cases/:id/whatsapp/messages` | Manager / Member | Implemented | Fetch paginated messages, filters, optionally `markRead=true` |
-| | `GET /api/cases/:id/whatsapp/drafts` | Manager / Member | Implemented | List current officer's saved drafts on this case |
+| | `GET /api/cases/:id/whatsapp/messages` | Manager / Member | Implemented | Fetch paginated messages with employee attribution & per-user `markRead=true` |
+| | `GET /api/cases/:id/whatsapp/drafts` | Manager / Member | Implemented | List current employee's private saved drafts on this case |
 | | `PUT /api/cases/:id/whatsapp/drafts/:contactId` | Manager / Member | Implemented | Save/upsert unsent composer draft |
 | | `DELETE /api/cases/:id/whatsapp/drafts/:contactId` | Manager / Member | Implemented | Discard saved draft |
 | | `GET /api/cases/:id/whatsapp/templates` | Manager / Member | Implemented** | Fetch Meta APPROVED templates (**UI hidden in MVP via `SHOW_WHATSAPP_TEMPLATES = false`) |
-| | `POST /api/cases/:id/whatsapp/send` | Manager / Member | Implemented | Send confirmed WhatsApp message via Meta Cloud API |
-| | `POST /api/cases/:id/whatsapp/messages/:messageId/retry` | Manager / Member | Implemented | Safely retry a failed outbound message (`retry_of_message_id`) |
+| | `POST /api/cases/:id/whatsapp/send` | Manager / Member | Implemented | Send confirmed WhatsApp message (`manual` / `ai_assisted` attribution) via Meta Cloud API |
+| | `POST /api/cases/:id/whatsapp/messages/:messageId/retry` | Manager / Member | Implemented | Safely retry an unresolved failed outbound message (`retry_of_message_id`) |
 | | `POST /api/cases/:id/whatsapp/messages/:messageId/reconcile` | Manager / Member | Implemented | Manually resolve `sending` / `delivery_unknown` status |
-| | `POST /api/cases/:id/whatsapp/messages/:messageId/acknowledge` | Manager / Member | Implemented | Acknowledge inbound message follow-up completion |
+| | `POST /api/cases/:id/whatsapp/messages/:messageId/acknowledge` | Manager / Member | Implemented | Optional operational acknowledgement via overflow menu |
 | **11. Routing & Unmatched** | `GET /api/whatsapp/unmatched` | Manager / Member | Implemented | List unmatched inbound WhatsApp grouped by conversation + flat list |
 | | `POST /api/whatsapp/unmatched/assign` | Manager / Member | Implemented | Batch-assign or dismiss an unmatched conversation & persist route |
 | | `POST /api/whatsapp/unmatched/:messageId/assign` | Manager / Member | Implemented | Assign/dismiss a single unmatched message & optionally persist route |
 | | `POST /api/cases/:id/contacts/:contactId/route` | Manager / Member | Implemented | Explicitly set or change persistent inbound route for contact |
 | **12. AI Intelligence** | `POST /api/cases/:id/brief` | Manager / Member | Implemented | Generate non-PII AI Case Brief + recommendations |
 | | `POST /api/cases/:id/whatsapp/draft-context` | Manager / Member | Implemented | Preview minimised PII-safe payload shared with Groq |
-| | `POST /api/cases/:id/whatsapp/draft` | Manager / Member | Implemented | Generate/rewrite/improve/translate editable WhatsApp reply draft |
+| | `POST /api/cases/:id/whatsapp/draft` | Manager / Member | Implemented | Generate/improve/make-professional/shorten/translate editable WhatsApp reply draft |
 | | `POST /api/cases/:id/whatsapp/summarize` | Manager / Member | Implemented | Summarise recipient-scoped conversation (`asking`, `commitments`, etc.) |
 | | `POST /api/cases/:id/whatsapp/translate` | Manager / Member | Implemented | Translate WhatsApp message or text (`en`, `zh`, `ms`, `ta`) |
 | | `POST /api/cases/:id/communications/analyze` | Manager / Member | Implemented | Extract reviewable follow-up actions from selected communications |
@@ -245,7 +248,7 @@ All require active editable case (`409 case_archived`/`case_cancelled`/`case_clo
 
 ### 3.9 Contact Management
 
-- **`GET /api/cases/:id/contacts`** (`200 OK`): Returns `{ contacts, whatsappStatus }`. Every contact masks phone numbers (`+65 •••• 5678`) and includes live `windowOpen`, `windowOpenUntil`, `unreadCount`, `failedCount`, `unackedCount`, `lastMessagePreview`, `conversationStatus`, and `inboundRouting`.
+- **`GET /api/cases/:id/contacts`** (`200 OK`): Returns `{ contacts, whatsappStatus }`. Every contact masks phone numbers (`+65 •••• 5678`) and includes live `windowOpen`, `windowOpenUntil`, `unreadCount` (individual per signed-in employee), `repliedStatus` (`awaiting_reply` | `replied` | `no_messages`, shared across the conversation), `lastReplyByUserId`/`lastReplyByLabel`/`lastReplyByRole`/`lastReplyMethod`/`lastSuccessfulReplyAt`, non-sticky `failedCount` (plus `historicalFailedCount`), `unackedCount`, `lastMessagePreview`, `conversationStatus`, and `inboundRouting`.
 - **`POST /api/cases/:id/contacts`** (`201 Created`) & **`PATCH /api/cases/:id/contacts/:contactId`** (`200 OK`): `{ name (1..120), contactType ('resident'|'contractor'|'agency'|'operational'), roleLabel, email, preferredChannel ('whatsapp'|'phone'|'email'|'in_person'), preferredLanguage ('en'|'zh'|'ms'|'ta'), notes, phone / phoneE164, countryCode, consentStatus ('unknown'|'granted'|'declined'|'opted_out'), consentNote, optOutReason, whatsappEligible (bool) }`. Enforces valid E.164 and `consentStatus === 'granted'` before enabling `whatsappEligible = true`. Duplicate phone on same case returns `409 duplicate_phone`.
 - **`POST /api/cases/:id/contacts/:contactId/phone`** (`200 OK`): Reveals `{ phoneE164, phone }` while appending `contact_phone_revealed` to `case_history` and `activity`.
 - **`POST /api/cases/:id/contacts/:contactId/deactivate`** (`200 OK`): `{ reason (1..500) }`. Sets `active = false`, `whatsapp_eligible = false`, disables active inbound routes (`409 already_inactive`).
@@ -255,11 +258,14 @@ All require active editable case (`409 case_archived`/`case_cancelled`/`case_clo
 
 ### 3.10 WhatsApp Messaging, Drafts, Stream & Reconciliation
 
-- **`GET /api/whatsapp/status`** (`200 OK`): Returns non-secret flags `{ enabled, outboundConfigured, templatesConfigured, webhookConfigured, webhookReceiving, allowlistActive, allowlistCount, apiVersion, retentionDays }`.
-- **`GET /api/whatsapp/stream`** (`200 OK`, `text/event-stream`): Keeps up to `6` streams per user, emits initial `event: connected`, `25s` keepalive comments, and `60ms`-coalesced `event: wa_sync` payloads strictly filtered via `filterScopedCaseIds(user, ids)`.
-- **`GET /api/cases/:id/whatsapp/messages`** (`200 OK`): Query `contactId`, `limit` (`1..50`, default `20`), `before` (ISO), `markRead` (`true`), `q` (max 120), `direction`, `status` (`failed_or_unknown` or message statuses). Returns `{ messages, hasMore, nextBefore, contacts, whatsappStatus }`.
-- **`GET /api/cases/:id/whatsapp/drafts`** (`200 OK`): Returns `{ drafts }` saved by the caller (`updated_by = user.id`).
-- **`PUT /api/cases/:id/whatsapp/drafts/:contactId`** (`200 OK`): `{ mode ('freeform'|'template'), body (0..4096), templateName, templateLanguage, templateVariables }`. Requires active contact (`409 contact_inactive`).
+- **`GET /api/whatsapp/status`** (`200 OK`, `Admin` / `Manager` / `Member`): Returns non-secret flags and diagnostics `{ enabled, outboundConfigured, templatesConfigured, webhookConfigured, webhookReceiving, webhookUrlConfigured, displayPhoneNumber, businessDisplayName, aiDraftingEnabled, allowCustomerRepliesOnly, allowlistActive, allowlistCount, apiVersion, retentionDays, lastWebhookAt, lastWebhookStatus, lastInboundAt, lastOutboundAt, lastErrorCode, lastErrorMessage, lastErrorAt, lastVerifiedAt, lastVerifyOk, lastVerifyError, settingsUpdatedAt, realtimeSync }`.
+- **`GET /api/admin/whatsapp/settings`** (`200 OK`, `Admin` only): Returns the same non-secret organisation WhatsApp status and configuration object (`403` for `manager` / `member`).
+- **`PATCH /api/admin/whatsapp/settings`** (`200 OK`, `Admin` only): Updates non-secret organisation fields `{ businessDisplayName, displayPhoneNumber, aiDraftingEnabled, allowCustomerRepliesOnly }`, recording `whatsapp_settings_updated` in `activity`. Never exposes or accepts access tokens or webhook secrets.
+- **`POST /api/admin/whatsapp/verify`** (`200 OK`, `Admin` only): Performs a server-side Graph API probe for the configured Phone Number ID (`whatsapp.verifyConnection()`), stores sanitised timestamp/result/error (`lastVerifiedAt`, `lastVerifyOk`, `lastVerifyError`), records `whatsapp_connection_checked` in `activity`, and returns `{ check, status }`.
+- **`GET /api/whatsapp/stream`** (`200 OK`, `text/event-stream`, `Manager` / `Member`): Keeps up to `6` streams per user, emits initial `event: connected`, `25s` keepalive comments, and `60ms`-coalesced `event: wa_sync` payloads (carrying `caseId`, `contactId`, `senderUserId`, `matchStatus`, `direction`, `status`) strictly filtered via `filterScopedCaseIds(user, ids)`. Includes live `case_reassigned` notifications when a case changes owner.
+- **`GET /api/cases/:id/whatsapp/messages`** (`200 OK`): Query `contactId`, `limit` (`1..50`, default `20`), `before` (ISO), `markRead` (`true`), `q` (max 120), `direction`, `status` (`failed_or_unknown` or message statuses). Returns `{ messages, hasMore, nextBefore, contacts, whatsappStatus }` where each message carries `senderUserId`, `senderLabel`, `senderRole`, `sendMethod`, and caller-specific `readByMe`. Setting `markRead=true` inserts caller rows into `case_whatsapp_message_reads` without affecting teammates' unread counts.
+- **`GET /api/cases/:id/whatsapp/drafts`** (`200 OK`): Returns `{ drafts }` saved privately by the caller (`updated_by = user.id`).
+- **`PUT /api/cases/:id/whatsapp/drafts/:contactId`** (`200 OK`): `{ mode ('freeform'|'template'), body (0..4096), templateName, templateLanguage, templateVariables }`. Requires active contact (`409 contact_inactive`). Never overwrites another employee's draft.
 - **`DELETE /api/cases/:id/whatsapp/drafts/:contactId`** (`200 OK`): Returns `{ ok: true, deleted: boolean }`.
 - **`GET /api/cases/:id/whatsapp/templates`** (`200 OK`): Fetches cached/refreshed (`?refresh=1`) `APPROVED` Meta templates (backend ready; frontend template UI disabled in MVP).
 - **`POST /api/cases/:id/whatsapp/send`** (Rate-limited `60/10m`):
@@ -269,15 +275,17 @@ All require active editable case (`409 case_archived`/`case_cancelled`/`case_clo
   "contactId": "44444444-4444-4444-8444-444444444444",
   "requestId": "55555555-5555-4555-8555-555555555555",
   "mode": "freeform",
+  "sendMethod": "manual",
   "body": "Hello, our plumber will inspect Block 412 tomorrow between 10am and 12pm.",
   "confirmed": true
 }
 ```
+  - **Notes:** Records caller's `senderUserId`, `senderLabel`, `senderRole`, and `sendMethod` (`'manual' | 'ai_assisted'`, coerced to `'template'` in template mode). Clears caller's draft on accept.
   - **Responses:** `201 Created` (`{ deduplicated: false, outcome: "accepted" | "failed" | "delivery_unknown", message }`) or `200 OK` (`{ deduplicated: true, message }`).
   - **Errors:** `400 confirmation_required`, `403 recipient_not_allowlisted`, `409 window_closed` / `contact_inactive` / `contact_opted_out` / `contact_not_eligible` / `send_outcome_uncertain`, `429`, `503 whatsapp_not_configured`.
-- **`POST /api/cases/:id/whatsapp/messages/:messageId/retry`**: Requires `{ requestId, confirmed: true }`. Only retries `'failed'` outbound messages that do not already have an active or successful retry (`409 already_sent`, `already_retried`, `send_outcome_uncertain`). Returns `201` / `200`.
+- **`POST /api/cases/:id/whatsapp/messages/:messageId/retry`**: Requires `{ requestId, confirmed: true }`. Only retries `'failed'` outbound messages that do not already have an active or successful retry (`409 already_sent`, `already_retried`, `send_outcome_uncertain`), recording `sendMethod = 'retry'`. Returns `201` / `200`.
 - **`POST /api/cases/:id/whatsapp/messages/:messageId/reconcile`**: `{ outcome: 'confirmed_sent' | 'confirmed_failed', note (1..500) }`. Resolves `'sending'` or `'delivery_unknown'` submissions (`409 already_resolved`). Returns `200 OK`.
-- **`POST /api/cases/:id/whatsapp/messages/:messageId/acknowledge`**: `{ note (1..500) }`. Acknowledges inbound message once (`400`, `409 already_acknowledged`). Returns `200 OK`.
+- **`POST /api/cases/:id/whatsapp/messages/:messageId/acknowledge`**: `{ note (1..500) }`. Records optional operational acknowledgement on an inbound message via overflow menu (`400`, `409 already_acknowledged`). Returns `200 OK`.
 
 ---
 
@@ -302,7 +310,7 @@ All require active editable case (`409 case_archived`/`case_cancelled`/`case_clo
 
 ### 3.12 Notifications
 
-- **`GET /api/notifications`** (`200 OK`): Computes active overdue/24h SLA warnings, recent officer assignments (7d), active blockers, checkpoints, missing/rejected evidence, unacknowledged/failed WhatsApp alerts, and unmatched message notices (max 25, sorted by priority rank & timestamp, excluding closed/cancelled cases) joined with `user_notification_reads`. Returns `{ items, unreadCount }`.
+- **`GET /api/notifications`** (`200 OK`): Computes active overdue/24h SLA warnings, recent officer assignments (7d), active blockers, checkpoints, missing/rejected evidence, individually unread inbound WhatsApp messages (`case_whatsapp_message_reads`), unresolved failed outbound WhatsApp alerts, and unmatched message notices (max 25, sorted by priority rank & timestamp, excluding closed/cancelled cases) joined with `user_notification_reads`. Returns `{ items, unreadCount }`.
 - **`POST /api/notifications/read`** (`200 OK`): `{ ids: string[] }` (1–100 keys, max 200 chars each). Inserts idempotently and returns `{ readIds }`.
 
 ---
@@ -355,8 +363,8 @@ All AI endpoints use Groq (`openai/gpt-oss-120b` via [assistant.js](../../../ser
 | Endpoint | Input & Guardrails | Groq Response / Output Shape | Failure & Fallback Behaviour |
 | :--- | :--- | :--- | :--- |
 | **`POST /api/cases/:id/brief`** | Uses `getBriefInput()` (zero free text/notes/files/resident names sent to Groq); accepts optional `{ language }`. | Returns `{ caseId, caseNumber, stage, deterministicSummary, deterministicPriority, deterministicRisks, recordedFacts, calculatedFindings, missingInfo, recommendations, aiSummary, aiPriority, aiRisks, aiRecommendations, aiSource, model, fallbackReason }`. | Unconfigured or Groq error/timeout falls back cleanly (`aiSource: 'deterministic_fallback'`, `aiSummary: null`) with full rule-based metrics & recommendations. |
-| **`POST /api/cases/:id/whatsapp/draft-context`** | Builds privacy-safe snapshot for `contactId` and up to `MAX_AI_MESSAGES = 5` `selectedMessageIds` / `selectedEventIds` (`403 cross_contact_context` on mismatch). | Returns `{ preview: { fieldsIncluded, exclusionsEnforced, piiMaskCount, injectionBlocked, autoIncludedRecent, detectedLanguage, contextSelectionLimit, contextSelectionTruncated, sanitizedPayload } }`. | Local computation only (no external AI call). |
-| **`POST /api/cases/:id/whatsapp/draft`** *(30/10m limit)* | Mode (`generate`\|`rewrite`\|`improve`\|`translate`\|`progress_update`), tone (`professional`\|`friendly`\|`concise`\|`empathetic`), `language`, optional `existingDraft`/`instruction`. Blocks officer prompt injection (`400 unsafe_instruction` / `unsafe_input`). | Returns `{ draft, cautions, aiSource, model, detectedLanguage, effectiveLanguage, fallbackReason, preview }`. Never auto-sends; populates editable SyncAI composer. | Returns deterministic multilingual template respecting `allWorkVerifiedComplete` so incomplete cases are never reported done. |
+| **`POST /api/cases/:id/whatsapp/draft-context`** | Builds privacy-safe snapshot for `contactId`, verified operational context (`activeBlockers`, `verifiedProgressNotes`, `evidenceSummary`, `priorOutboundCommitments`, `preferredCustomerLanguage`), and up to `MAX_AI_MESSAGES = 5` `selectedMessageIds` / `selectedEventIds` (`403 cross_contact_context` on mismatch). | Returns `{ preview: { fieldsIncluded, exclusionsEnforced, piiMaskCount, injectionBlocked, autoIncludedRecent, detectedLanguage, contextSelectionLimit, contextSelectionTruncated, sanitizedPayload } }`. | Local computation only (no external AI call). |
+| **`POST /api/cases/:id/whatsapp/draft`** *(30/10m limit)* | Mode (`generate`\|`rewrite`\|`improve`\|`professional`\|`shorten`\|`concise`\|`translate`\|`progress_update`), tone (`professional`\|`friendly`\|`concise`\|`empathetic`), `language`, optional `existingDraft`/`instruction`. Blocks officer prompt injection (`400 unsafe_instruction` / `unsafe_input`) and enforces org toggle (`409 ai_drafting_disabled` if turned off by Admin). | Returns `{ draft, cautions, aiSource, model, detectedLanguage, effectiveLanguage, fallbackReason, preview }`. Never auto-sends; populates editable SyncAI composer. | Returns deterministic multilingual template respecting `allWorkVerifiedComplete` so incomplete cases are never reported done. |
 | **`POST /api/cases/:id/whatsapp/summarize`** *(30/10m limit)* | Summarises contact-scoped messages & verified facts into structured JSON (`asking`, `commitments`, `awaiting`, `suggestedNextActions`). | Returns `{ summary: { asking, commitments, awaiting, suggestedNextActions }, aiSource, model, detectedLanguage, fallbackReason, preview }`. | Returns `buildDeterministicSummary` (`aiSource: 'deterministic_fallback'`) while preserving structured UI fields. |
 | **`POST /api/cases/:id/whatsapp/translate`** *(30/10m limit)* | Translates a scoped `messageId` (preferred, omitting prompt-injection text safely as `aiSource: 'guardrail_blocked'`) or raw `text` into `en`/`zh`/`ms`/`ta`. | Returns `{ translation, targetLanguage, aiSource, model, fallbackReason }`. | Returns sanitised source text via `buildDeterministicTranslation` when Groq is unavailable. |
 | **`POST /api/cases/:id/communications/analyze`** *(30/10m limit)* | Analyses selected `selectedMessageIds`, `selectedEventIds`, or `contactId` conversation to extract follow-up items (`400` if empty, `404` if none found). | Returns `{ actions: [{ kind, title, commitment, proposedDue, responsibleParty, uncertainty, missingInfo, sourceRefs, nextAction }], aiSource, model, fallbackReason, preview }`. | Returns keyword-based `buildDeterministicActions` proposals without inventing due dates (`proposedDue: null`). |

@@ -76,6 +76,7 @@ export function createWebhookApp({
     try {
       if (checkHealth) await checkHealth()
       const status = whatsapp?.getPublicStatus?.() ?? null
+      res.set('X-SyncAI-Webhook-Routing', 'v9_persistent')
       return res.status(200).json({
         ok: true,
         service: 'whatsapp-webhook',

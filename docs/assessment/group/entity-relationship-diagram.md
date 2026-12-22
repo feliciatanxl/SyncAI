@@ -3,15 +3,15 @@
 **Project:** SyncAI — EM Services 12i Smart Work Planner  
 **Team:** Team 24  
 **Scope:** Group Database ER Model (All Integrated Domains)  
-**Source Branch & Commit:** `feature/whatsapp-webhook` (`ff6f204915979d432ee35fb33ab58992c5c289e9`)
+**Source Branch & Commit:** `feature/whatsapp-webhook` (`50d45f1db47175ed12c4a170c6421cd426bfc37e` + V9 shared company WhatsApp collaboration refinement)
 
 ---
 
 ## 1. Schema Discovery & Reconciled Final State
 
-Inspecting [server/src/db.js](../../../server/src/db.js), [server/src/dutySchema.js](../../../server/src/dutySchema.js), [server/src/cases.js](../../../server/src/cases.js), and [server/src/emailIntake.js](../../../server/src/emailIntake.js) confirms a single shared **PostgreSQL** database organised into **30 tables** (**29 application tables** across five domains plus **1 migration ledger table**, `schema_migrations`).
+Inspecting [server/src/db.js](../../../server/src/db.js), [server/src/dutySchema.js](../../../server/src/dutySchema.js), [server/src/cases.js](../../../server/src/cases.js), and [server/src/emailIntake.js](../../../server/src/emailIntake.js) confirms a single shared **PostgreSQL** database organised into **32 tables** (**31 application tables** across five domains plus **1 migration ledger table**, `schema_migrations`).
 
-Reconciling baseline DDL (`SCHEMA` + `DUTY_SCHEMA`) across additive migrations **V1–V8** resolves the following historical changes in the final schema:
+Reconciling baseline DDL (`SCHEMA` + `DUTY_SCHEMA`) across additive migrations **V1–V9** resolves the following historical changes in the final schema:
 
 - **`case_contacts` primary key & type expansion:** V1 (`CASE_SCHEMA`) initially used `case_id` as the primary key (1-to-1). V4 (`CASE_SCHEMA_V4`) replaced that constraint with `id UUID PRIMARY KEY` and added a partial unique index `(case_id, phone_e164) WHERE phone_e164 IS NOT NULL`, enabling 1-to-many contacts per case. V7 (`CASE_SCHEMA_V7`) expanded `contact_type` check values to include `'agency'` alongside `'resident'`, `'contractor'`, and `'operational'`, and added soft deactivation (`active`, `deactivated_at`, `deactivated_by`).
 - **`case_evidence.status` check expansion:** V3 (`CASE_SCHEMA_V2`) replaced V1's constraint to include `'rejected'` (`'missing' | 'pending_review' | 'verified' | 'rejected'`). V7 introduced `current_revision` and `case_evidence_revisions` while preserving `case_evidence_files` as the active binary pointer.
@@ -20,6 +20,7 @@ Reconciling baseline DDL (`SCHEMA` + `DUTY_SCHEMA`) across additive migrations *
 - **`schedule_entries` segment uniqueness:** Baseline `DUTY_SCHEMA` dropped legacy `(draft_id, assignment_id)` and `schedule_entries_one_active` constraints in favour of `UNIQUE (draft_id, assignment_id, segment_index)` and partial index `schedule_entries_active_assignment`.
 - **`duties.case_id` cross-domain link:** V5 (`PLANNING_DUTY_CASE_LINK_SQL`) added nullable `duties.case_id REFERENCES cases (id) ON DELETE SET NULL`.
 - **WhatsApp routing & live trigger:** V8 (`CASE_SCHEMA_V8`) added `business_phone_number_id` (default `'default'`) and `business_phone_e164` to `case_whatsapp_messages`, added `whatsapp_conversation_routes` (`UNIQUE (sender_phone_e164, business_phone_number_id)`), and attached trigger `trg_case_whatsapp_messages_notify` (`notify_whatsapp_sync()`).
+- **Shared company WhatsApp collaboration & org settings:** V9 (`CASE_SCHEMA_V9`) added `sender_role` and `send_method` attribution columns to `case_whatsapp_messages`, added per-employee read table `case_whatsapp_message_reads` (`PRIMARY KEY (message_id, user_id)`), added singleton `whatsapp_org_settings` (`id = 'default'`), and expanded `notify_whatsapp_sync()` with `contactId` and `senderUserId`.
 
 External **Microsoft Graph** resources (**Outlook Calendar events** fetched via `/me/calendarView` and **Microsoft To Do lists/tasks** fetched via `/me/todo/...`) are queried directly in real time and are **not stored in PostgreSQL**.
 
@@ -306,6 +307,8 @@ erDiagram
         uuid contact_id FK
         uuid retry_of_message_id FK
         uuid sender_user_id FK
+        text sender_role
+        text send_method
         uuid staff_read_by FK
         uuid acknowledged_by FK
         uuid reconciled_by FK
@@ -352,6 +355,25 @@ erDiagram
         text body
         text updated_by_label
         timestamptz created_at
+        timestamptz updated_at
+    }
+
+    case_whatsapp_message_reads {
+        uuid message_id PK,FK
+        uuid user_id PK,FK
+        timestamptz read_at
+    }
+
+    whatsapp_org_settings {
+        text id PK
+        text display_phone_number
+        text business_display_name
+        boolean ai_drafting_enabled
+        boolean allow_customer_replies_only
+        timestamptz last_verified_at
+        boolean last_verify_ok
+        text last_verify_error
+        uuid updated_by FK
         timestamptz updated_at
     }
 
@@ -516,6 +538,8 @@ erDiagram
     teams ||--o{ team_memberships : "contains"
     users ||--o{ activity : "acts/targets"
     users ||--o{ user_notification_reads : "acknowledges"
+    users ||--o{ case_whatsapp_message_reads : "reads individually"
+    users ||--o{ whatsapp_org_settings : "configures"
 
     teams ||--o{ cases : "owns"
     users ||--o{ cases : "assigned/created/archived/cancelled"
@@ -534,6 +558,7 @@ erDiagram
     cases o|--o{ case_whatsapp_messages : "threads"
     case_contacts o|--o{ case_whatsapp_messages : "participant"
     case_whatsapp_messages o|--o{ case_whatsapp_messages : "retry_of"
+    case_whatsapp_messages ||--o{ case_whatsapp_message_reads : "tracks per-user reads"
     cases ||--o{ case_whatsapp_drafts : "holds draft"
     case_contacts ||--o{ case_whatsapp_drafts : "for contact"
     users ||--o{ case_whatsapp_drafts : "authored by"
@@ -557,7 +582,7 @@ erDiagram
     case_email_intake ||--o{ case_email_intake_audit : "logs receipt/open"
     users o|--o{ case_email_intake_audit : "reviews"
 ```
-*Figure 1: Complete system-wide SyncAI PostgreSQL Entity Relationship Diagram (all 30 tables across Identity, Case Action Centre, WhatsApp Communications, Smart Planning, Email Intake, and Schema Migrations).*
+*Figure 1: Complete system-wide SyncAI PostgreSQL Entity Relationship Diagram (all 32 tables across Identity, Case Action Centre, WhatsApp Communications, Smart Planning, Email Intake, and Schema Migrations).*
 
 ---
 
@@ -584,8 +609,10 @@ erDiagram
 | `cases` | `case_history` | `case_id` | `RESTRICT` | 1 : 0..N | Enforces append-only case auditability (`RESTRICT` prevents deleting any case with audit records). |
 | `cases`, `case_contacts` | `case_whatsapp_messages` | `case_id` (`CASCADE`), `contact_id` (`SET NULL`) | `CASCADE` / `SET NULL` | 0..1 : 0..N | Stores outbound/inbound WhatsApp messages (nullable FKs while quarantined as `unmatched`). |
 | `case_whatsapp_messages` | `case_whatsapp_messages` | `retry_of_message_id` | `SET NULL` | 0..1 : 0..N | Links a manual retry attempt to the failed original message so retries stay safe and bounded. |
-| `cases`, `case_contacts`, `users` | `case_whatsapp_drafts` | `case_id`, `contact_id`, `updated_by` | `CASCADE` | N : 1..1 | Stores at most one unsent composer draft per officer, contact, and case. |
+| `case_whatsapp_messages`, `users` | `case_whatsapp_message_reads` | `message_id`, `user_id` | `CASCADE` | N : M (Junction) | Tracks individual employee read timestamps without erasing other team members' unread alerts (V9). |
+| `cases`, `case_contacts`, `users` | `case_whatsapp_drafts` | `case_id`, `contact_id`, `updated_by` | `CASCADE` | N : 1..1 | Stores at most one private unsent composer draft per employee, contact, and case. |
 | `cases`, `case_contacts` | `whatsapp_conversation_routes` | `case_id` (`CASCADE`), `contact_id` (`SET NULL`) | `CASCADE` / `SET NULL` | 1 : 0..N | Persists explicit `(sender_phone_e164, business_phone_number_id)` -> `case_id` routing across shared phone numbers. |
+| `users` | `whatsapp_org_settings` | `updated_by` | `SET NULL` | 1 : 0..1 | Singleton company WhatsApp configuration (`id = 'default'`) and admin connection check audit timestamps (V9). |
 | `cases` | `duties` | `case_id` (V5) | `SET NULL` | 0..1 : 0..N | Optionally links a scheduled field duty directly to an operational case. |
 | `duties` | `duty_assignments` | `duty_id` (UK) | Default (`NO ACTION`) | 1 : 1 | Assigns each duty to an officer, team, fixed/flexible mode, and Outlook window. |
 | `teams`, `users` | `duty_assignments` | `team_id` (`SET NULL`), `officer_id`/`assigned_by` | `SET NULL` / `NO ACTION` | 1 : 0..N | Assigns duties within team governance boundaries. |

@@ -14,6 +14,7 @@ import RoleOverviewCard from '../components/RoleOverviewCard.jsx'
 import PageHeader from '../components/PageHeader.jsx'
 import PortalShell from '../components/PortalShell.jsx'
 import SettingsPanel from '../components/SettingsPanel.jsx'
+import WhatsAppIntegrationCard from '../components/WhatsAppIntegrationCard.jsx'
 import { clearReturnSection, returnSection } from '../auth/msal.js'
 import { apiRequest } from '../lib/api.js'
 import { useLocale, useT } from '../lib/i18n.js'
@@ -97,7 +98,10 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
       ) : current === 'assistant' ? (
         <AssistantChat me={me} name={name} photo={photo} chat={chat} goTo={setSection} available={ids} getToken={getToken} />
       ) : (
-        <SettingsPanel />
+        <>
+          <SettingsPanel />
+          {active && <WhatsAppIntegrationCard me={me} getToken={getToken} />}
+        </>
       )}
     </PortalShell>
   )

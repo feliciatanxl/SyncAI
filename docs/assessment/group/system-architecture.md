@@ -3,8 +3,8 @@
 **Project:** SyncAI — EM Services 12i Smart Work Planner  
 **Team:** Team 24  
 **Scope:** Group System Architecture (Full Integrated Application)  
-**Source Branch & Commit:** `feature/whatsapp-webhook` (`ff6f204915979d432ee35fb33ab58992c5c289e9`)  
-**Comparison with `origin/main`:** `git log HEAD..origin/main` confirms zero unintegrated commits on `origin/main`. `feature/whatsapp-webhook` extends `origin/main` (up to V6) with completed Category C CRUD workflows, enterprise Fluent UI redesign, Entra JWT diagnostics, automated inbound WhatsApp conversation routing, live Server-Sent Events (SSE) synchronisation, and migrations V7–V8.
+**Source Branch & Commit:** `feature/whatsapp-webhook` (`50d45f1db47175ed12c4a170c6421cd426bfc37e` + uncommitted V9 shared company WhatsApp collaboration & refinement)  
+**Comparison with `origin/main`:** `git log HEAD..origin/main` confirms zero unintegrated commits on `origin/main`. `feature/whatsapp-webhook` extends `origin/main` (up to V6) with completed Category C CRUD workflows, enterprise Fluent UI redesign, Entra JWT diagnostics, automated inbound WhatsApp conversation routing, shared team WhatsApp collaboration with per-user read tracking, non-secret organisation WhatsApp settings, live Server-Sent Events (SSE) synchronisation, and migrations V7–V9.
 
 ---
 
@@ -18,7 +18,7 @@ SyncAI is an AI-assisted smart work planning and case management platform develo
 
 | Actor / Role | Repository Status | Access Scope & Core Responsibilities |
 | :--- | :--- | :--- |
-| **Administrator (`admin`)** | Active account with `role = 'admin'` | Manages account approvals (`pending` -> `active` / `disabled`), assigns roles (`admin`, `manager`, `member`), manages `teams` and `team_memberships`, and audits the read-only governance Activity Log (`GET /api/activity`). Administrators are blocked (`403`) from accessing operational cases, team planning calendars, or resident communications. |
+| **Administrator (`admin`)** | Active account with `role = 'admin'` | Manages account approvals (`pending` -> `active` / `disabled`), assigns roles (`admin`, `manager`, `member`), manages `teams` and `team_memberships`, manages non-secret organisation company WhatsApp display/AI settings and live connection checks (`GET`/`PATCH /api/admin/whatsapp/settings`, `POST /api/admin/whatsapp/verify`), and audits the read-only governance Activity Log (`GET /api/activity`). Administrators are blocked (`403`) from accessing operational cases, team planning calendars, WhatsApp conversations/streams, or resident messages. |
 | **Manager / Supervisor (`manager`)** | Active account with `role = 'manager'` | Leads one or more teams (`team_memberships.kind = 'manager'`). Oversees team cases, edits case details, reassigns cases within managed teams, approves closure (`closed`), cancels/reinstates/archives/restores cases, verifies or rejects evidence, completes manager sign-off checkpoints, assigns/re-routes WhatsApp conversations, assigns/edits duties, approves planning AI advice on synthetic fixtures, and reviews team email intake queues. |
 | **Team Member / Property Officer (`member`)** | Active account assigned to at most one team (`kind = 'member'`) | Manages cases assigned to themselves (`cases.owner_id = user.id`). Updates case notes/communications/contacts/evidence/blockers/non-mandatory checkpoints, handles WhatsApp replies within active 24-hour customer-service windows, updates own planning preferences/exceptions/drafts/progress, and views read-only team calendar and Outlook/To Do schedules. |
 | **Pending / Disabled Account** | `status IN ('pending', 'disabled')` | Pending accounts see only onboarding status (`GET /api/me`), Settings, and non-operational Ask SyncAI usage help. Disabled accounts are blocked from operational APIs (`403`). |
@@ -32,7 +32,7 @@ SyncAI follows a decoupled, API-first client–server architecture supported by 
 2. **Application Layer (Split Node.js 22 / Express 5 Services):**
    - **Main SyncAI API (`server/src/index.js`):** Serves Entra-authenticated REST APIs, SSE live WhatsApp streaming (`server/src/whatsappStream.js`), On-Behalf-Of (OBO) Outlook availability checks, outbound Meta Cloud API sending, Groq inference orchestration (`server/src/assistant.js` & `server/src/planningAdvisor.js`), and PostgreSQL `LISTEN syncai_wa_sync`.
    - **Dedicated WhatsApp Webhook Receiver (`server/src/webhookServer.js`):** Isolated HTTP ingress exposing **only** `GET /health`, `GET /api/webhooks/whatsapp`, and `POST /api/webhooks/whatsapp`. Holds zero Entra ID, Groq, or outbound WhatsApp access tokens; shares the PostgreSQL database to persist inbound webhooks reliably with exponential connect backoff.
-3. **Data Layer (Railway PostgreSQL):** Shared relational persistence across 30 tables (29 application tables plus `schema_migrations`), database-level `pg_notify` trigger (`notify_whatsapp_sync()`), `BYTEA` evidence attachment storage, and immutable append-only audit trails (`case_history`, `activity`, `duty_assignment_history`, `case_email_intake_audit`).
+3. **Data Layer (Railway PostgreSQL):** Shared relational persistence across 32 tables (31 application tables plus `schema_migrations`), database-level `pg_notify` trigger (`notify_whatsapp_sync()`), `BYTEA` evidence attachment storage, and immutable append-only audit trails (`case_history`, `activity`, `duty_assignment_history`, `case_email_intake_audit`).
 
 ### 1.4 Implementation Maturity Classification
 
@@ -43,7 +43,7 @@ To ensure engineering accuracy across all team modules, integrated capabilities 
 | Entra ID Sign-In, RBAC, Users, Teams, Activity Log | **Fully Implemented** | End-to-end across [msal.js](../../../client/src/auth/msal.js), [auth.js](../../../server/src/auth.js), [AdminPortal.jsx](../../../client/src/pages/AdminPortal.jsx), and [db.js](../../../server/src/db.js). |
 | Operations Command & Case Action Centre (Category C CRUD, History, Evidence, Checkpoints, Blockers, Comms) | **Fully Implemented** | End-to-end across [cases.js](../../../server/src/cases.js), [caseRules.js](../../../server/src/caseRules.js), [caseComms.js](../../../server/src/caseComms.js), and [CaseActionCentre.jsx](../../../client/src/features/cases/CaseActionCentre.jsx). |
 | Smart Work Planning & Duty Scheduling (`duties`, drafts, travel/splits, exceptions, progress) | **Fully Implemented** | End-to-end across [dutyStore.js](../../../server/src/dutyStore.js), [smartSchedule.js](../../../server/src/smartSchedule.js), and [TeamCalendar.jsx](../../../client/src/features/planning/TeamCalendar.jsx). |
-| WhatsApp Cloud API Inbound Routing, Outbound Replies, SSE & Dedicated Webhook Receiver | **Requires External Configuration** | Code complete in [whatsapp.js](../../../server/src/whatsapp.js), [whatsappStream.js](../../../server/src/whatsappStream.js), [webhookServer.js](../../../server/src/webhookServer.js); live delivery requires Meta WABA payment/business eligibility and credentials (`WHATSAPP_*`). Outbound Meta template UI stays hidden (`SHOW_WHATSAPP_TEMPLATES = false`) in MVP while template API endpoints remain active. |
+| WhatsApp Cloud API Shared Company Number, Inbound Routing, SSE & Dedicated Webhook Receiver | **Requires External Configuration** | Single centrally managed company WhatsApp Business line (no personal employee WhatsApp onboarding) code-complete across [whatsapp.js](../../../server/src/whatsapp.js), [whatsappStream.js](../../../server/src/whatsappStream.js), [webhookServer.js](../../../server/src/webhookServer.js), [WhatsAppIntegrationCard.jsx](../../../client/src/components/WhatsAppIntegrationCard.jsx), and V8–V9 collaborative sync; live delivery requires Meta WABA payment/business eligibility and credentials (`WHATSAPP_*`). Outbound Meta template UI stays hidden (`SHOW_WHATSAPP_TEMPLATES = false`) in MVP while template API endpoints remain active. |
 | AI Features (Ask SyncAI, Case Brief, Reply Drafting, Summaries, Translation, Action Extraction, Planning AI) | **Requires External Configuration (with Deterministic Fallback)** | Calls Groq `openai/gpt-oss-120b` when `GROQ_API_KEY` is configured ([assistant.js](../../../server/src/assistant.js)); falls back to rule-based responses if unset or unavailable. Planning AI (`planningAdvisor.js`) is scoped to two synthetic fixtures (`corridor`, `report`). |
 | Server-Side Outlook Calendar OBO & Client Graph (Calendar / To Do / Profile Photo) | **Requires External Configuration / Client Read-Only** | Client calls `/me`, `/me/photo/$value`, `/me/calendarView`, `/me/todo/...` read-only ([graph.js](../../../client/src/lib/graph.js)). Server OBO requires `ENTRA_PLANNING_CLIENT_SECRET` + tenant `Calendars.Read` consent ([planningOutlook.js](../../../server/src/planningOutlook.js)). |
 | Power Automate Email Intake | **Partially Implemented (Backend Only)** | Ingestion (`POST /api/integrations/email-intake`) and manager read endpoints (`GET /api/case-intake`, `GET /api/case-intake/:id`) implemented in [emailIntake.js](../../../server/src/emailIntake.js); client intake review UI and case-creation trigger are not yet built. |
@@ -72,8 +72,8 @@ flowchart TB
     subgraph Presentation["Presentation Layer — React 19 + Vite + Fluent UI 9 (client/)"]
         MSAL["MSAL Browser Client<br/>(@azure/msal-browser)<br/>API + Incremental Graph Consent"]
         PortalShell["PortalShell, RequireAuth & Workspace<br/>(Collapsible Rail, Notifications, Settings)"]
-        AdminUI["AdminPortal<br/>(People, TeamsAdmin, ActivityLog, Graph Test)"]
-        MemberUI["MemberPortal Overview<br/>(KPI Workload Grid, Today's Plan, MyTeam)"]
+        AdminUI["AdminPortal<br/>(People, TeamsAdmin, ActivityLog,<br/>Graph Test, WhatsAppIntegrationCard)"]
+        MemberUI["MemberPortal Overview<br/>(KPI Workload Grid, Today's Plan,<br/>MyTeam, Read-Only WA Status)"]
         CaseUI["Case Action Centre (Category C)<br/>(List/Board, CaseDetails Modal,<br/>CaseCommsWorkspace, FollowUpRadar)"]
         PlanUI["Smart Planning (Category B)<br/>(TeamCalendar FullCalendar, Drafts, Preferences)"]
         AssistUI["Ask SyncAI Chat & Offline Help Guide"]
@@ -103,7 +103,7 @@ flowchart TB
     subgraph DataLayer["Data Layer — Shared Railway PostgreSQL"]
         PGCore[("Identity & Governance<br/>users, teams, team_memberships, activity")]
         PGCases[("Category C Casework & Evidence<br/>cases, case_blockers, case_checkpoints,<br/>case_evidence + files + revisions,<br/>case_events + revisions, case_history, user_notification_reads")]
-        PGComms[("WhatsApp Comms & Routing<br/>case_whatsapp_messages (NOTIFY trigger),<br/>case_whatsapp_drafts, whatsapp_conversation_routes,<br/>whatsapp_webhook_events")]
+        PGComms[("WhatsApp Comms & Routing<br/>case_whatsapp_messages (NOTIFY trigger + attribution),<br/>case_whatsapp_message_reads, case_whatsapp_drafts,<br/>whatsapp_conversation_routes, whatsapp_webhook_events,<br/>whatsapp_org_settings")]
         PGPlan[("Smart Planning & Email Intake<br/>duties, duty_assignments, duty_assignment_history,<br/>schedule_*, planning_exceptions, duty_progress,<br/>case_email_intake, case_email_intake_audit, schema_migrations")]
     end
 
@@ -311,16 +311,16 @@ sequenceDiagram
     end
     DB-->>Bus: Trigger trg_case_whatsapp_messages_notify -> pg_notify('syncai_wa_sync')
     Bus->>DB: filterScopedCaseIds(subscriber.user, candidateIds)
-    Bus-->>Officer: Push SSE event: wa_sync -> mergeThreadMessages / refresh unmatched count
-    Officer->>Bus: Staff edits reply, ticks Confirm -> POST /api/cases/:id/whatsapp/send (client_request_id)
-    Bus->>DB: Lock case/contact (consent, active, allowlist, 24h window) -> Insert status='sending'
+    Bus-->>Officer: Push SSE event: wa_sync (contactId, senderUserId) -> mergeThreadMessages + per-user unread badge + stale-draft alert
+    Officer->>Bus: Staff edits reply, ticks Confirm -> POST /api/cases/:id/whatsapp/send (client_request_id, sendMethod)
+    Bus->>DB: Lock case/contact (consent, active, allowlist, 24h window) -> Insert status='sending' + sender_role/send_method
     Bus->>Meta: POST /{apiVersion}/{phoneNumberId}/messages
     Meta-->>Bus: 200 OK { messages: [{ id: wamid }] } (or error / timeout)
-    Bus->>DB: Update status='accepted' (or failed/delivery_unknown) + delete draft + case_history + activity
+    Bus->>DB: Update status='accepted' (or failed/delivery_unknown) + update shared reply state + delete caller draft + case_history + activity
     Meta->>Hook: Async webhook status POST (sent -> delivered -> read)
-    Hook->>DB: Monotonic status update -> trigger pg_notify -> SSE updates bubble status badge
+    Hook->>DB: Monotonic status update -> trigger pg_notify -> SSE updates bubble & sidebar status across authorised staff
 ```
-*Figure 5: End-to-end inbound webhook routing, cross-process PostgreSQL LISTEN/NOTIFY SSE push, and duplicate-safe outbound messaging.*
+*Figure 5: End-to-end inbound webhook routing, cross-process PostgreSQL LISTEN/NOTIFY SSE push, shared company WhatsApp attribution/per-user unread tracking, and duplicate-safe outbound messaging.*
 
 ### 5.5 AI-Assisted Communication Drafting & Case Intelligence
 

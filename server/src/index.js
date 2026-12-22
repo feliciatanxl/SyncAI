@@ -60,6 +60,7 @@ const whatsapp = createWhatsAppService({
   accessToken: env.WHATSAPP_ACCESS_TOKEN || '',
   phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID || '',
   businessAccountId: env.WHATSAPP_BUSINESS_ACCOUNT_ID || '',
+  displayPhoneNumber: env.WHATSAPP_DISPLAY_PHONE_NUMBER || '',
   verifyToken: env.WHATSAPP_VERIFY_TOKEN || '',
   appSecret: env.WHATSAPP_APP_SECRET || '',
   testAllowlist: env.WHATSAPP_TEST_RECIPIENT_ALLOWLIST || '',

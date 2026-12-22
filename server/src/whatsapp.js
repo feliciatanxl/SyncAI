@@ -46,7 +46,7 @@ export function safeEqualStr(a, b) {
   return timingSafeEqual(ha, hb)
 }
 
-const sanitizeMetaDetail = (raw) => String(raw || '')
+export const sanitizeMetaDetail = (raw) => String(raw || '')
   .replace(/\+?\d[\d\s\-()]{6,}\d/g, '[number]')
   .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
   .replace(/\s+/g, ' ')
@@ -127,6 +127,7 @@ export function createWhatsAppService({
   accessToken = '',
   phoneNumberId = '',
   businessAccountId = '',
+  displayPhoneNumber = '',
   verifyToken = '',
   appSecret = '',
   testAllowlist = [],
@@ -147,21 +148,76 @@ export function createWhatsAppService({
   const templatesConfigured = Boolean(outboundConfigured && businessAccountId)
   const webhookConfigured = Boolean(verifyToken && appSecret)
   const webhookReceiving = Boolean(webhookConfigured && String(webhookPublicUrl || '').trim())
+  const configuredDisplayPhone = String(displayPhoneNumber || '').trim()
+    ? (normalizeWebhookPhone(displayPhoneNumber) || sanitizeMetaDetail(displayPhoneNumber))
+    : null
 
   let cachedTemplates = { at: 0, list: null }
 
   return {
+    getPhoneNumberId: () => String(phoneNumberId || '').trim(),
     getPublicStatus() {
       return {
         enabled: Boolean(enabled),
         outboundConfigured,
         templatesConfigured,
+        wabaConfigured: Boolean(businessAccountId),
         webhookConfigured,
         webhookReceiving,
+        webhookUrlConfigured: Boolean(String(webhookPublicUrl || '').trim()),
+        displayPhoneNumber: configuredDisplayPhone,
         allowlistActive: cleanAllowlist.size > 0,
         allowlistCount: cleanAllowlist.size,
         apiVersion: version,
         retentionDays: retention,
+      }
+    },
+
+    async verifyConnection() {
+      const checkedAt = new Date().toISOString()
+      if (!outboundConfigured) {
+        return {
+          ok: false,
+          code: 'whatsapp_not_configured',
+          message: 'WhatsApp Cloud API outbound credentials (WHATSAPP_ENABLED, WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID) are not configured on this server.',
+          verifiedAt: checkedAt,
+        }
+      }
+      const url = `https://graph.facebook.com/${version}/${encodeURIComponent(phoneNumberId)}?fields=id,display_phone_number,verified_name,quality_rating`
+      let res
+      try {
+        res = await fetchImpl(url, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+      } catch {
+        return {
+          ok: false,
+          code: 'whatsapp_unreachable',
+          message: 'Could not reach Meta Graph API to verify WhatsApp connection.',
+          verifiedAt: checkedAt,
+        }
+      }
+      const payload = await res.json().catch(() => null)
+      if (!res.ok) {
+        const mapped = safeMetaError(res.status, payload)
+        return {
+          ok: false,
+          code: mapped.code,
+          message: mapped.message,
+          verifiedAt: checkedAt,
+        }
+      }
+      const resolvedPhone = normalizeWebhookPhone(payload?.display_phone_number || '') || sanitizeMetaDetail(payload?.display_phone_number || '') || configuredDisplayPhone
+      return {
+        ok: true,
+        code: 'ok',
+        message: 'Meta WhatsApp Business connection verified.',
+        displayPhoneNumber: resolvedPhone || null,
+        verifiedName: sanitizeMetaDetail(payload?.verified_name || '') || null,
+        qualityRating: sanitizeMetaDetail(payload?.quality_rating || '') || null,
+        verifiedAt: checkedAt,
       }
     },
 

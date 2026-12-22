@@ -6,7 +6,7 @@ import {
 } from '../src/caseRules.js'
 import { createApp } from '../src/app.js'
 import { ACTIONS } from '../src/activity.js'
-import { CASE_SCHEMA_V7, CASE_SCHEMA_V8, createCaseStore } from '../src/cases.js'
+import { CASE_SCHEMA_V7, CASE_SCHEMA_V8, CASE_SCHEMA_V9, createCaseStore } from '../src/cases.js'
 import {
   CASE_EMAIL_INTAKE_FOUNDATION_SQL, MIGRATIONS, PLANNING_DUTY_CASE_LINK_SQL,
   findMigrationConflicts, getMigrationStatus, migrate, validateMigrationRegistry, verifySchema,
@@ -296,11 +296,16 @@ test('MIGRATIONS preserves V5 planning, V6 email intake, and moves V3 complete C
     { version: 6, name: 'case_email_intake_foundation' },
     { version: 7, name: 'case_action_centre_v3_complete_crud' },
     { version: 8, name: 'whatsapp_persistent_conversation_routing' },
+    { version: 9, name: 'whatsapp_shared_collaboration_v9' },
   ])
   assert.equal(MIGRATIONS[6].sql, CASE_SCHEMA_V7)
   assert.equal(MIGRATIONS[7].sql, CASE_SCHEMA_V8)
+  assert.equal(MIGRATIONS[8].sql, CASE_SCHEMA_V9)
   for (const needle of ['whatsapp_conversation_routes', 'notify_whatsapp_sync', 'business_phone_number_id']) {
     assert.ok(CASE_SCHEMA_V8.includes(needle), `CASE_SCHEMA_V8 must include ${needle}`)
+  }
+  for (const needle of ['case_whatsapp_message_reads', 'whatsapp_org_settings', 'sender_role', 'send_method']) {
+    assert.ok(CASE_SCHEMA_V9.includes(needle), `CASE_SCHEMA_V9 must include ${needle}`)
   }
   assert.match(PLANNING_DUTY_CASE_LINK_SQL, /duties.*case_id/s)
   assert.match(CASE_EMAIL_INTAKE_FOUNDATION_SQL, /case_email_intake_audit/)
@@ -398,9 +403,10 @@ test('migration validation detects duplicate registry definitions and version-na
   assert.deepEqual(status.pending, [
     { version: 7, name: 'case_action_centre_v3_complete_crud' },
     { version: 8, name: 'whatsapp_persistent_conversation_routing' },
+    { version: 9, name: 'whatsapp_shared_collaboration_v9' },
   ])
 
-  // Upgrading a V1..V6 database with reconciled MIGRATIONS skips V1..V6 and applies V7 + V8 cleanly
+  // Upgrading a V1..V6 database with reconciled MIGRATIONS skips V1..V6 and applies V7 + V8 + V9 cleanly
   ddlExecuted = false
   const executedSql = []
   const upgradeClient = {
@@ -423,8 +429,10 @@ test('migration validation detects duplicate registry definitions and version-na
   assert.deepEqual(res.applied, [
     { version: 7, name: 'case_action_centre_v3_complete_crud' },
     { version: 8, name: 'whatsapp_persistent_conversation_routing' },
+    { version: 9, name: 'whatsapp_shared_collaboration_v9' },
   ])
   assert.equal(res.skipped.length, 6)
   assert.ok(executedSql.some((s) => s.includes('case_evidence_revisions')))
   assert.ok(executedSql.some((s) => s.includes('whatsapp_conversation_routes')))
+  assert.ok(executedSql.some((s) => s.includes('case_whatsapp_message_reads')))
 })

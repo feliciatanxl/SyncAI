@@ -36,7 +36,9 @@ components:
       bearerFormat: JWT
       description: >-
         Microsoft Entra ID v2.0 access token for scope api://<ENTRA_CLIENT_ID>/access_as_user.
-        Active users with role 'manager' or 'member' only ('admin' receives 403).
+        Active 'manager' and 'member' users access case, conversation, stream, unmatched and
+        notification routes; active 'admin' accounts are restricted to /whatsapp/status and
+        /admin/whatsapp/* non-secret organisation settings ('admin' receives 403 on case threads).
     MetaVerifyToken:
       type: apiKey
       in: query
@@ -383,8 +385,57 @@ components:
           type: integer
         failedCount:
           type: integer
+        historicalFailedCount:
+          type: integer
         unackedCount:
           type: integer
+        repliedStatus:
+          type: string
+          enum: [awaiting_reply, replied, no_messages]
+        lastSuccessfulReplyAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastReplyByUserId:
+          type: string
+          format: uuid
+          nullable: true
+        lastReplyByLabel:
+          type: string
+        lastReplyByRole:
+          type: string
+          enum: [admin, manager, member]
+          nullable: true
+        lastReplyMethod:
+          type: string
+          enum: [manual, ai_assisted, retry, template]
+          nullable: true
+        lastReplyStatus:
+          type: string
+          nullable: true
+        lastMessagePreview:
+          type: string
+        lastMessageAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastMessageDirection:
+          type: string
+          enum: [inbound, outbound]
+          nullable: true
+        lastMessageStatus:
+          type: string
+          nullable: true
+        lastMessageSenderUserId:
+          type: string
+          format: uuid
+          nullable: true
+        lastMessageSenderLabel:
+          type: string
+        lastMessageSenderRole:
+          type: string
+          enum: [admin, manager, member]
+          nullable: true
         conversationStatus:
           type: string
           enum: [sending_failed, needs_reply, followup_required, awaiting_response, up_to_date]
@@ -428,6 +479,21 @@ components:
           type: string
           format: uuid
           nullable: true
+        senderUserId:
+          type: string
+          format: uuid
+          nullable: true
+        senderLabel:
+          type: string
+        senderRole:
+          type: string
+          enum: [admin, manager, member]
+          nullable: true
+        sendMethod:
+          type: string
+          enum: [manual, ai_assisted, retry, template, inbound]
+        readByMe:
+          type: boolean
         errorCode:
           type: string
           nullable: true
@@ -446,9 +512,22 @@ components:
           type: boolean
         templatesConfigured:
           type: boolean
+        wabaConfigured:
+          type: boolean
         webhookConfigured:
           type: boolean
         webhookReceiving:
+          type: boolean
+        webhookUrlConfigured:
+          type: boolean
+        displayPhoneNumber:
+          type: string
+          nullable: true
+        businessDisplayName:
+          type: string
+        aiDraftingEnabled:
+          type: boolean
+        allowCustomerRepliesOnly:
           type: boolean
         allowlistActive:
           type: boolean
@@ -458,6 +537,53 @@ components:
           type: string
         retentionDays:
           type: integer
+        lastWebhookAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastWebhookStatus:
+          type: string
+          nullable: true
+        lastInboundAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastOutboundAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastErrorCode:
+          type: string
+          nullable: true
+        lastErrorMessage:
+          type: string
+          nullable: true
+        lastErrorAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastVerifiedAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastVerifyOk:
+          type: boolean
+          nullable: true
+        lastVerifyError:
+          type: string
+          nullable: true
+        settingsUpdatedAt:
+          type: string
+          format: date-time
+          nullable: true
+        realtimeSync:
+          type: object
+          nullable: true
+          properties:
+            listening:
+              type: boolean
+            activeStreams:
+              type: integer
   responses:
     Unauthorized:
       description: Missing, expired, or invalid Microsoft Entra JWT.
@@ -1905,7 +2031,7 @@ paths:
                   format: uuid
                 mode:
                   type: string
-                  enum: [generate, rewrite, improve, translate, progress_update]
+                  enum: [generate, rewrite, improve, professional, shorten, concise, translate, progress_update]
                 tone:
                   type: string
                   enum: [professional, friendly, concise, empathetic]
@@ -1923,6 +2049,8 @@ paths:
       responses:
         '200':
           description: Editable reply text with cautions & aiSource ('groq' or 'deterministic_fallback').
+        '409':
+          description: AI reply drafting is disabled in organisation WhatsApp settings (ai_drafting_disabled).
 
   /cases/{id}/whatsapp/summarize:
     parameters:
@@ -1996,6 +2124,10 @@ paths:
                   type: string
                   enum: [freeform, template]
                   default: freeform
+                sendMethod:
+                  type: string
+                  enum: [manual, ai_assisted]
+                  default: manual
                 body:
                   type: string
                   minLength: 1
@@ -2161,14 +2293,94 @@ paths:
   /whatsapp/status:
     get:
       tags: [WhatsApp]
-      summary: Retrieve non-secret WhatsApp integration configuration & retention status
+      summary: Retrieve non-secret company WhatsApp connection, policy & sync status (Admin, Manager, Member)
       responses:
         '200':
-          description: Public WhatsApp capability flags.
+          description: Non-secret WhatsApp capability flags and diagnostics.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/WhatsAppPublicStatus'
+
+  /admin/whatsapp/settings:
+    get:
+      tags: [WhatsApp]
+      summary: Retrieve non-secret organisation WhatsApp settings and connection status (Admin only)
+      responses:
+        '200':
+          description: Non-secret organisation WhatsApp settings and diagnostics.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsAppPublicStatus'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    patch:
+      tags: [WhatsApp]
+      summary: Update non-secret organisation WhatsApp settings (Admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                businessDisplayName:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                displayPhoneNumber:
+                  type: string
+                  maxLength: 40
+                  nullable: true
+                aiDraftingEnabled:
+                  type: boolean
+                allowCustomerRepliesOnly:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated non-secret organisation WhatsApp settings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsAppPublicStatus'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/whatsapp/verify:
+    post:
+      tags: [WhatsApp]
+      summary: Run live Meta Cloud API connection verification probe (Admin only)
+      responses:
+        '200':
+          description: Verification probe result and updated non-secret status.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  check:
+                    type: object
+                    properties:
+                      ok:
+                        type: boolean
+                      code:
+                        type: string
+                        nullable: true
+                      message:
+                        type: string
+                      verifiedAt:
+                        type: string
+                        format: date-time
+                      displayPhoneNumber:
+                        type: string
+                        nullable: true
+                  status:
+                    $ref: '#/components/schemas/WhatsAppPublicStatus'
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
   /whatsapp/stream:
     get:
