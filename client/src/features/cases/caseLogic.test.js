@@ -222,7 +222,7 @@ describe('v2 CRUD, archive, cycles, and drafting helpers', () => {
     const archived = { ...readyClosed, archivedAt: now.toISOString(), deadline: hours(-4) }
     expect(checkTransition(archived, 'open', manager, ['u1']).allowed).toBe(false)
     expect(detectFollowUps(archived, now)).toEqual([])
-    expect(caseSummary([archived], now)).toEqual({ open: 0, followUps: 0, blocked: 0, ready: 0 })
+    expect(caseSummary([archived], now)).toEqual({ open: 0, critical: 0, overdue: 0, followUps: 0, blocked: 0, ready: 0 })
     expect(shiftCounts([archived], now)).toEqual({ overdue: 0, dueSoon: 0 })
   })
 

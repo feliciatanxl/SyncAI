@@ -1,0 +1,2555 @@
+openapi: 3.0.3
+info:
+  title: SyncAI Category C — Operations Command & Case Action Centre API
+  version: 1.0.0
+  description: >-
+    REST and Server-Sent Events API for EM Services 12i SyncAI Case Action Centre,
+    operational CRUD (cases, blockers, checkpoints, evidence & revisions, progress notes,
+    manual communications), contact consent management, Meta WhatsApp Cloud API routing
+    and messaging, and privacy-minimised Groq AI communication intelligence.
+servers:
+  - url: https://api.syncai.example.test/api
+    description: SyncAI Main Express API (placeholder origin; set per deployment)
+  - url: http://localhost:3000/api
+    description: Local Express development server (proxied via Vite /api)
+tags:
+  - name: Cases
+  - name: Lifecycle
+  - name: Blockers
+  - name: Checkpoints
+  - name: Evidence
+  - name: Notes
+  - name: Manual Communications
+  - name: Contacts
+  - name: WhatsApp
+  - name: Routing
+  - name: AI Intelligence
+  - name: Notifications
+  - name: Webhooks
+security:
+  - EntraBearerAuth: []
+components:
+  securitySchemes:
+    EntraBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        Microsoft Entra ID v2.0 access token for scope api://<ENTRA_CLIENT_ID>/access_as_user.
+        Active 'manager' and 'member' users access case, conversation, stream, unmatched and
+        notification routes; active 'admin' accounts are restricted to /whatsapp/status and
+        /admin/whatsapp/* non-secret organisation settings ('admin' receives 403 on case threads).
+    MetaVerifyToken:
+      type: apiKey
+      in: query
+      name: hub.verify_token
+    MetaHmacSignature:
+      type: apiKey
+      in: header
+      name: X-Hub-Signature-256
+      description: sha256=<64-hex> HMAC-SHA256 digest of raw JSON body using WHATSAPP_APP_SECRET.
+  parameters:
+    CaseId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    BlockerId:
+      name: blockerId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CheckpointId:
+      name: checkpointId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    EvidenceId:
+      name: evidenceId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    EventId:
+      name: eventId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[0-9]+$'
+    ContactId:
+      name: contactId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    MessageId:
+      name: messageId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+        code:
+          type: string
+    ReasonRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+    VersionedReasonRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+        expectedVersion:
+          type: integer
+          minimum: 1
+    CaseStage:
+      type: string
+      enum: [open, in_progress, pending_external, ready_for_closure, closed, cancelled]
+    WorkflowStage:
+      type: string
+      enum: [open, in_progress, pending_external, ready_for_closure, closed]
+    Urgency:
+      type: string
+      enum: [critical, high, medium, low]
+    CaseCategory:
+      type: string
+      enum: [Inspection, Maintenance, Resident Feedback, Contractor, Admin, Cleaning, Horticulture]
+    PartyType:
+      type: string
+      enum: [resident, contractor, agency, internal]
+    CheckpointKind:
+      type: string
+      enum: [inspection, resident, contractor, appointment, other]
+    EvidenceType:
+      type: string
+      enum: [Photo, Document, Report, Inspection Report, Completion Record, Resident Acknowledgement]
+    ContactType:
+      type: string
+      enum: [resident, contractor, agency, operational]
+    ConsentStatus:
+      type: string
+      enum: [unknown, granted, declined, opted_out]
+    LanguageCode:
+      type: string
+      enum: [en, zh, ms, ta]
+    ManualChannel:
+      type: string
+      enum: [Phone, Email, SMS, In person, WhatsApp (manual), Teams (manual), Telegram (manual)]
+    CaseSummary:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        number:
+          type: string
+          example: CAS-2026-0042
+        title:
+          type: string
+        category:
+          type: string
+        stage:
+          $ref: '#/components/schemas/CaseStage'
+        teamId:
+          type: string
+          format: uuid
+        ownerId:
+          type: string
+          format: uuid
+        estate:
+          type: string
+        block:
+          type: string
+        unit:
+          type: string
+        urgency:
+          $ref: '#/components/schemas/Urgency'
+        description:
+          type: string
+        deadline:
+          type: string
+          format: date-time
+          nullable: true
+        followUpDue:
+          type: string
+          format: date-time
+          nullable: true
+        version:
+          type: integer
+        archivedAt:
+          type: string
+          format: date-time
+          nullable: true
+        archiveReason:
+          type: string
+          nullable: true
+        cancelledAt:
+          type: string
+          format: date-time
+          nullable: true
+        cancelReason:
+          type: string
+          nullable: true
+        preCancelStage:
+          type: string
+          nullable: true
+        contactCount:
+          type: integer
+        whatsappUnreadCount:
+          type: integer
+        whatsappAlertCount:
+          type: integer
+        whatsappUnackedCount:
+          type: integer
+        whatsappTotalCount:
+          type: integer
+        detailHydrated:
+          type: boolean
+        pendingRequest:
+          type: object
+          nullable: true
+    CaseDetail:
+      allOf:
+        - $ref: '#/components/schemas/CaseSummary'
+        - type: object
+          properties:
+            blockers:
+              type: array
+              items:
+                type: object
+            checkpoints:
+              type: array
+              items:
+                type: object
+            evidence:
+              type: array
+              items:
+                type: object
+            timeline:
+              type: array
+              items:
+                type: object
+            communications:
+              type: array
+              items:
+                type: object
+            history:
+              type: array
+              items:
+                type: object
+    CreateCaseRequest:
+      type: object
+      required: [title, category, urgency, description, estate, location, deadline, teamId, ownerId]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        category:
+          $ref: '#/components/schemas/CaseCategory'
+        urgency:
+          $ref: '#/components/schemas/Urgency'
+        description:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        estate:
+          type: string
+          minLength: 1
+          maxLength: 80
+        block:
+          type: string
+          maxLength: 80
+        location:
+          type: string
+          minLength: 1
+          maxLength: 120
+        deadline:
+          type: string
+          format: date-time
+        followUpDue:
+          type: string
+          format: date-time
+          nullable: true
+        teamId:
+          type: string
+          format: uuid
+        ownerId:
+          type: string
+          format: uuid
+        requestId:
+          type: string
+          format: uuid
+    UpdateCaseRequest:
+      type: object
+      required: [expectedVersion]
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 1
+        title:
+          type: string
+          maxLength: 200
+        category:
+          $ref: '#/components/schemas/CaseCategory'
+        description:
+          type: string
+          maxLength: 2000
+        estate:
+          type: string
+          maxLength: 80
+        block:
+          type: string
+          maxLength: 80
+        location:
+          type: string
+          maxLength: 120
+        urgency:
+          $ref: '#/components/schemas/Urgency'
+        deadline:
+          type: string
+          format: date-time
+        followUpDue:
+          type: string
+          format: date-time
+          nullable: true
+        reason:
+          type: string
+          maxLength: 500
+    ContactDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        caseId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        contactType:
+          $ref: '#/components/schemas/ContactType'
+        roleLabel:
+          type: string
+        email:
+          type: string
+        preferredChannel:
+          type: string
+          enum: [whatsapp, phone, email, in_person]
+        preferredLanguage:
+          $ref: '#/components/schemas/LanguageCode'
+        notes:
+          type: string
+        active:
+          type: boolean
+        hasPhone:
+          type: boolean
+        maskedPhone:
+          type: string
+          example: '+65 •••• 0001'
+        whatsappEligible:
+          type: boolean
+        consentStatus:
+          $ref: '#/components/schemas/ConsentStatus'
+        windowOpen:
+          type: boolean
+        windowOpenUntil:
+          type: string
+          format: date-time
+          nullable: true
+        unreadCount:
+          type: integer
+        failedCount:
+          type: integer
+        historicalFailedCount:
+          type: integer
+        unackedCount:
+          type: integer
+        repliedStatus:
+          type: string
+          enum: [awaiting_reply, replied, no_messages]
+        lastSuccessfulReplyAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastReplyByUserId:
+          type: string
+          format: uuid
+          nullable: true
+        lastReplyByLabel:
+          type: string
+        lastReplyByRole:
+          type: string
+          enum: [admin, manager, member]
+          nullable: true
+        lastReplyMethod:
+          type: string
+          enum: [manual, ai_assisted, retry, template]
+          nullable: true
+        lastReplyStatus:
+          type: string
+          nullable: true
+        lastMessagePreview:
+          type: string
+        lastMessageAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastMessageDirection:
+          type: string
+          enum: [inbound, outbound]
+          nullable: true
+        lastMessageStatus:
+          type: string
+          nullable: true
+        lastMessageSenderUserId:
+          type: string
+          format: uuid
+          nullable: true
+        lastMessageSenderLabel:
+          type: string
+        lastMessageSenderRole:
+          type: string
+          enum: [admin, manager, member]
+          nullable: true
+        conversationStatus:
+          type: string
+          enum: [sending_failed, needs_reply, followup_required, awaiting_response, up_to_date]
+        inboundRouting:
+          type: object
+          nullable: true
+    WhatsAppMessageDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        caseId:
+          type: string
+          format: uuid
+          nullable: true
+        contactId:
+          type: string
+          format: uuid
+          nullable: true
+        direction:
+          type: string
+          enum: [inbound, outbound]
+        messageMode:
+          type: string
+          enum: [freeform, template, inbound]
+        body:
+          type: string
+        status:
+          type: string
+          enum: [sending, accepted, sent, delivered, read, failed, delivery_unknown, received]
+        matchStatus:
+          type: string
+          enum: [matched, unmatched, dismissed]
+        maskedPhone:
+          type: string
+        providerMessageId:
+          type: string
+          nullable: true
+        retryOfMessageId:
+          type: string
+          format: uuid
+          nullable: true
+        senderUserId:
+          type: string
+          format: uuid
+          nullable: true
+        senderLabel:
+          type: string
+        senderRole:
+          type: string
+          enum: [admin, manager, member]
+          nullable: true
+        sendMethod:
+          type: string
+          enum: [manual, ai_assisted, retry, template, inbound]
+        readByMe:
+          type: boolean
+        errorCode:
+          type: string
+          nullable: true
+        errorMessage:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+    WhatsAppPublicStatus:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        outboundConfigured:
+          type: boolean
+        templatesConfigured:
+          type: boolean
+        wabaConfigured:
+          type: boolean
+        webhookConfigured:
+          type: boolean
+        webhookReceiving:
+          type: boolean
+        webhookUrlConfigured:
+          type: boolean
+        displayPhoneNumber:
+          type: string
+          nullable: true
+        businessDisplayName:
+          type: string
+        aiDraftingEnabled:
+          type: boolean
+        allowCustomerRepliesOnly:
+          type: boolean
+        allowlistActive:
+          type: boolean
+        allowlistCount:
+          type: integer
+        apiVersion:
+          type: string
+        retentionDays:
+          type: integer
+        lastWebhookAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastWebhookStatus:
+          type: string
+          nullable: true
+        lastInboundAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastOutboundAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastErrorCode:
+          type: string
+          nullable: true
+        lastErrorMessage:
+          type: string
+          nullable: true
+        lastErrorAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastVerifiedAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastVerifyOk:
+          type: boolean
+          nullable: true
+        lastVerifyError:
+          type: string
+          nullable: true
+        settingsUpdatedAt:
+          type: string
+          format: date-time
+          nullable: true
+        realtimeSync:
+          type: object
+          nullable: true
+          properties:
+            listening:
+              type: boolean
+            activeStreams:
+              type: integer
+  responses:
+    Unauthorized:
+      description: Missing, expired, or invalid Microsoft Entra JWT.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Account not active, role prohibited (e.g. admin or manager-only), or outside allowlist.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Record not found or outside user team/owner scope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Workflow rule violation, closed/archived/cancelled state, or stale expectedVersion.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    BadRequest:
+      description: Invalid request input, missing required reason/confirmation, or unsafe payload.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotImplemented501:
+      description: Planned approval or closed-case reopening workflow not yet implemented.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+paths:
+  /cases:
+    get:
+      tags: [Cases]
+      summary: List scoped operational cases, workload counts, and unmatched WhatsApp counts
+      parameters:
+        - name: summary
+          in: query
+          schema:
+            type: string
+            enum: ['1', 'true']
+        - name: archived
+          in: query
+          schema:
+            type: string
+            enum: [active, archived, cancelled, all]
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 120
+        - name: estate
+          in: query
+          schema:
+            type: string
+        - name: block
+          in: query
+          schema:
+            type: string
+        - name: urgency
+          in: query
+          schema:
+            $ref: '#/components/schemas/Urgency'
+        - name: stage
+          in: query
+          schema:
+            $ref: '#/components/schemas/CaseStage'
+        - name: ownerId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: teamId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: unreadComms
+          in: query
+          schema:
+            type: string
+            enum: ['1', 'true']
+      responses:
+        '200':
+          description: Scoped case list, officer workload, and WhatsApp status flags.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cases:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CaseSummary'
+                  archivedCount:
+                    type: integer
+                  cancelledCount:
+                    type: integer
+                  workloadByOfficer:
+                    type: array
+                    items:
+                      type: object
+                  unmatchedWhatsappCount:
+                    type: integer
+                  unmatchedConversationCount:
+                    type: integer
+                  whatsappStatus:
+                    $ref: '#/components/schemas/WhatsAppPublicStatus'
+                  integrations:
+                    type: object
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Cases]
+      summary: Create an operational case (manager in led team; member assigned to self in own team)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCaseRequest'
+      responses:
+        '201':
+          description: Newly created hydrated case.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaseDetail'
+        '200':
+          description: Deduplicated replay matching prior client_request_id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaseDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /cases/{id}:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [Cases]
+      summary: Retrieve full hydrated details, revisions, and immutable audit history for a scoped case
+      responses:
+        '200':
+          description: Hydrated case record.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaseDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Lifecycle]
+      summary: Update permitted case metadata fields (Manager only, requires expectedVersion)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCaseRequest'
+      responses:
+        '200':
+          description: Updated hydrated case record.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaseDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/assignee:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Lifecycle]
+      summary: Reassign a case to another active officer in the same team (Manager only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [toOfficerId, reason]
+              properties:
+                toOfficerId:
+                  type: string
+                  format: uuid
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+                expectedVersion:
+                  type: integer
+      responses:
+        '200':
+          description: Reassigned case record.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/archive:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Lifecycle]
+      summary: Archive a closed case (Manager only, verifies closure gaps empty)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionedReasonRequest'
+      responses:
+        '200':
+          description: Archived case record.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Lifecycle]
+      summary: Restore an archived case (Manager only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionedReasonRequest'
+      responses:
+        '200':
+          description: Restored case record.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Lifecycle]
+      summary: Cancel / void a non-critical case without bypassing statutory or safety gates (Manager only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionedReasonRequest'
+      responses:
+        '200':
+          description: Cancelled case preserving all child records and history.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/reinstate:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Lifecycle]
+      summary: Reinstate a cancelled case (Manager only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionedReasonRequest'
+      responses:
+        '200':
+          description: Reinstated active case record.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/stage:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Lifecycle]
+      summary: Transition workflow stage (closing requires Manager; closed reopen / member closure request -> 501)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target]
+              properties:
+                target:
+                  $ref: '#/components/schemas/CaseStage'
+                reason:
+                  type: string
+                  maxLength: 500
+                expectedVersion:
+                  type: integer
+      responses:
+        '200':
+          description: Case after stage change.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '501':
+          $ref: '#/components/responses/NotImplemented501'
+
+  /cases/{id}/request/decision:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Lifecycle]
+      summary: Deciding approval requests (501 Not Implemented until Approvals backend integration)
+      responses:
+        '501':
+          $ref: '#/components/responses/NotImplemented501'
+
+  /cases/{id}/reassignment:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Lifecycle]
+      summary: Member reassignment requests (501 Not Implemented until Approvals backend integration)
+      responses:
+        '501':
+          $ref: '#/components/responses/NotImplemented501'
+
+  /cases/{id}/notes:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Notes]
+      summary: Add a timeline progress note with Revision 1 snapshot
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                title:
+                  type: string
+                  maxLength: 160
+                category:
+                  type: string
+                  maxLength: 60
+      responses:
+        '200':
+          description: Updated hydrated case.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /cases/{id}/notes/{eventId}:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/EventId'
+    patch:
+      tags: [Notes]
+      summary: Edit a manual note appending a revision snapshot (Author or Manager; Manager requires reason for others)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                title:
+                  type: string
+                  maxLength: 160
+                category:
+                  type: string
+                  maxLength: 60
+                reason:
+                  type: string
+                  maxLength: 500
+      responses:
+        '200':
+          description: Updated case with note revisions.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/notes/{eventId}/withdraw:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/EventId'
+    post:
+      tags: [Notes]
+      summary: Logically withdraw a manual note (Author or Manager)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReasonRequest'
+      responses:
+        '200':
+          description: Updated case with withdrawn note state preserved.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/communications:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Manual Communications]
+      summary: Log a non-WhatsApp call, email, or in-person communication
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel, direction, party, summary]
+              properties:
+                channel:
+                  $ref: '#/components/schemas/ManualChannel'
+                direction:
+                  type: string
+                  enum: [inbound, outbound]
+                party:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                contactId:
+                  type: string
+                  format: uuid
+                summary:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                outcome:
+                  type: string
+                  maxLength: 80
+                followUpCommitment:
+                  type: string
+                  maxLength: 200
+                followUpDue:
+                  type: string
+                  format: date-time
+                resolveCheckpointId:
+                  type: string
+                  format: uuid
+                createFollowUpCheckpoint:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated hydrated case.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /cases/{id}/communications/{eventId}:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/EventId'
+    patch:
+      tags: [Manual Communications]
+      summary: Correct a manual communication log retaining revision history (Author or Manager)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+                channel:
+                  $ref: '#/components/schemas/ManualChannel'
+                direction:
+                  type: string
+                  enum: [inbound, outbound]
+                party:
+                  type: string
+                summary:
+                  type: string
+                outcome:
+                  type: string
+                followUpCommitment:
+                  type: string
+                followUpDue:
+                  type: string
+                  format: date-time
+                  nullable: true
+      responses:
+        '200':
+          description: Updated case with communication revisions.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/communications/{eventId}/void:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/EventId'
+    post:
+      tags: [Manual Communications]
+      summary: Void an erroneous manual communication log (Author or Manager)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReasonRequest'
+      responses:
+        '200':
+          description: Updated case preserving original and voided entry.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/blockers:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Blockers]
+      summary: Create an operational blocker (moves ready_for_closure back to in_progress)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                responsibleParty:
+                  type: string
+                  maxLength: 120
+                partyType:
+                  $ref: '#/components/schemas/PartyType'
+                due:
+                  type: string
+                  format: date-time
+                  nullable: true
+                suggestedAction:
+                  type: string
+                  maxLength: 500
+      responses:
+        '201':
+          description: Hydrated case after adding blocker.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/blockers/{blockerId}:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/BlockerId'
+    patch:
+      tags: [Blockers]
+      summary: Update an unresolved blocker
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                responsibleParty:
+                  type: string
+                partyType:
+                  $ref: '#/components/schemas/PartyType'
+                due:
+                  type: string
+                  format: date-time
+                  nullable: true
+                suggestedAction:
+                  type: string
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Updated hydrated case.
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/blockers/{blockerId}/resolve:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/BlockerId'
+    post:
+      tags: [Blockers]
+      summary: Resolve an active blocker (clears pending_external when none remain)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resolutionNote]
+              properties:
+                resolutionNote:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+      responses:
+        '200':
+          description: Updated hydrated case.
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/blockers/{blockerId}/reopen:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/BlockerId'
+    post:
+      tags: [Blockers]
+      summary: Reopen a previously resolved blocker
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReasonRequest'
+      responses:
+        '200':
+          description: Updated hydrated case.
+
+  /cases/{id}/blockers/{blockerId}/withdraw:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/BlockerId'
+    post:
+      tags: [Blockers]
+      summary: Logically withdraw an unresolved blocker
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReasonRequest'
+      responses:
+        '200':
+          description: Updated hydrated case.
+
+  /cases/{id}/blockers/{blockerId}/reinstate:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/BlockerId'
+    post:
+      tags: [Blockers]
+      summary: Reinstate a withdrawn blocker
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReasonRequest'
+      responses:
+        '200':
+          description: Updated hydrated case.
+
+  /cases/{id}/checkpoints:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Checkpoints]
+      summary: Create an operational checkpoint
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                kind:
+                  $ref: '#/components/schemas/CheckpointKind'
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                responsibleParty:
+                  type: string
+                  maxLength: 120
+                due:
+                  type: string
+                  format: date-time
+                  nullable: true
+                requiredForClosure:
+                  type: boolean
+                requiresManager:
+                  type: boolean
+                dependsOnId:
+                  type: string
+                  format: uuid
+                  nullable: true
+      responses:
+        '201':
+          description: Hydrated case after checkpoint creation.
+
+  /cases/{id}/checkpoints/{checkpointId}:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/CheckpointId'
+    patch:
+      tags: [Checkpoints]
+      summary: Update checkpoint details or dependencies (Manager required to downgrade mandatory or change manager sign-off)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kind:
+                  $ref: '#/components/schemas/CheckpointKind'
+                title:
+                  type: string
+                responsibleParty:
+                  type: string
+                due:
+                  type: string
+                  format: date-time
+                  nullable: true
+                requiredForClosure:
+                  type: boolean
+                requiresManager:
+                  type: boolean
+                dependsOnId:
+                  type: string
+                  format: uuid
+                  nullable: true
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Updated hydrated case.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/checkpoints/{checkpointId}/complete:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/CheckpointId'
+    post:
+      tags: [Checkpoints]
+      summary: Complete or reopen a checkpoint (Manager required when requiresManager is true)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                completed:
+                  type: boolean
+                  default: true
+                notes:
+                  type: string
+                  maxLength: 500
+                reason:
+                  type: string
+                  maxLength: 500
+      responses:
+        '200':
+          description: Updated hydrated case.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/checkpoints/{checkpointId}/withdraw:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/CheckpointId'
+    post:
+      tags: [Checkpoints]
+      summary: Withdraw a checkpoint (Manager-only when requiredForClosure is true)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReasonRequest'
+      responses:
+        '200':
+          description: Updated hydrated case.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/checkpoints/{checkpointId}/reinstate:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/CheckpointId'
+    post:
+      tags: [Checkpoints]
+      summary: Reinstate a withdrawn checkpoint (Manager-only if mandatory or sign-off)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReasonRequest'
+      responses:
+        '200':
+          description: Updated hydrated case.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /cases/{id}/evidence:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Evidence]
+      summary: Create an evidence requirement slot (JSON) or upload verified attachment (multipart <= 5 MB)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title:
+                  type: string
+                  maxLength: 200
+                description:
+                  type: string
+                  maxLength: 1000
+                type:
+                  $ref: '#/components/schemas/EvidenceType'
+                requiredForClosure:
+                  type: boolean
+          multipart/form-data:
+            schema:
+              type: object
+              required: [title, file]
+              properties:
+                title:
+                  type: string
+                description:
+                  type: string
+                type:
+                  $ref: '#/components/schemas/EvidenceType'
+                requiredForClosure:
+                  type: string
+                  enum: ['true', 'false']
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Hydrated case after evidence addition.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          description: Uploaded file exceeded 5 MB limit.
+        '415':
+          description: Unsupported media type header.
+
+  /cases/{id}/evidence/{evidenceId}:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/EvidenceId'
+    patch:
+      tags: [Evidence]
+      summary: Edit evidence metadata (Manager + reason required if verified or making mandatory optional)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                description:
+                  type: string
+                type:
+                  $ref: '#/components/schemas/EvidenceType'
+                requiredForClosure:
+                  type: boolean
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Updated hydrated case.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /cases/{id}/evidence/{evidenceId}/file:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/EvidenceId'
+    post:
+      tags: [Evidence]
+      summary: Upload or replace evidence file (creates new revision; replacing verified requires reason & resets to pending_review)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                reason:
+                  type: string
+                  maxLength: 500
+      responses:
+        '200':
+          description: Updated hydrated case with incremented revision.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          description: File exceeded 5 MB limit.
+    get:
+      tags: [Evidence]
+      summary: Download or preview current attachment or specific historical ?revision=N
+      parameters:
+        - name: revision
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+        - name: disposition
+          in: query
+          schema:
+            type: string
+            enum: [inline, attachment]
+      responses:
+        '200':
+          description: Binary attachment bytes with nosniff and Content-Disposition.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /cases/{id}/evidence/{evidenceId}/verify:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/EvidenceId'
+    post:
+      tags: [Evidence]
+      summary: Verify or reject uploaded evidence revision (Manager only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision:
+                  type: string
+                  enum: [verify, reject]
+                reason:
+                  type: string
+                  maxLength: 500
+      responses:
+        '200':
+          description: Updated hydrated case.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/evidence/{evidenceId}/withdraw:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/EvidenceId'
+    post:
+      tags: [Evidence]
+      summary: Withdraw evidence (Manager-only for verified or closure-mandatory items)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReasonRequest'
+      responses:
+        '200':
+          description: Updated hydrated case.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /cases/{id}/evidence/{evidenceId}/reinstate:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/EvidenceId'
+    post:
+      tags: [Evidence]
+      summary: Reinstate withdrawn evidence (Manager-only for verified or closure-mandatory items)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReasonRequest'
+      responses:
+        '200':
+          description: Updated hydrated case.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /cases/{id}/brief:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [AI Intelligence]
+      summary: Generate non-PII AI Case Brief & prioritised recommendations (Groq with deterministic fallback)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                language:
+                  $ref: '#/components/schemas/LanguageCode'
+      responses:
+        '200':
+          description: Case brief containing deterministic baseline metrics and AI enhancement when available.
+
+  /cases/{id}/contacts:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [Contacts]
+      summary: List contacts with masked phones, 24h messaging windows, and inbound routing status
+      responses:
+        '200':
+          description: Case contacts and public WhatsApp status.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  contacts:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ContactDto'
+                  whatsappStatus:
+                    $ref: '#/components/schemas/WhatsAppPublicStatus'
+    post:
+      tags: [Contacts]
+      summary: Create a case contact with E.164 phone normalisation and consent status
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  maxLength: 120
+                contactType:
+                  $ref: '#/components/schemas/ContactType'
+                roleLabel:
+                  type: string
+                email:
+                  type: string
+                preferredChannel:
+                  type: string
+                  enum: [whatsapp, phone, email, in_person]
+                preferredLanguage:
+                  $ref: '#/components/schemas/LanguageCode'
+                notes:
+                  type: string
+                phone:
+                  type: string
+                phoneE164:
+                  type: string
+                countryCode:
+                  type: string
+                consentStatus:
+                  $ref: '#/components/schemas/ConsentStatus'
+                consentNote:
+                  type: string
+                optOutReason:
+                  type: string
+                whatsappEligible:
+                  type: boolean
+      responses:
+        '201':
+          description: Saved contact + updated list + sharedCaseCount indicator.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/contacts/{contactId}:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/ContactId'
+    patch:
+      tags: [Contacts]
+      summary: Edit contact metadata, phone number, consent, or opt-out state
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                contactType:
+                  $ref: '#/components/schemas/ContactType'
+                consentStatus:
+                  $ref: '#/components/schemas/ConsentStatus'
+                whatsappEligible:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated contact and refreshed contact list.
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/contacts/{contactId}/phone:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/ContactId'
+    post:
+      tags: [Contacts]
+      summary: Reveal full E.164 phone number for authorised staff (audited in case_history & activity)
+      responses:
+        '200':
+          description: Unmasked phone string.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  phoneE164:
+                    type: string
+                  phone:
+                    type: string
+
+  /cases/{id}/contacts/{contactId}/deactivate:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/ContactId'
+    post:
+      tags: [Contacts]
+      summary: Deactivate contact (disables messaging & inbound auto-routing while preserving history)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReasonRequest'
+      responses:
+        '200':
+          description: Deactivated contact DTO.
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/contacts/{contactId}/reactivate:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/ContactId'
+    post:
+      tags: [Contacts]
+      summary: Reactivate contact (whatsappEligible remains false until consent is reconfirmed)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReasonRequest'
+      responses:
+        '200':
+          description: Reactivated contact DTO.
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/contacts/{contactId}/route:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/ContactId'
+    post:
+      tags: [Routing]
+      summary: Explicitly designate or reassign persistent inbound WhatsApp conversation routing
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                targetCaseId:
+                  type: string
+                  format: uuid
+                businessPhoneNumberId:
+                  type: string
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 300
+      responses:
+        '200':
+          description: Route configuration saved; prior messages preserved on original cases.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/whatsapp/messages:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [WhatsApp]
+      summary: List paginated matched WhatsApp messages with search, direction & status filters
+      parameters:
+        - name: contactId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+        - name: before
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: markRead
+          in: query
+          schema:
+            type: boolean
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 120
+        - name: direction
+          in: query
+          schema:
+            type: string
+            enum: [inbound, outbound]
+        - name: status
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Paginated thread messages and contact window states.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  messages:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WhatsAppMessageDto'
+                  hasMore:
+                    type: boolean
+                  nextBefore:
+                    type: string
+                    nullable: true
+                  contacts:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ContactDto'
+
+  /cases/{id}/whatsapp/drafts:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [WhatsApp]
+      summary: List caller's saved WhatsApp drafts for this case
+      responses:
+        '200':
+          description: List of saved drafts.
+
+  /cases/{id}/whatsapp/drafts/{contactId}:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/ContactId'
+    put:
+      tags: [WhatsApp]
+      summary: Save or update an unsent per-officer WhatsApp composer draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode:
+                  type: string
+                  enum: [freeform, template]
+                body:
+                  type: string
+                  maxLength: 4096
+                templateName:
+                  type: string
+                templateLanguage:
+                  type: string
+                templateVariables:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: Saved draft object.
+    delete:
+      tags: [WhatsApp]
+      summary: Discard caller's saved draft for this contact
+      responses:
+        '200':
+          description: Deletion result.
+
+  /cases/{id}/whatsapp/templates:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [WhatsApp]
+      summary: List Meta APPROVED templates (API enabled; hidden in MVP frontend)
+      parameters:
+        - name: refresh
+          in: query
+          schema:
+            type: string
+            enum: ['1']
+      responses:
+        '200':
+          description: Template configuration status and list.
+        '504':
+          description: Timeout contacting Meta Graph API.
+
+  /cases/{id}/whatsapp/draft-context:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [AI Intelligence]
+      summary: Preview privacy-sanitised context payload prepared for Groq AI
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                contactId:
+                  type: string
+                  format: uuid
+                selectedMessageIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        '200':
+          description: Minimisation preview & redacted payload.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /cases/{id}/whatsapp/draft:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [AI Intelligence]
+      summary: Generate, improve, rewrite, or translate an editable WhatsApp reply draft (30/10m rate limit)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                contactId:
+                  type: string
+                  format: uuid
+                mode:
+                  type: string
+                  enum: [generate, rewrite, improve, professional, shorten, concise, translate, progress_update]
+                tone:
+                  type: string
+                  enum: [professional, friendly, concise, empathetic]
+                language:
+                  $ref: '#/components/schemas/LanguageCode'
+                existingDraft:
+                  type: string
+                instruction:
+                  type: string
+                selectedMessageIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        '200':
+          description: Editable reply text with cautions & aiSource ('groq' or 'deterministic_fallback').
+        '409':
+          description: AI reply drafting is disabled in organisation WhatsApp settings (ai_drafting_disabled).
+
+  /cases/{id}/whatsapp/summarize:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [AI Intelligence]
+      summary: Summarise recipient-scoped conversation into structured operational insights (30/10m rate limit)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                contactId:
+                  type: string
+                  format: uuid
+                language:
+                  $ref: '#/components/schemas/LanguageCode'
+      responses:
+        '200':
+          description: Structured summary { asking, commitments, awaiting, suggestedNextActions }.
+
+  /cases/{id}/whatsapp/translate:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [AI Intelligence]
+      summary: Translate a specific message or text cleanly into target language (30/10m rate limit)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                messageId:
+                  type: string
+                  format: uuid
+                contactId:
+                  type: string
+                  format: uuid
+                text:
+                  type: string
+                language:
+                  $ref: '#/components/schemas/LanguageCode'
+      responses:
+        '200':
+          description: Translated text and guardrail status.
+
+  /cases/{id}/whatsapp/send:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [WhatsApp]
+      summary: Send human-confirmed outbound WhatsApp message with 24h window & idempotency checks (60/10m rate limit)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contactId, requestId, body, confirmed]
+              properties:
+                contactId:
+                  type: string
+                  format: uuid
+                requestId:
+                  type: string
+                  format: uuid
+                mode:
+                  type: string
+                  enum: [freeform, template]
+                  default: freeform
+                sendMethod:
+                  type: string
+                  enum: [manual, ai_assisted]
+                  default: manual
+                body:
+                  type: string
+                  minLength: 1
+                  maxLength: 4096
+                confirmed:
+                  type: boolean
+                  enum: [true]
+      responses:
+        '201':
+          description: Message submitted via Meta Cloud API ('accepted', 'failed', or 'delivery_unknown').
+        '200':
+          description: Deduplicated replay of prior settled client_request_id.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          description: WhatsApp outbound sending disabled or unconfigured.
+
+  /cases/{id}/whatsapp/messages/{messageId}/retry:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/MessageId'
+    post:
+      tags: [WhatsApp]
+      summary: Safely retry an eligible failed outbound message (60/10m rate limit)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requestId, confirmed]
+              properties:
+                requestId:
+                  type: string
+                  format: uuid
+                confirmed:
+                  type: boolean
+                  enum: [true]
+      responses:
+        '201':
+          description: Retry submitted.
+        '200':
+          description: Deduplicated retry replay.
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/whatsapp/messages/{messageId}/reconcile:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/MessageId'
+    post:
+      tags: [WhatsApp]
+      summary: Manually reconcile a sending or delivery_unknown WhatsApp submission
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [outcome, note]
+              properties:
+                outcome:
+                  type: string
+                  enum: [confirmed_sent, confirmed_failed]
+                note:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+      responses:
+        '200':
+          description: Reconciled message record.
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/whatsapp/messages/{messageId}/acknowledge:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - $ref: '#/components/parameters/MessageId'
+    post:
+      tags: [WhatsApp]
+      summary: Operationally acknowledge receipt/handling of an inbound WhatsApp message
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+      responses:
+        '200':
+          description: Acknowledged inbound message.
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cases/{id}/communications/analyze:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [AI Intelligence]
+      summary: Extract reviewable follow-up action proposals from selected messages/events (30/10m rate limit)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                contactId:
+                  type: string
+                  format: uuid
+                selectedMessageIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                selectedEventIds:
+                  type: array
+                  items:
+                    type: string
+                language:
+                  $ref: '#/components/schemas/LanguageCode'
+      responses:
+        '200':
+          description: Proposed action items requiring human confirmation.
+
+  /cases/{id}/communications/action:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [AI Intelligence]
+      summary: Persist a human-confirmed communication action as a case checkpoint
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                kind:
+                  $ref: '#/components/schemas/CheckpointKind'
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                due:
+                  type: string
+                  format: date-time
+                  nullable: true
+      responses:
+        '201':
+          description: Updated hydrated case with newly created checkpoint.
+
+  /whatsapp/status:
+    get:
+      tags: [WhatsApp]
+      summary: Retrieve non-secret company WhatsApp connection, policy & sync status (Admin, Manager, Member)
+      responses:
+        '200':
+          description: Non-secret WhatsApp capability flags and diagnostics.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsAppPublicStatus'
+
+  /admin/whatsapp/settings:
+    get:
+      tags: [WhatsApp]
+      summary: Retrieve non-secret organisation WhatsApp settings and connection status (Admin only)
+      responses:
+        '200':
+          description: Non-secret organisation WhatsApp settings and diagnostics.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsAppPublicStatus'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    patch:
+      tags: [WhatsApp]
+      summary: Update non-secret organisation WhatsApp settings (Admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                businessDisplayName:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                displayPhoneNumber:
+                  type: string
+                  maxLength: 40
+                  nullable: true
+                aiDraftingEnabled:
+                  type: boolean
+                allowCustomerRepliesOnly:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated non-secret organisation WhatsApp settings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsAppPublicStatus'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/whatsapp/verify:
+    post:
+      tags: [WhatsApp]
+      summary: Run live Meta Cloud API connection verification probe (Admin only)
+      responses:
+        '200':
+          description: Verification probe result and updated non-secret status.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  check:
+                    type: object
+                    properties:
+                      ok:
+                        type: boolean
+                      code:
+                        type: string
+                        nullable: true
+                      message:
+                        type: string
+                      verifiedAt:
+                        type: string
+                        format: date-time
+                      displayPhoneNumber:
+                        type: string
+                        nullable: true
+                  status:
+                    $ref: '#/components/schemas/WhatsAppPublicStatus'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /whatsapp/stream:
+    get:
+      tags: [WhatsApp]
+      summary: Authenticated SSE live synchronisation stream filtered per user case scope
+      responses:
+        '200':
+          description: Server-Sent Events stream ('connected' and 'wa_sync' frames).
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '503':
+          description: Stream bus shutting down or unavailable.
+
+  /whatsapp/unmatched:
+    get:
+      tags: [Routing]
+      summary: List unmatched inbound WhatsApp messages grouped by conversation within caller scope
+      responses:
+        '200':
+          description: Grouped unmatched conversations and flat compatibility message list.
+
+  /whatsapp/unmatched/assign:
+    post:
+      tags: [Routing]
+      summary: Batch-assign or dismiss an unmatched WhatsApp conversation and optionally persist route
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                conversationId:
+                  type: string
+                messageIds:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                caseId:
+                  type: string
+                  format: uuid
+                contactId:
+                  type: string
+                  format: uuid
+                action:
+                  type: string
+                  enum: [assign, dismiss]
+                  default: assign
+                rememberRoute:
+                  type: boolean
+                  default: true
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Attached/dismissed unmatched messages summary.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /whatsapp/unmatched/{messageId}/assign:
+    parameters:
+      - $ref: '#/components/parameters/MessageId'
+    post:
+      tags: [Routing]
+      summary: Assign or dismiss a single unmatched WhatsApp message
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                caseId:
+                  type: string
+                  format: uuid
+                action:
+                  type: string
+                  enum: [assign, dismiss]
+                rememberRoute:
+                  type: boolean
+                  default: true
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Message assignment result.
+
+  /webhooks/whatsapp:
+    get:
+      tags: [Webhooks]
+      summary: Meta WhatsApp Cloud API hub verification challenge (Main API & Standalone Webhook Service)
+      security:
+        - MetaVerifyToken: []
+      parameters:
+        - name: hub.mode
+          in: query
+          schema:
+            type: string
+            enum: [subscribe]
+        - name: hub.verify_token
+          in: query
+          schema:
+            type: string
+        - name: hub.challenge
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Echoed challenge token.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '403':
+          description: Verification failed.
+        '503':
+          description: Verify token not configured.
+    post:
+      tags: [Webhooks]
+      summary: Meta inbound WhatsApp message & status webhook ingestion (HMAC-SHA256 verified)
+      security:
+        - MetaHmacSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Ingestion summary { received, processed, deduplicated, unmatched, ignored }.
+        '403':
+          description: Invalid X-Hub-Signature-256 HMAC digest.
+        '503':
+          description: Webhook secret/verify token missing or database unavailable.
+
+  /notifications:
+    get:
+      tags: [Notifications]
+      summary: Retrieve live case SLA, blocker, checkpoint, evidence, and WhatsApp alerts
+      responses:
+        '200':
+          description: Sorted notifications list with per-user read flags.
+
+  /notifications/read:
+    post:
+      tags: [Notifications]
+      summary: Mark 1..100 notification IDs as read for the signed-in user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: string
+                    maxLength: 200
+      responses:
+        '200':
+          description: Acknowledged notification IDs.

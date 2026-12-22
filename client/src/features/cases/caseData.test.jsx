@@ -32,11 +32,11 @@ const service = (list) => ({ mode: 'api', list })
 
 describe('an empty authorised case list from the API', () => {
   it('counts zero everywhere', async () => {
-    expect(caseSummary([], new Date())).toEqual({ open: 0, followUps: 0, blocked: 0, ready: 0 })
+    expect(caseSummary([], new Date())).toEqual({ open: 0, critical: 0, overdue: 0, followUps: 0, blocked: 0, ready: 0 })
     expect(shiftCounts([], new Date())).toEqual({ overdue: 0, dueSoon: 0 })
     await render(<CaseActionCentre me={managerA} service={service(async () => empty)} />)
     const cards = [...el.querySelectorAll('.case-stat strong')].map((s) => s.textContent)
-    expect(cards).toEqual(['0', '0', '0', '0'])
+    expect(cards).toEqual(['0', '0', '0', '0', '0'])
     expect(text()).toContain(en['cases.shift.overdue'])
   })
 

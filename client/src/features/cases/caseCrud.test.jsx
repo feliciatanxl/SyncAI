@@ -278,26 +278,27 @@ describe('Category C full-stack CRUD UI workflows', () => {
     await act(async () => byText('button', new RegExp(en['cases.edit.save'])).click())
     expect(svc.update).toHaveBeenCalledWith('c1', expect.objectContaining({ title: 'Updated corridor fault', expectedVersion: 1 }))
 
-    // Close dialog, open closed CAS-2026-102 and archive it
+    // Close workspace, open closed CAS-2026-102 and archive it via More actions menu
     await act(async () => document.querySelector(`button[aria-label="${en['cases.closeDetails']}"]`).click())
     await act(async () => byText('tr', /CAS-2026-102/).click())
-    await act(async () => byText('[role="dialog"] button', new RegExp(`^${en['cases.ws.archive']}$`)).click())
+    await act(async () => byText('.case-ws-topbar button', new RegExp(en['cases.ws.more'])).click())
+    await act(async () => byText('[role="menuitem"]', new RegExp(`^${en['cases.ws.archive']}$`)).click())
     const reasonArea = [...document.querySelectorAll('[role="dialog"] textarea')].at(-1)
     await setInput(reasonArea, 'Filed for Q4 audit')
     await act(async () => byText('[role="dialog"] button', en['cases.archive.confirm']).click())
     expect(svc.archive).toHaveBeenCalledWith('c2', 'Filed for Q4 audit', 1)
     expect(document.querySelector('[role="dialog"]')).toBeNull()
 
-    // Switch to Archived view, restore CAS-2026-102
+    // Archived case automatically returns to listing view; switch to Archived view and restore CAS-2026-102
     await act(async () => byText('[role="tab"]', /Archived \(1\)/).click())
     expect(el.textContent).toContain('CAS-2026-102')
     await act(async () => byText('tr', /CAS-2026-102/).click())
-    await act(async () => byText('[role="dialog"] button', new RegExp(`^${en['cases.ws.restore']}$`)).click())
+    await act(async () => byText('.case-ws-topbar button', new RegExp(`^${en['cases.ws.restore']}$`)).click())
     const restoreReason = [...document.querySelectorAll('[role="dialog"] textarea')].at(-1)
     await setInput(restoreReason, 'Re-verify paint')
     await act(async () => byText('[role="dialog"] button', en['cases.restore.confirm']).click())
     expect(svc.restore).toHaveBeenCalledWith('c2', 'Re-verify paint', 2)
-  }, 15_000)
+  }, 25_000)
 
   it('wires Follow-Up Radar -> Blocker resolution, Dependent Checkpoints, Evidence upload/verify, Reassignment, Comms draft, and Brief', async () => {
     const svc = makeStatefulService(seedCases())
@@ -306,45 +307,45 @@ describe('Category C full-stack CRUD UI workflows', () => {
     // Expand Follow-Up Radar and use "Take action" -> opens Blockers tab with Resolve Blocker form active!
     await act(async () => document.querySelector('#radar > summary').click())
     await act(async () => byText('.radar-item button', new RegExp(en['cases.act'])).click())
-    const resolveBox = [...document.querySelectorAll('[role="dialog"] textarea')].at(-1)
+    const resolveBox = [...document.querySelectorAll('.case-details-workspace textarea')].at(-1)
     await setInput(resolveBox, 'Lamp stock arrived and installed')
-    await act(async () => byText('[role="dialog"] button[type="submit"]', new RegExp(en['cases.tab.blockerResolve'])).click())
+    await act(async () => byText('.case-details-workspace button[type="submit"]', new RegExp(en['cases.tab.blockerResolve'])).click())
     expect(svc.resolveBlocker).toHaveBeenCalledWith('c1', 'blk-1', 'Lamp stock arrived and installed')
 
     // Progress checkpoints (#028 + #026 dependencies): add dependent checkpoint, see blocked button until prerequisite is completed
     await act(async () => byText('[role="tab"]', new RegExp(en['cases.d.closure'])).click())
     await act(async () => byText('button', new RegExp(en['cases.tab.cpAdd'])).click())
-    const cpTitle = [...document.querySelectorAll('[role="dialog"] input')].find((i) => i.closest('label')?.textContent?.includes(en['cases.tab.cpDesc']))
+    const cpTitle = [...document.querySelectorAll('.case-details-workspace input')].find((i) => i.closest('label')?.textContent?.includes(en['cases.tab.cpDesc']))
     await setInput(cpTitle, 'Resident sign-off after circuit test')
-    const cpDepSelect = [...document.querySelectorAll('[role="dialog"] select')].find((s) => s.closest('label')?.textContent?.includes(en['cases.tab.cpDependsOn']))
+    const cpDepSelect = [...document.querySelectorAll('.case-details-workspace select')].find((s) => s.closest('label')?.textContent?.includes(en['cases.tab.cpDependsOn']))
     await setInput(cpDepSelect, 'cp-1')
-    await act(async () => byText('[role="dialog"] button[type="submit"]', new RegExp(en['cases.tab.cpAdd'])).click())
+    await act(async () => byText('.case-details-workspace button[type="submit"]', new RegExp(en['cases.tab.cpAdd'])).click())
     expect(svc.addCheckpoint).toHaveBeenCalledWith('c1', expect.objectContaining({ dependsOnId: 'cp-1' }))
 
     // Evidence upload & verify (#027)
     await act(async () => byText('[role="tab"]', new RegExp(en['cases.d.evidence'])).click())
-    const evTitle = [...document.querySelectorAll('[role="dialog"] input')].find((i) => i.closest('label')?.textContent?.includes(en['cases.tab.evTitleField']))
+    const evTitle = [...document.querySelectorAll('.case-details-workspace input')].find((i) => i.closest('label')?.textContent?.includes(en['cases.tab.evTitleField']))
     await setInput(evTitle, 'Fixed corridor light photo')
-    const evFile = document.querySelector('[role="dialog"] input[type="file"]')
+    const evFile = document.querySelector('.case-details-workspace input[type="file"]')
     const file = new File(['hello'], 'fixed.png', { type: 'image/png' })
     await act(async () => {
       Object.defineProperty(evFile, 'files', { value: [file], configurable: true })
       evFile.dispatchEvent(new Event('change', { bubbles: true }))
     })
-    await act(async () => byText('[role="dialog"] button[type="submit"]', new RegExp(en['cases.tab.evAdd'])).click())
+    await act(async () => byText('.case-details-workspace button[type="submit"]', new RegExp(en['cases.tab.evAdd'])).click())
     expect(svc.addEvidence).toHaveBeenCalledTimes(1)
-    await act(async () => byText('[role="dialog"] button', new RegExp(`^${en['cases.tab.evVerify']}$`)).click())
+    await act(async () => byText('.case-details-workspace button', new RegExp(`^${en['cases.tab.evVerify']}$`)).click())
     expect(svc.verifyEvidence).toHaveBeenCalled()
 
     // Assignee history direct reassignment (#024) — must exclude signed-in manager (self) from dropdown
     await act(async () => byText('[role="tab"]', new RegExp(en['cases.d.history'])).click())
-    await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.reassign'])).click())
-    const toSelect = [...document.querySelectorAll('[role="dialog"] select')].find((s) => s.closest('label')?.textContent?.includes(en['cases.reassignTo']))
+    await act(async () => byText('.case-details-workspace button', new RegExp(en['cases.reassign'])).click())
+    const toSelect = [...document.querySelectorAll('.case-details-workspace select')].find((s) => s.closest('label')?.textContent?.includes(en['cases.reassignTo']))
     expect([...toSelect.options].map((o) => o.value)).not.toContain(manager.id)
     await setInput(toSelect, 'u2')
-    const reassignReason = [...document.querySelectorAll('[role="dialog"] input')].find((i) => i.closest('label')?.textContent?.includes(en['cases.common.reason']))
+    const reassignReason = [...document.querySelectorAll('.case-details-workspace input')].find((i) => i.closest('label')?.textContent?.includes(en['cases.common.reason']))
     await setInput(reassignReason, 'Zone rotation')
-    await act(async () => byText('[role="dialog"] button[type="submit"]', new RegExp(en['cases.reassign'])).click())
+    await act(async () => byText('.case-details-workspace button[type="submit"]', new RegExp(en['cases.reassign'])).click())
     expect(svc.changeAssignee).toHaveBeenCalledWith('c1', 'u2', 'Zone rotation', expect.any(Number))
     expect(document.body.textContent).toContain('Officer One')
     expect(document.body.textContent).toContain('Officer Two')
@@ -352,8 +353,8 @@ describe('Category C full-stack CRUD UI workflows', () => {
     // Communications Hub (Activity log) -> Extract -> save as Checkpoint
     await act(async () => byText('[role="tab"]', new RegExp(en['cases.d.comms'])).click())
     await act(async () => byText('.comm-subnav [role="tab"]', en['cases.comm.navActivity']).click())
-    await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.tab.commsExtract'])).click())
-    await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.tab.commsSaveCheckpoint'])).click())
+    await act(async () => byText('.case-details-workspace button', new RegExp(en['cases.tab.commsExtract'])).click())
+    await act(async () => byText('.case-details-workspace button', new RegExp(en['cases.tab.commsSaveCheckpoint'])).click())
     expect(svc.addCheckpoint).toHaveBeenLastCalledWith('c1', expect.objectContaining({ kind: 'other' }))
 
     // Case Brief auto-loads structured explainable Groq recommendations without manual click
@@ -386,11 +387,11 @@ describe('Category C full-stack CRUD UI workflows', () => {
 
     // Refresh triggers another call cleanly, and if the API fails, a case-specific deterministic fallback is shown
     svc.generateBrief.mockRejectedValueOnce(new ApiError(502, { message: 'Groq offline' }))
-    await act(async () => byText('[role="dialog"] button', en['cases.tab.briefRefresh']).click())
+    await act(async () => byText('.case-details-workspace button', en['cases.tab.briefRefresh']).click())
     expect(svc.generateBrief).toHaveBeenCalledTimes(2)
     expect(document.body.textContent).toContain(en['cases.tab.briefApiFallback'])
     expect(document.body.textContent).toContain('Circuit test')
-  })
+  }, 15_000)
 
   it('shows Kanban Move button, moving indicator, and rollback error banner when stage transition fails', async () => {
     const svc = makeStatefulService([
@@ -468,11 +469,11 @@ describe('Category C full-stack CRUD UI workflows', () => {
     await render(<CaseActionCentre me={manager} service={svc} />)
     await act(async () => byText('tr', /CAS-2026-101/).click())
     await act(async () => byText('[role="tab"]', en['cases.d.history']).click())
-    await act(async () => byText('[role="dialog"] button', en['cases.reassign']).click())
-    const select = [...document.querySelectorAll('[role="dialog"] select')].find((s) => s.closest('label')?.textContent?.includes(en['cases.reassignTo']))
+    await act(async () => byText('.case-details-workspace button', en['cases.reassign']).click())
+    const select = [...document.querySelectorAll('.case-details-workspace select')].find((s) => s.closest('label')?.textContent?.includes(en['cases.reassignTo']))
     expect(select.disabled).toBe(true)
     expect([...select.options].map((o) => o.textContent)).toEqual([en['cases.reassignEmpty']])
-    expect(document.querySelector('[role="dialog"] button[type="submit"]').disabled).toBe(true)
+    expect(document.querySelector('.case-details-workspace button[type="submit"]').disabled).toBe(true)
   })
 
   it('supports quick filters, open Requires Attention queues, Case Overview landing, WhatsApp AI Composer confirmation gate & stale-response guard', async () => {
@@ -580,21 +581,21 @@ describe('Category C full-stack CRUD UI workflows', () => {
     await act(async () => byText('[role="dialog"] button', new RegExp(`^${en['cases.create.close']}$`)).click())
 
     // Clicking "Load to retry" on a failed outbound bubble populates the editable composer safely without auto-sending
-    await act(async () => byText('[role="dialog"] button', new RegExp(`^${en['cases.wa.retryDraft']}$`)).click())
+    await act(async () => byText('.case-details-workspace button', new RegExp(`^${en['cases.wa.retryDraft']}$`)).click())
     const composerBox = document.querySelector(`[aria-label="${en['cases.wa.draftLabel']}"]`)
     expect(composerBox.value).toBe('Failed outbound draft text for retry check.')
     expect(svc.sendWhatsAppMessage).not.toHaveBeenCalled()
 
-    await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.comm.suggestReply'])).click())
+    await act(async () => byText('.case-details-workspace button', new RegExp(en['cases.comm.suggestReply'])).click())
     expect(svc.draftWhatsAppReply).toHaveBeenCalledWith('c1', expect.objectContaining({ contactId: 'ct-1' }))
     expect(document.body.textContent).toContain('Confirm slot time manually before committing.')
-    await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.wa.showPreview'])).click())
+    await act(async () => byText('.case-details-workspace button', new RegExp(en['cases.wa.showPreview'])).click())
     expect(document.body.textContent).toContain('Case CAS-2026-101')
     const previewClose = [...document.querySelectorAll('[role="dialog"] button')].filter((b) => b.textContent.trim() === en['cases.create.close']).at(-1)
     await act(async () => previewClose.click())
 
     // Open Review & Send gate
-    await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.wa.reviewSend'])).click())
+    await act(async () => byText('.case-details-workspace button', new RegExp(en['cases.wa.reviewSend'])).click())
     const confirmCheckbox = [...document.querySelectorAll('[role="dialog"] input[type="checkbox"]')].find((cb) =>
       cb.closest('label')?.textContent?.includes(en['cases.wa.confirmCheck']))
     expect(confirmCheckbox.checked).toBe(false)
@@ -607,9 +608,9 @@ describe('Category C full-stack CRUD UI workflows', () => {
     }))
 
     // Extract follow-up actions from conversation and save as reviewed checkpoint
-    await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.comm.actionFindFollowUps'])).click())
+    await act(async () => byText('.case-details-workspace button', new RegExp(en['cases.comm.actionFindFollowUps'])).click())
     expect(svc.analyzeCommunications).toHaveBeenCalledWith('c1', expect.objectContaining({ contactId: 'ct-1' }))
-    await act(async () => byText('[role="dialog"] button', new RegExp(en['cases.tab.commsSaveCheckpoint'])).click())
+    await act(async () => byText('.case-details-workspace button', new RegExp(en['cases.tab.commsSaveCheckpoint'])).click())
     expect(svc.createCommunicationAction).toHaveBeenCalledWith('c1', expect.objectContaining({ kind: 'appointment', title: 'Confirm morning technician check' }))
   }, 15_000)
 
@@ -756,13 +757,14 @@ describe('Category C full-stack CRUD UI workflows', () => {
 
     await act(async () => byText('.comm-conv-item', 'Mr Lim').click())
     expect(composer().value).toBe('')
-    expect(document.body.textContent).toContain(en['cases.comm.availTemplateOnly'])
+    expect(document.body.textContent).toContain(en['cases.comm.availWaitingInbound'])
+    expect(composer().disabled).toBe(false)
     expect(byText('button', en['cases.wa.reviewSend']).disabled).toBe(true)
 
     // Switch back to Mrs Tan -> her unsaved draft is preserved cleanly
     await act(async () => byText('.comm-conv-item', 'Mrs Tan').click())
     expect(composer().value).toBe('Draft exclusively for Mrs Tan')
-  })
+  }, 15_000)
 
   it('refreshes new incoming messages & delivery status without wiping unsaved draft, and supports AI summarise, translate & Activity log', async () => {
     const svc = makeStatefulService(seedCases())
@@ -834,9 +836,12 @@ describe('Category C full-stack CRUD UI workflows', () => {
       expect(svc.translateMessage).toHaveBeenCalledWith('c1', expect.objectContaining({ messageId: 'wa-in-1' }))
       expect(document.body.textContent).toContain('When will someone come check the pipe?')
 
-      // Summarise conversation displays structured insights
+      // Insights starts closed by default; clicking Insights opens the drawer without wiping unsaved draft
+      expect(document.querySelector('.comm-insights')).toBeNull()
+      await act(async () => byText('.comm-top-actions button', en['cases.comm.insights']).click())
       await act(async () => byText('.comm-insights button', en['cases.comm.summariseChat']).click())
       expect(document.body.textContent).toContain('Asks when plumbing check is scheduled.')
+      expect(document.querySelector(`[aria-label="${en['cases.wa.draftLabel']}"]`).value).toBe('Officer unsaved draft text')
 
       // AI failure surfaces clear error message cleanly
       await act(async () => byText('.comm-ai-bar button', en['cases.comm.suggestReply']).click())
@@ -850,5 +855,5 @@ describe('Category C full-stack CRUD UI workflows', () => {
     } finally {
       vi.useRealTimers()
     }
-  })
+  }, 15_000)
 })

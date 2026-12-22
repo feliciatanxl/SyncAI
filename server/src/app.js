@@ -62,33 +62,49 @@ const ALLOWED_METHODS = {
   '/cases/:id/assignee': ['POST'],
   '/cases/:id/archive': ['POST'],
   '/cases/:id/restore': ['POST'],
+  '/cases/:id/cancel': ['POST'],
+  '/cases/:id/reinstate': ['POST'],
   '/cases/:id/notes': ['POST'],
+  '/cases/:id/notes/:eventId': ['PATCH'],
+  '/cases/:id/notes/:eventId/withdraw': ['POST'],
   '/cases/:id/communications': ['POST'],
+  '/cases/:id/communications/:eventId': ['PATCH'],
+  '/cases/:id/communications/:eventId/void': ['POST'],
   '/cases/:id/stage': ['POST'],
   '/cases/:id/blockers': ['POST'],
   '/cases/:id/blockers/:blockerId': ['PATCH'],
   '/cases/:id/blockers/:blockerId/resolve': ['POST'],
+  '/cases/:id/blockers/:blockerId/reopen': ['POST'],
   '/cases/:id/blockers/:blockerId/withdraw': ['POST'],
+  '/cases/:id/blockers/:blockerId/reinstate': ['POST'],
   '/cases/:id/checkpoints': ['POST'],
   '/cases/:id/checkpoints/:checkpointId': ['PATCH'],
   '/cases/:id/checkpoints/:checkpointId/complete': ['POST'],
   '/cases/:id/checkpoints/:checkpointId/withdraw': ['POST'],
+  '/cases/:id/checkpoints/:checkpointId/reinstate': ['POST'],
   '/cases/:id/evidence': ['POST'],
   '/cases/:id/evidence/:evidenceId': ['PATCH'],
   '/cases/:id/evidence/:evidenceId/file': ['GET', 'POST'],
   '/cases/:id/evidence/:evidenceId/verify': ['POST'],
   '/cases/:id/evidence/:evidenceId/withdraw': ['POST'],
+  '/cases/:id/evidence/:evidenceId/reinstate': ['POST'],
   '/cases/:id/brief': ['POST'],
   '/cases/:id/contacts': ['GET', 'POST'],
   '/cases/:id/contacts/:contactId': ['PATCH'],
   '/cases/:id/contacts/:contactId/phone': ['POST'],
+  '/cases/:id/contacts/:contactId/deactivate': ['POST'],
+  '/cases/:id/contacts/:contactId/reactivate': ['POST'],
+  '/cases/:id/contacts/:contactId/route': ['POST'],
   '/cases/:id/whatsapp/messages': ['GET'],
+  '/cases/:id/whatsapp/drafts': ['GET'],
+  '/cases/:id/whatsapp/drafts/:contactId': ['PUT', 'DELETE'],
   '/cases/:id/whatsapp/templates': ['GET'],
   '/cases/:id/whatsapp/draft-context': ['POST'],
   '/cases/:id/whatsapp/draft': ['POST'],
   '/cases/:id/whatsapp/summarize': ['POST'],
   '/cases/:id/whatsapp/translate': ['POST'],
   '/cases/:id/whatsapp/send': ['POST'],
+  '/cases/:id/whatsapp/messages/:messageId/retry': ['POST'],
   '/cases/:id/whatsapp/messages/:messageId/reconcile': ['POST'],
   '/cases/:id/whatsapp/messages/:messageId/acknowledge': ['POST'],
   '/cases/:id/communications/analyze': ['POST'],
@@ -99,7 +115,11 @@ const ALLOWED_METHODS = {
   '/case-intake': ['GET'],
   '/case-intake/:id': ['GET'],
   '/whatsapp/status': ['GET'],
+  '/admin/whatsapp/settings': ['GET', 'PATCH'],
+  '/admin/whatsapp/verify': ['POST'],
+  '/whatsapp/stream': ['GET'],
   '/whatsapp/unmatched': ['GET'],
+  '/whatsapp/unmatched/assign': ['POST'],
   '/whatsapp/unmatched/:messageId/assign': ['POST'],
   '/webhooks/whatsapp': ['GET', 'POST'],
   '/notifications': ['GET'],
@@ -111,7 +131,7 @@ const ALLOWED_METHODS = {
 // `cases` is the Case Action Centre store (see cases.js); without one the case routes answer 503.
 // `assistant` answers Ask SyncAI questions (see assistant.js); without one the route answers 503.
 export function createApp({ verifyToken, users, duties, cases = null, emailIntake = null, emailIntakePerMinute,
-  requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30, whatsapp = null, whatsappPerWindow = 60 }) {
+  requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30, whatsapp = null, whatsappPerWindow = 60, whatsappSync = null }) {
   const app = express()
   const planningAdvisor = createPlanningAdvisor({ assistant })
   const planningAiLimit = rateLimit({
@@ -160,16 +180,55 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     verify: captureWhatsAppRawBody,
   }))
 
+  const DB_DOWN_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', '57P01', '57P02', '57P03', '08000', '08001', '08003', '08006'])
+
   async function authenticate(req, res, next) {
     const token = req.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
-    if (!token) return fail(res, 401, 'Sign in to continue.')
+    if (!token) {
+      return res.status(401).json({ code: 'auth_required', message: 'Sign in to continue.' })
+    }
     let identity
     try {
       identity = await verifyToken(token)
-    } catch {
-      return fail(res, 401, 'Your sign-in has expired or is not valid. Sign in again.')
+    } catch (err) {
+      const status = err?.status === 403 || err?.status === 503 ? err.status : 401
+      const code = err?.code || (status === 503 ? 'auth_service_unavailable' : 'token_invalid')
+      const message = err?.code && err?.message
+        ? err.message
+        : 'Your sign-in has expired or is not valid. Sign in again.'
+      const diag = err?.diagnostic || {
+        errorName: err?.name || 'Error',
+        errorCode: err?.code || err?.cause?.code || 'ERR_UNKNOWN',
+        claim: err?.claim || null,
+        reason: typeof err?.message === 'string' ? err.message.slice(0, 200) : 'verification_failed',
+      }
+      console.warn('[auth] Token verification failed', JSON.stringify({
+        method: req.method,
+        path: req.path,
+        status,
+        code,
+        ...diag,
+      }))
+      return res.status(status).json({ code, message })
     }
-    req.user = await users.upsertFromToken(identity)
+    try {
+      req.user = await users.upsertFromToken(identity)
+    } catch (err) {
+      const pgCode = err?.code || err?.cause?.code
+      if (DB_DOWN_CODES.has(pgCode) || /timeout|terminating connection|Connection terminated/i.test(err?.message || '')) {
+        console.error('[auth] User upsert failed because PostgreSQL is unavailable', JSON.stringify({
+          method: req.method,
+          path: req.path,
+          errorName: err?.name || 'Error',
+          errorCode: pgCode || 'DB_UNAVAILABLE',
+        }))
+        return res.status(503).json({
+          code: 'database_unavailable',
+          message: 'SyncAI database is temporarily unavailable. Try again shortly.',
+        })
+      }
+      throw err
+    }
     req.planningAuth = { officerId: req.user.id, tenantId: identity.tenantId, assertion: token }
     next()
   }
@@ -466,7 +525,13 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     if (req.params.id !== undefined && !UUID.test(req.params.id)) return fail(res, 404, 'Case not found.')
     next()
   }]
-  api.get('/cases', ...caseAccess, async (req, res) => res.json(await cases.list(req.user, req.query)))
+  api.get('/cases', ...caseAccess, async (req, res) => {
+    const out = await cases.list(req.user, req.query)
+    if (whatsappSync && out?.whatsappStatus) {
+      out.whatsappStatus.realtimeSync = { listening: Boolean(whatsappSync.stats?.pgListening), activeStreams: whatsappSync.stats?.subscribers ?? 0 }
+    }
+    res.json(out)
+  })
   api.post('/cases', ...caseAccess, async (req, res) => {
     const saved = await cases.create(req.user, req.body)
     const { deduplicated, ...payload } = saved
@@ -480,21 +545,30 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   api.post('/cases/:id/assignee', ...caseAccess, async (req, res) => res.json(await cases.changeAssignee(req.user, req.params.id, req.body)))
   api.post('/cases/:id/archive', ...caseAccess, async (req, res) => res.json(await cases.archive(req.user, req.params.id, req.body)))
   api.post('/cases/:id/restore', ...caseAccess, async (req, res) => res.json(await cases.restore(req.user, req.params.id, req.body)))
+  api.post('/cases/:id/cancel', ...caseAccess, async (req, res) => res.json(await cases.cancel(req.user, req.params.id, req.body)))
+  api.post('/cases/:id/reinstate', ...caseAccess, async (req, res) => res.json(await cases.reinstate(req.user, req.params.id, req.body)))
   api.post('/cases/:id/notes', ...caseAccess, async (req, res) => res.json(await cases.addNote(req.user, req.params.id, req.body)))
+  api.patch('/cases/:id/notes/:eventId', ...caseAccess, async (req, res) => res.json(await cases.updateNote(req.user, req.params.id, req.params.eventId, req.body)))
+  api.post('/cases/:id/notes/:eventId/withdraw', ...caseAccess, async (req, res) => res.json(await cases.withdrawNote(req.user, req.params.id, req.params.eventId, req.body)))
   api.post('/cases/:id/communications', ...caseAccess, async (req, res) => res.json(await cases.logCommunication(req.user, req.params.id, req.body)))
+  api.patch('/cases/:id/communications/:eventId', ...caseAccess, async (req, res) => res.json(await cases.updateCommunication(req.user, req.params.id, req.params.eventId, req.body)))
+  api.post('/cases/:id/communications/:eventId/void', ...caseAccess, async (req, res) => res.json(await cases.voidCommunication(req.user, req.params.id, req.params.eventId, req.body)))
   api.post('/cases/:id/stage', ...caseAccess, async (req, res) => res.json(await cases.moveStage(req.user, req.params.id, req.body)))
 
   // Blockers CRUD
   api.post('/cases/:id/blockers', ...caseAccess, async (req, res) => res.status(201).json(await cases.addBlocker(req.user, req.params.id, req.body)))
   api.patch('/cases/:id/blockers/:blockerId', ...caseAccess, async (req, res) => res.json(await cases.updateBlocker(req.user, req.params.id, req.params.blockerId, req.body)))
   api.post('/cases/:id/blockers/:blockerId/resolve', ...caseAccess, async (req, res) => res.json(await cases.resolveBlocker(req.user, req.params.id, req.params.blockerId, req.body)))
+  api.post('/cases/:id/blockers/:blockerId/reopen', ...caseAccess, async (req, res) => res.json(await cases.reopenBlocker(req.user, req.params.id, req.params.blockerId, req.body)))
   api.post('/cases/:id/blockers/:blockerId/withdraw', ...caseAccess, async (req, res) => res.json(await cases.withdrawBlocker(req.user, req.params.id, req.params.blockerId, req.body)))
+  api.post('/cases/:id/blockers/:blockerId/reinstate', ...caseAccess, async (req, res) => res.json(await cases.reinstateBlocker(req.user, req.params.id, req.params.blockerId, req.body)))
 
   // Checkpoints CRUD
   api.post('/cases/:id/checkpoints', ...caseAccess, async (req, res) => res.status(201).json(await cases.addCheckpoint(req.user, req.params.id, req.body)))
   api.patch('/cases/:id/checkpoints/:checkpointId', ...caseAccess, async (req, res) => res.json(await cases.updateCheckpoint(req.user, req.params.id, req.params.checkpointId, req.body)))
   api.post('/cases/:id/checkpoints/:checkpointId/complete', ...caseAccess, async (req, res) => res.json(await cases.completeCheckpoint(req.user, req.params.id, req.params.checkpointId, req.body)))
   api.post('/cases/:id/checkpoints/:checkpointId/withdraw', ...caseAccess, async (req, res) => res.json(await cases.withdrawCheckpoint(req.user, req.params.id, req.params.checkpointId, req.body)))
+  api.post('/cases/:id/checkpoints/:checkpointId/reinstate', ...caseAccess, async (req, res) => res.json(await cases.reinstateCheckpoint(req.user, req.params.id, req.params.checkpointId, req.body)))
 
   // Evidence attachment CRUD (multipart file upload + metadata)
   async function extractUploadedFile(fd) {
@@ -523,15 +597,18 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     const fd = await readMultipartFormData(req)
     const file = await extractUploadedFile(fd)
     if (!file) return fail(res, 400, 'Select a file to upload.')
-    return res.json(await cases.uploadEvidenceFile(req.user, req.params.id, req.params.evidenceId, file))
+    const reason = fd.get('reason') ?? ''
+    return res.json(await cases.uploadEvidenceFile(req.user, req.params.id, req.params.evidenceId, file, { reason }))
   })
   api.get('/cases/:id/evidence/:evidenceId/file', ...caseAccess, async (req, res) => {
-    const file = await cases.getEvidenceFile(req.user, req.params.id, req.params.evidenceId)
+    const file = await cases.getEvidenceFile(req.user, req.params.id, req.params.evidenceId, req.query.revision ?? null)
     if (!file) return fail(res, 404, 'Evidence attachment not found.')
+    const disposition = req.query.disposition === 'inline' ? 'inline' : 'attachment'
+    const safeName = String(file.fileName || 'evidence').replace(/["\r\n]/g, '_')
     res.set({
       'Content-Type': file.contentType,
       'Content-Length': String(file.sizeBytes),
-      'Content-Disposition': `attachment; filename="${file.fileName || 'evidence'}"`,
+      'Content-Disposition': `${disposition}; filename="${safeName}"`,
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'no-store',
       'Content-Security-Policy': "default-src 'none'",
@@ -541,6 +618,7 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   api.patch('/cases/:id/evidence/:evidenceId', ...caseAccess, async (req, res) => res.json(await cases.updateEvidence(req.user, req.params.id, req.params.evidenceId, req.body)))
   api.post('/cases/:id/evidence/:evidenceId/verify', ...caseAccess, async (req, res) => res.json(await cases.verifyEvidence(req.user, req.params.id, req.params.evidenceId, req.body)))
   api.post('/cases/:id/evidence/:evidenceId/withdraw', ...caseAccess, async (req, res) => res.json(await cases.withdrawEvidence(req.user, req.params.id, req.params.evidenceId, req.body)))
+  api.post('/cases/:id/evidence/:evidenceId/reinstate', ...caseAccess, async (req, res) => res.json(await cases.reinstateEvidence(req.user, req.params.id, req.params.evidenceId, req.body)))
 
   // Privacy-safe AI Case Brief (Groq with deterministic fallback)
   api.post('/cases/:id/brief', ...caseAccess, async (req, res) => {
@@ -608,20 +686,64 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     enabled: false,
     outboundConfigured: false,
     templatesConfigured: false,
+    wabaConfigured: false,
     webhookConfigured: false,
     webhookReceiving: false,
+    webhookUrlConfigured: false,
+    displayPhoneNumber: null,
+    businessDisplayName: 'EM Services / Town Council Operations Desk',
+    aiDraftingEnabled: true,
+    allowCustomerRepliesOnly: true,
     allowlistActive: false,
     allowlistCount: 0,
     apiVersion: 'v22.0',
     retentionDays: 180,
+    lastWebhookAt: null,
+    lastInboundAt: null,
+    lastOutboundAt: null,
+    lastErrorCode: null,
+    lastErrorMessage: null,
+    lastVerifiedAt: null,
+    lastVerifyOk: null,
+    realtimeSync: null,
+  }
+  const readWhatsAppStatus = async () => {
+    if (cases?.getWhatsAppOrgSettings) {
+      return cases.getWhatsAppOrgSettings({ whatsappSync })
+    }
+    const base = whatsapp ? whatsapp.getPublicStatus() : defaultWhatsappStatus
+    return {
+      ...defaultWhatsappStatus,
+      ...base,
+      realtimeSync: whatsappSync ? { listening: Boolean(whatsappSync.stats?.pgListening), activeStreams: whatsappSync.stats?.subscribers ?? 0 } : null,
+    }
   }
 
-  api.get('/whatsapp/status', authenticate, allow('manager', 'member'), (_req, res) => {
-    res.json(whatsapp ? whatsapp.getPublicStatus() : defaultWhatsappStatus)
+  api.get('/whatsapp/status', authenticate, allow('admin', 'manager', 'member'), async (_req, res) => {
+    res.json(await readWhatsAppStatus())
+  })
+  api.get('/admin/whatsapp/settings', authenticate, allow('admin'), async (_req, res) => {
+    res.json(await readWhatsAppStatus())
+  })
+  api.patch('/admin/whatsapp/settings', authenticate, allow('admin'), async (req, res) => {
+    if (!cases?.updateWhatsAppOrgSettings) return fail(res, 503, 'The case service is not available.')
+    res.json(await cases.updateWhatsAppOrgSettings(req.user, req.body, { whatsappSync }))
+  })
+  api.post('/admin/whatsapp/verify', authenticate, allow('admin'), async (req, res) => {
+    if (!cases?.verifyWhatsAppConnection) return fail(res, 503, 'The case service is not available.')
+    res.json(await cases.verifyWhatsAppConnection(req.user, { whatsappSync }))
+  })
+  api.get('/whatsapp/stream', authenticate, allow('manager', 'member'), (req, res) => {
+    if (!whatsappSync || !cases) return fail(res, 503, 'Live WhatsApp stream is not available.')
+    return whatsappSync.subscribe(req, res)
   })
   api.get('/whatsapp/unmatched', authenticate, allow('manager', 'member'), async (req, res) => {
     if (!cases) return fail(res, 503, 'The case service is not available.')
     res.json(await cases.listUnmatchedMessages(req.user))
+  })
+  api.post('/whatsapp/unmatched/assign', authenticate, allow('manager', 'member'), async (req, res) => {
+    if (!cases) return fail(res, 503, 'The case service is not available.')
+    res.json(await cases.assignUnmatchedConversation(req.user, req.body))
   })
   api.post('/whatsapp/unmatched/:messageId/assign', authenticate, allow('manager', 'member'), async (req, res) => {
     if (!cases) return fail(res, 503, 'The case service is not available.')
@@ -629,7 +751,11 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   })
 
   api.get('/cases/:id/contacts', ...caseAccess, async (req, res) => {
-    res.json(await cases.listContacts(req.user, req.params.id))
+    const out = await cases.listContacts(req.user, req.params.id)
+    if (whatsappSync && out?.whatsappStatus) {
+      out.whatsappStatus.realtimeSync = { listening: Boolean(whatsappSync.stats?.pgListening), activeStreams: whatsappSync.stats?.subscribers ?? 0 }
+    }
+    res.json(out)
   })
   api.post('/cases/:id/contacts', ...caseAccess, async (req, res) => {
     res.status(201).json(await cases.upsertContact(req.user, req.params.id, req.body))
@@ -640,9 +766,31 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   api.post('/cases/:id/contacts/:contactId/phone', ...caseAccess, async (req, res) => {
     res.json(await cases.revealContactPhone(req.user, req.params.id, req.params.contactId))
   })
+  api.post('/cases/:id/contacts/:contactId/deactivate', ...caseAccess, async (req, res) => {
+    res.json(await cases.deactivateContact(req.user, req.params.id, req.params.contactId, req.body))
+  })
+  api.post('/cases/:id/contacts/:contactId/reactivate', ...caseAccess, async (req, res) => {
+    res.json(await cases.reactivateContact(req.user, req.params.id, req.params.contactId, req.body))
+  })
+  api.post('/cases/:id/contacts/:contactId/route', ...caseAccess, async (req, res) => {
+    res.json(await cases.setConversationRoute(req.user, req.params.id, req.params.contactId, req.body))
+  })
 
   api.get('/cases/:id/whatsapp/messages', ...caseAccess, async (req, res) => {
-    res.json(await cases.listWhatsAppMessages(req.user, req.params.id, req.query))
+    const out = await cases.listWhatsAppMessages(req.user, req.params.id, req.query)
+    if (whatsappSync && out?.whatsappStatus) {
+      out.whatsappStatus.realtimeSync = { listening: Boolean(whatsappSync.stats?.pgListening), activeStreams: whatsappSync.stats?.subscribers ?? 0 }
+    }
+    res.json(out)
+  })
+  api.get('/cases/:id/whatsapp/drafts', ...caseAccess, async (req, res) => {
+    res.json(await cases.listWhatsAppDrafts(req.user, req.params.id))
+  })
+  api.put('/cases/:id/whatsapp/drafts/:contactId', ...caseAccess, async (req, res) => {
+    res.json(await cases.saveWhatsAppDraft(req.user, req.params.id, req.params.contactId, req.body))
+  })
+  api.delete('/cases/:id/whatsapp/drafts/:contactId', ...caseAccess, async (req, res) => {
+    res.json(await cases.discardWhatsAppDraft(req.user, req.params.id, req.params.contactId))
   })
   api.get('/cases/:id/whatsapp/templates', ...caseAccess, async (req, res) => {
     const kase = await cases.get(req.user, req.params.id)
@@ -654,8 +802,14 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     res.json({ preview: ctx.preview })
   })
   api.post('/cases/:id/whatsapp/draft', ...caseAccess, assistantLimit, async (req, res) => {
+    const status = await readWhatsAppStatus()
+    if (status?.aiDraftingEnabled === false) {
+      return res.status(409).json({ code: 'ai_drafting_disabled', message: 'AI reply drafting is turned off in organisation WhatsApp settings.' })
+    }
     const requestedLang = req.body?.language
-    const mode = ['generate', 'rewrite', 'improve', 'translate', 'progress_update'].includes(req.body?.mode) ? req.body.mode : 'generate'
+    const mode = ['generate', 'rewrite', 'improve', 'professional', 'shorten', 'concise', 'translate', 'progress_update'].includes(req.body?.mode)
+      ? req.body.mode
+      : 'generate'
     const tone = ['professional', 'friendly', 'concise', 'empathetic'].includes(req.body?.tone) ? req.body.tone : 'professional'
     const ctx = await cases.buildDraftContext(req.user, req.params.id, req.body)
     const language = ['en', 'zh', 'ms', 'ta'].includes(requestedLang)
@@ -761,6 +915,10 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   })
   api.post('/cases/:id/whatsapp/send', ...caseAccess, whatsappSendLimit, async (req, res) => {
     const result = await cases.sendWhatsAppMessage(req.user, req.params.id, req.body)
+    res.status(result.deduplicated ? 200 : 201).json(result)
+  })
+  api.post('/cases/:id/whatsapp/messages/:messageId/retry', ...caseAccess, whatsappSendLimit, async (req, res) => {
+    const result = await cases.retryWhatsAppMessage(req.user, req.params.id, req.params.messageId, req.body)
     res.status(result.deduplicated ? 200 : 201).json(result)
   })
   api.post('/cases/:id/whatsapp/messages/:messageId/reconcile', ...caseAccess, async (req, res) => {
