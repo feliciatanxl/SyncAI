@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Badge, Button, Input, Menu, MenuDivider, MenuItem, MenuList, MenuPopover, MenuTrigger,
+  Badge, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Input,
+  Menu, MenuDivider, MenuItem, MenuList, MenuPopover, MenuTrigger,
   MessageBar, MessageBarBody, Spinner, Tab, TabList,
 } from '@fluentui/react-components'
 import {
-  Archive16Regular, ArrowCounterclockwise16Regular, ArrowLeft16Regular, ArrowTrending16Regular, Chat16Regular,
-  Checkmark16Regular, Clock16Regular, DismissCircle16Regular, Edit16Regular, Folder16Regular, History16Regular,
+  Archive16Regular, ArrowCounterclockwise16Regular, ArrowTrending16Regular, Chat16Regular,
+  Checkmark16Regular, Clock16Regular, Dismiss20Regular, DismissCircle16Regular, Edit16Regular, Folder16Regular, History16Regular,
   Info16Regular, Location16Regular, MoreHorizontal16Regular, People16Regular, PersonAdd16Regular,
   Shield16Regular, Sparkle16Regular, TargetArrow16Regular, Warning16Regular,
 } from '@fluentui/react-icons'
@@ -37,30 +38,103 @@ const TAB_ICONS = {
   brief: Sparkle16Regular,
 }
 
-// Dedicated full-width enterprise case workspace with breadcrumb bar, sticky header/actions, vertical rail, and tabs.
+// Restored large enterprise case overlay workspace: dimmed backdrop, fixed header + actions,
+// compact internal navigation, single scrollable workspace, nested-dialog guard & unsaved-changes check.
 export default function CaseDetails({ kase, tab, onTab, onClose, ...rest }) {
-  useEffect(() => {
-    if (!kase) return undefined
-    const onKeyDown = (e) => {
-      if (e.key !== 'Escape') return
-      // Let nested modal dialogs or inputs handle Escape first.
-      if (document.querySelector('[role="dialog"]')) return
-      onClose?.()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [kase, onClose])
+  const t = useT()
+  const [discardForId, setDiscardForId] = useState(null)
+  const editedRef = useRef(false)
+  const wsBodyRef = useRef(null)
+  const kaseId = kase?.id ?? null
+  const discardOpen = Boolean(kaseId) && discardForId === kaseId
 
-  if (!kase) return null
+  useEffect(() => {
+    editedRef.current = false
+  }, [kaseId])
+
+  const hasUnsavedWork = useCallback(() => {
+    if (!editedRef.current || !wsBodyRef.current) return false
+    const fields = [...wsBodyRef.current.querySelectorAll('.case-ws-content textarea, .case-ws-content input[type="file"]')]
+    return fields.some((el) => {
+      if (el.disabled || el.readOnly) return false
+      if (el.closest('.fui-SearchBox, .comm-thread-toolbar, [data-ignore-dirty="true"]')) return false
+      if (el.type === 'file') return Boolean(el.files?.length)
+      return typeof el.value === 'string' && el.value.trim().length > 0
+    })
+  }, [])
+
+  const requestClose = useCallback(() => {
+    if (hasUnsavedWork()) {
+      setDiscardForId(kaseId)
+      return
+    }
+    editedRef.current = false
+    setDiscardForId(null)
+    onClose?.()
+  }, [hasUnsavedWork, kaseId, onClose])
+
+  const confirmDiscard = () => {
+    editedRef.current = false
+    setDiscardForId(null)
+    onClose?.()
+  }
+
+  const handleDialogChange = (_e, d) => {
+    if (d.open) return
+    // Guard against nested child dialogs (Edit, Stage, Archive, Cancel, Evidence preview, Contacts) closing CaseDetails.
+    if (document.querySelectorAll('[role="dialog"]').length > 1) return
+    requestClose()
+  }
+
   return (
-    <section className={`case-details-workspace${tab === 'comms' ? ' is-comms' : ''}`} aria-labelledby="case-ws-title">
-      <CaseDetailsBody kase={kase} tab={tab} onTab={onTab} onClose={onClose} {...rest} />
-    </section>
+    <>
+      <Dialog modalType="modal" open={Boolean(kase)} onOpenChange={handleDialogChange}>
+        <DialogSurface
+          className={`case-details-dialog case-details-workspace${tab === 'comms' ? ' is-comms' : ''}`}
+          aria-labelledby="case-ws-title"
+        >
+          {kase && (
+            <CaseDetailsBody
+              ref={wsBodyRef}
+              kase={kase}
+              tab={tab}
+              onTab={(nextTab) => {
+                editedRef.current = false
+                onTab(nextTab)
+              }}
+              onClose={requestClose}
+              onUserInput={(e) => {
+                if (!e.target?.closest?.('.fui-SearchBox, .comm-thread-toolbar, [data-ignore-dirty="true"]')) {
+                  editedRef.current = true
+                }
+              }}
+              onUserSubmit={() => { editedRef.current = false }}
+              {...rest}
+            />
+          )}
+        </DialogSurface>
+      </Dialog>
+
+      <Dialog open={discardOpen} onOpenChange={(_e, d) => !d.open && setDiscardForId(null)}>
+        <DialogSurface className="comm-modal-sm" aria-labelledby="case-discard-title">
+          <DialogBody>
+            <DialogTitle id="case-discard-title">{t('cases.ws.unsavedTitle')}</DialogTitle>
+            <DialogContent>
+              <p className="small muted pt-m0">{t('cases.ws.unsavedBody')}</p>
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setDiscardForId(null)}>{t('cases.ws.keepEditing')}</Button>
+              <Button appearance="primary" onClick={confirmDiscard}>{t('cases.ws.discardClose')}</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+    </>
   )
 }
 
 export function CaseDetailsBody({
-  kase, tab, onTab, onClose, now, officerName, onMove, onEdit, onArchive, onRestore, onCancel, onReinstate,
+  ref: bodyRef, kase, tab, onTab, onClose, onUserInput, onUserSubmit, now, officerName, onMove, onEdit, onArchive, onRestore, onCancel, onReinstate,
   focusTarget, onClearFocus, detailLoading, ...rest
 }) {
   const t = useT()
@@ -119,17 +193,15 @@ export function CaseDetailsBody({
   }
 
   return (
-    <div className="case-ws">
+    <div ref={bodyRef} className="case-ws" onInputCapture={onUserInput} onChangeCapture={onUserInput} onSubmitCapture={onUserSubmit}>
       <div className="case-ws-topbar">
-        <nav className="case-ws-breadcrumbs" aria-label={t('nav.breadcrumbs')}>
-          <Button appearance="subtle" size="small" icon={<ArrowLeft16Regular />} onClick={onClose} aria-label={t('cases.closeDetails')}>
-            {t('cases.ws.backToList')}
-          </Button>
-          <span className="muted" aria-hidden="true">/</span>
-          <span className="small muted">{t('cases.ws.breadcrumbRoot')}</span>
-          <span className="muted" aria-hidden="true">/</span>
-          <strong className="small">{kase.number}</strong>
-        </nav>
+        <div className="case-ws-top-id">
+          <span className="case-id">{kase.number}</span>
+          <StageBadge stage={stage} />
+          <UrgencyBadge urgency={kase.urgency} />
+          {archived && <Badge appearance="tint" color="subtle">{t('cases.archivedBadge')}</Badge>}
+          {kase.category && <Badge appearance="tint" color="subtle" className="case-ws-category">{kase.category}</Badge>}
+        </div>
         <div className="case-ws-top-actions">
           {isManager && !locked && onEdit && (
             <Button size="small" appearance="secondary" icon={<Edit16Regular />} onClick={() => onEdit(kase)}>{t('cases.ws.edit')}</Button>
@@ -185,28 +257,31 @@ export function CaseDetailsBody({
               </MenuList>
             </MenuPopover>
           </Menu>
+          <Button
+            size="small"
+            appearance="subtle"
+            className="case-ws-close"
+            icon={<Dismiss20Regular />}
+            onClick={onClose}
+            aria-label={t('cases.closeDetails')}
+          >
+            <span className="case-ws-close-label">{t('cases.ws.closeBtn')}</span>
+          </Button>
         </div>
       </div>
 
       <header className="case-ws-header">
         <div className="case-ws-heading">
-          <div className="case-ws-kicker">
-            <span className="case-id">{kase.number}</span>
-            <StageBadge stage={stage} />
-            <UrgencyBadge urgency={kase.urgency} />
-            {archived && <Badge appearance="tint" color="subtle">{t('cases.archivedBadge')}</Badge>}
-            {kase.category && <Badge appearance="tint" color="subtle" className="case-ws-category">{kase.category}</Badge>}
-            <span className="case-ws-due"><Countdown due={kase.deadline} now={now} /></span>
-            {kase.followUpDue && (
-              <span className="small muted">{t('cases.followUpDueLabel')}: {fmtDate(kase.followUpDue, locale)}</span>
-            )}
-            {location && <span className="small muted case-ws-location"><Location16Regular /> {location}</span>}
-          </div>
           <h2 id="case-ws-title" className="case-ws-title">{kase.title}</h2>
           <div className="case-ws-owner">
             <Button appearance="subtle" size="small" icon={<People16Regular />} onClick={() => onTab('history')}>
               {t('cases.ws.assigned')}&nbsp;<strong>{officerName(kase.ownerId)}</strong>
             </Button>
+            {location && <span className="small muted case-ws-location"><Location16Regular /> {location}</span>}
+            <span className="case-ws-due"><Countdown due={kase.deadline} now={now} /></span>
+            {kase.followUpDue && (
+              <span className="small muted">{t('cases.followUpDueLabel')}: {fmtDate(kase.followUpDue, locale)}</span>
+            )}
             {!cancelled && (
               <span className={`case-ws-readiness ${readiness.ready ? 'is-ready' : ''}`}>
                 {readiness.ready ? <Checkmark16Regular /> : <Clock16Regular />} {readyLabel}
@@ -278,59 +353,6 @@ export function CaseDetailsBody({
           />
         </div>
       </div>
-
-      <footer className="case-ws-footer">
-        <div className="case-ws-footer-group">
-          {isManager && !locked && onEdit && (
-            <Button size="small" icon={<Edit16Regular />} onClick={() => onEdit(kase)}>{t('cases.ws.edit')}</Button>
-          )}
-          {!locked && <Button size="small" icon={<ArrowTrending16Regular />} onClick={() => onMove(kase.id)}>{t('cases.move')}</Button>}
-          {isManager && !archived && !cancelled && onArchive && (
-            <Button
-              size="small"
-              icon={<Archive16Regular />}
-              disabled={!archiveCheck.allowed}
-              title={archiveCheck.allowed ? t('cases.archive.button') : archiveCheck.message}
-              onClick={() => onArchive(kase)}
-            >
-              {t('cases.ws.archive')}
-            </Button>
-          )}
-          {isManager && archived && onRestore && (
-            <Button size="small" icon={<ArrowCounterclockwise16Regular />} onClick={() => onRestore(kase)}>
-              {t('cases.ws.restore')}
-            </Button>
-          )}
-          {isManager && cancelled && !archived && onReinstate && (
-            <Button size="small" icon={<ArrowCounterclockwise16Regular />} disabled={!reinstateCheck.allowed} onClick={() => onReinstate(kase)}>
-              {t('cases.ws.reinstateCase')}
-            </Button>
-          )}
-          {isManager && !locked && onCancel && (
-            <Button
-              size="small"
-              icon={<DismissCircle16Regular />}
-              disabled={!cancelCheck.allowed}
-              title={cancelCheck.allowed ? t('cases.cancel.button') : cancelCheck.message}
-              onClick={() => onCancel(kase)}
-            >
-              {t('cases.ws.cancelCase')}
-            </Button>
-          )}
-        </div>
-        <div className="case-ws-footer-group">
-          {primaryAction && (
-            <Button
-              appearance="primary"
-              disabled={primaryAction.disabled}
-              title={primaryAction.title}
-              onClick={primaryAction.onClick}
-            >
-              {primaryAction.label}
-            </Button>
-          )}
-        </div>
-      </footer>
     </div>
   )
 }

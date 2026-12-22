@@ -118,13 +118,13 @@ export function OverviewTab({ kase, now, teams, officerName, whatsappStatus, onT
   return (
     <div className="pt-stack">
       <section className="pt-section pt-ov-rec">
-        <div className="pt-row pt-start">
+        <div className="pt-row pt-start pt-ov-rec-row">
           <div className="pt-ov-rec-copy">
             <span className="pt-ai-meta-label">{t('cases.overview.nextActionLabel')}</span>
             <h4 className="pt-h4 pt-mt2">{recommendedTitle}</h4>
             <p className="pt-fs14 pt-fg2 pt-mt4 pt-m0">{recommendedWhy}</p>
           </div>
-          <div className="pt-inline8">
+          <div className="pt-inline8 pt-ov-rec-actions">
             <Button appearance="primary" size="small" icon={<ArrowRight16Regular />} iconPosition="after" onClick={() => onTab(recommendedTab)}>
               {recommendedCta}
             </Button>
@@ -137,49 +137,12 @@ export function OverviewTab({ kase, now, teams, officerName, whatsappStatus, onT
         </div>
       </section>
 
-      <section className="pt-section">
-        <h4 className="pt-h4 pt-mb12"><Info16Regular /> {t('cases.overview.summaryTitle')}</h4>
-        <div className="pt-ov-meta">
-          <div className="pt-ai-meta-cell">
-            <span className="pt-ai-meta-label">{t('cases.col.officer')} &amp; {t('cases.create.f.team')}</span>
-            <span className="pt-ai-meta-val">{officerName(kase.ownerId)} · {teamName}</span>
-          </div>
-          <div className="pt-ai-meta-cell">
-            <span className="pt-ai-meta-label">{t('cases.col.location')}</span>
-            <span className="pt-ai-meta-val">{location}</span>
-          </div>
-          <div className="pt-ai-meta-cell">
-            <span className="pt-ai-meta-label">{t('cases.col.status')}</span>
-            <span className="pt-inline8 pt-mt2"><StageBadge stage={stage} /><UrgencyBadge urgency={kase.urgency} /></span>
-          </div>
-          <div className="pt-ai-meta-cell">
-            <span className="pt-ai-meta-label">{t('cases.create.f.deadline')}</span>
-            <span className={`pt-ai-meta-val ${deadlineTone === 'overdue' ? 'pt-ai-meta-overdue' : ''}`}>
-              <Countdown due={kase.deadline} now={now} />
-              {kase.deadline && <span className="muted small"> · {fmtSgDate(kase.deadline, locale)}</span>}
-            </span>
-          </div>
-          <div className="pt-ai-meta-cell">
-            <span className="pt-ai-meta-label">{t('cases.create.f.followUp')}</span>
-            <span className="pt-ai-meta-val">{kase.followUpDue ? fmtSgDate(kase.followUpDue, locale) : t('cases.noDeadline')}</span>
-          </div>
-          <div className="pt-ai-meta-cell">
-            <span className="pt-ai-meta-label">{t('cases.create.f.category')}</span>
-            <span className="pt-ai-meta-val">{kase.category || '—'}</span>
-          </div>
-        </div>
-        <div className="pt-box pt-mt8">
-          <span className="pt-ai-meta-label">{t('cases.create.f.description')}</span>
-          <p className="pt-fs14 pt-mt4 pt-m0">{kase.description || t('cases.overview.noDescription')}</p>
-        </div>
-      </section>
-
-      <div className="pt-ai-tiles">
+      <div className="pt-ai-tiles pt-ov-tiles">
         <button type="button" className={`pt-ai-tile${blockers.length ? ' is-alert' : ''}`} onClick={() => onTab('blockers')}>
           <span className="pt-ai-tile-label">{t('cases.d.blockers')}</span>
           <strong className="pt-ai-tile-val">{blockers.length}</strong>
         </button>
-        <button type="button" className={`pt-ai-tile${!readiness.ready ? ' is-alert' : ''}`} onClick={() => onTab('closure')}>
+        <button type="button" className={`pt-ai-tile${!readiness.ready ? ' is-alert' : ' is-ok'}`} onClick={() => onTab('closure')}>
           <span className="pt-ai-tile-label">{t('cases.overview.checkpoints')}</span>
           <strong className="pt-ai-tile-val">{checkpoints.length ? `${doneCheckpoints.length}/${checkpoints.length}` : t('cases.overview.noneSet')}</strong>
         </button>
@@ -197,14 +160,76 @@ export function OverviewTab({ kase, now, teams, officerName, whatsappStatus, onT
         </button>
       </div>
 
-      <div className="pt-grid2">
-        <section className="pt-section">
+      {stage !== 'cancelled' && (
+        <section className={`pt-section pt-ov-readiness ${readiness.ready ? 'is-ready' : ''}`}>
+          <div className="pt-row pt-start">
+            <div className="pt-ov-rec-copy">
+              <div className="pt-inline8">
+                <h4 className="pt-h4">
+                  <Checkmark16Regular /> {t('cases.overview.closureTitle')}
+                </h4>
+                <Badge appearance="tint" color={readiness.ready ? 'success' : 'warning'}>
+                  {readiness.ready ? t('cases.ws.ready') : t('cases.ws.pending', { n: readiness.items.length })}
+                </Badge>
+              </div>
+              {readiness.ready ? (
+                <p className="small pt-fg2 pt-mt4 pt-m0">{t('cases.closure.ready')}</p>
+              ) : (
+                <ul className="pt-ov-readiness-list">
+                  {readiness.items.slice(0, 3).map((item, idx) => (
+                    <li key={idx} className="small pt-fg2">{typeof item === 'string' ? item : item?.label}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <Button appearance="secondary" size="small" onClick={() => onTab('closure')}>
+              {t('cases.overview.openClosure')}
+            </Button>
+          </div>
+        </section>
+      )}
+
+      <section className="pt-section">
+        <h4 className="pt-h4 pt-mb12"><Info16Regular /> {t('cases.overview.summaryTitle')}</h4>
+        <div className="pt-ov-meta">
+          <div className="pt-ai-meta-cell">
+            <span className="pt-ai-meta-label">{t('cases.col.officer')} &amp; {t('cases.create.f.team')}</span>
+            <span className="pt-ai-meta-val">{officerName(kase.ownerId)} · {teamName}</span>
+          </div>
+          <div className="pt-ai-meta-cell">
+            <span className="pt-ai-meta-label">{t('cases.col.location')}</span>
+            <span className="pt-ai-meta-val">{location}</span>
+          </div>
+          <div className="pt-ai-meta-cell">
+            <span className="pt-ai-meta-label">{t('cases.create.f.category')}</span>
+            <span className="pt-ai-meta-val">{kase.category || '—'}</span>
+          </div>
+          <div className="pt-ai-meta-cell">
+            <span className="pt-ai-meta-label">{t('cases.create.f.deadline')}</span>
+            <span className={`pt-ai-meta-val ${deadlineTone === 'overdue' ? 'pt-ai-meta-overdue' : ''}`}>
+              <Countdown due={kase.deadline} now={now} />
+              {kase.deadline && <span className="muted small"> · {fmtSgDate(kase.deadline, locale)}</span>}
+            </span>
+          </div>
+          <div className="pt-ai-meta-cell">
+            <span className="pt-ai-meta-label">{t('cases.create.f.followUp')}</span>
+            <span className="pt-ai-meta-val">{kase.followUpDue ? fmtSgDate(kase.followUpDue, locale) : t('cases.noDeadline')}</span>
+          </div>
+        </div>
+        <div className="pt-box pt-mt8">
+          <span className="pt-ai-meta-label">{t('cases.create.f.description')}</span>
+          <p className="pt-fs14 pt-mt4 pt-m0">{kase.description || t('cases.overview.noDescription')}</p>
+        </div>
+      </section>
+
+      <div className="pt-grid2 pt-ov-updates">
+        <section className="pt-section pt-ov-card">
           <div className="pt-row pt-mb8">
             <h4 className="pt-h4"><TextBulletListLtr16Regular /> {t('cases.overview.latestUpdate')}</h4>
             <Button appearance="subtle" size="small" onClick={() => onTab('timeline')}>{t('cases.d.timeline')}</Button>
           </div>
           {latestNote ? (
-            <div>
+            <div className="pt-ov-card-body">
               <strong className="pt-fs14">{latestNote.title}</strong>
               <p className="pt-fs14 pt-fg2 pt-mt4 pt-m0">{latestNote.summary}</p>
               <span className="small muted">{latestNote.actor || latestNote.source} · {fmtSgDate(latestNote.at, locale)}</span>
@@ -214,12 +239,12 @@ export function OverviewTab({ kase, now, teams, officerName, whatsappStatus, onT
           )}
         </section>
 
-        <section className="pt-section">
+        <section className="pt-section pt-ov-card">
           <div className="pt-row pt-mb8">
             <h4 className="pt-h4"><Chat16Regular /> {t('cases.overview.recentComms')}</h4>
             <Button appearance="subtle" size="small" onClick={() => onTab('comms')}>{t('cases.openComms')}</Button>
           </div>
-          <div className="pt-list6">
+          <div className="pt-list6 pt-ov-card-body">
             <div className="pt-inline8 small">
               <Badge appearance="tint" color={whatsappStatus?.outboundConfigured ? 'success' : 'subtle'}>
                 {whatsappStatus?.outboundConfigured ? t('cases.wa.outboundReady') : t('cases.wa.outboundNotConfigured')}

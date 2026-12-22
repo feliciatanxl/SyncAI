@@ -1,9 +1,10 @@
 import { useCallback, lazy, Suspense, useEffect, useState } from 'react'
-import { Badge, Button, Spinner } from '@fluentui/react-components'
+import { Badge, Button, Skeleton, SkeletonItem, Spinner } from '@fluentui/react-components'
 import {
-  ArrowRight16Regular, BrainCircuit24Regular, BriefcaseSearch20Regular, ChatSparkle20Regular, CalendarLtr20Regular, CalendarLtr24Regular, Grid20Regular, PeopleTeam20Regular,
-  PersonClock24Regular, PersonProhibited24Regular, Settings20Regular,
-  TaskListLtr20Regular, TaskListLtr24Regular, CheckmarkCircle20Filled, Circle20Regular, Clock20Regular, DismissCircle20Regular,
+  ArrowRight16Regular, BrainCircuit24Regular, BriefcaseSearch20Regular, ChatSparkle20Regular, CalendarLtr20Regular, CalendarLtr24Regular,
+  CheckmarkCircle20Filled, CheckmarkCircle24Regular, Circle20Regular, Clock20Regular, Clock24Regular, DismissCircle20Regular,
+  Folder24Regular, Grid20Regular, PauseCircle24Regular, PeopleTeam20Regular, PersonClock24Regular, PersonProhibited24Regular,
+  Settings20Regular, TaskListLtr20Regular, TaskListLtr24Regular, Warning24Regular,
 } from '@fluentui/react-icons'
 import AssistantChat from '../components/AssistantChat.jsx'
 import CaseActionCentre from '../features/cases/CaseActionCentre.jsx'
@@ -14,12 +15,14 @@ import PageHeader from '../components/PageHeader.jsx'
 import PortalShell from '../components/PortalShell.jsx'
 import SettingsPanel from '../components/SettingsPanel.jsx'
 import { clearReturnSection, returnSection } from '../auth/msal.js'
+import { apiRequest } from '../lib/api.js'
 import { useLocale, useT } from '../lib/i18n.js'
 import { memberSections } from '../lib/sections.js'
 import { canUseCaseCentre, caseSummary, visibleCases } from '../features/cases/caseLogic.js'
 import { caseNotifications } from '../features/cases/caseNotifications.js'
 import { caseDataMode, createCaseService } from '../features/cases/caseService.js'
-import { greetingKey, greetingName, useNow } from '../lib/time.js'
+import { visibleDuties } from '../features/planning/planning.js'
+import { SINGAPORE, greetingKey, greetingName, useNow } from '../lib/time.js'
 
 const TeamCalendar = lazy(() => import('../features/planning/TeamCalendar.jsx'))
 
@@ -54,6 +57,11 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
     }
   }
 
+  const openCasesFiltered = useCallback((cardFilter) => {
+    setSection('cases')
+    setCaseLink({ cardFilter, seq: Date.now() + Math.random() })
+  }, [])
+
   return (
     <PortalShell
       userId={me.id}
@@ -73,7 +81,7 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
       account={{ name, email: me.email, photo, tenantId, onSwitchAccount, onSignOut }}
     >
       {current === 'overview' ? (
-        <Overview me={me} name={name} goTo={setSection} getToken={getToken} casesVersion={casesVersion} />
+        <Overview me={me} name={name} goTo={setSection} onOpenCasesFiltered={openCasesFiltered} getToken={getToken} casesVersion={casesVersion} />
       ) : current === 'cases' ? (
         <CaseActionCentre me={me} getToken={getToken} deepLink={caseLink} onCasesChanged={() => setCasesVersion((v) => v + 1)} />
       ) : current === 'tasks' ? (
@@ -95,31 +103,85 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
   )
 }
 
-function Overview({ me, name, goTo, getToken, casesVersion }) {
+const WORKLOAD_KPIS = [
+  { id: 'open', labelKey: 'cases.card.open', icon: Folder24Regular, tone: 'brand' },
+  { id: 'critical', labelKey: 'cases.card.critical', icon: Warning24Regular, tone: 'critical', whenPositive: true },
+  { id: 'overdue', labelKey: 'cases.card.overdue', icon: Clock24Regular, tone: 'warning', whenPositive: true },
+  { id: 'blocked', labelKey: 'cases.card.blocked', icon: PauseCircle24Regular, tone: 'warning', whenPositive: true },
+  { id: 'ready', labelKey: 'cases.card.ready', icon: CheckmarkCircle24Regular, tone: 'success', whenPositive: true },
+]
+
+function singaporeDayRange(refDate) {
+  const sgDay = new Intl.DateTimeFormat('en-CA', { timeZone: SINGAPORE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(refDate)
+  const start = new Date(`${sgDay}T00:00:00+08:00`)
+  const end = new Date(`${sgDay}T23:59:59.999+08:00`)
+  return { start: start.toISOString(), end: end.toISOString() }
+}
+
+function Overview({ me, name, goTo, onOpenCasesFiltered, getToken, casesVersion }) {
   const t = useT()
   const locale = useLocale()
   const now = useNow()
   const active = me.status === 'active'
   const isAdminAccount = me.role === 'admin'
-  const [liveSummary, setLiveSummary] = useState(null)
+  const [summaryState, setSummaryState] = useState({ status: 'idle', summary: null })
+  const [planState, setPlanState] = useState({ status: 'idle', items: [] })
   const mode = caseDataMode()
 
   useEffect(() => {
     if (!active || !canUseCaseCentre(me)) {
-      setLiveSummary(null)
+      setSummaryState({ status: 'idle', summary: null })
       return undefined
     }
     let live = true
+    setSummaryState((prev) => ({ status: prev.summary ? 'ready' : 'loading', summary: prev.summary }))
     createCaseService({ mode, me, getToken }).list().then(
       (data) => {
         if (!live) return
         const mineOrTeam = visibleCases(data.cases ?? [], me, data.managedOfficerIds)
-        setLiveSummary(caseSummary(mineOrTeam, new Date()))
+        setSummaryState({ status: 'ready', summary: caseSummary(mineOrTeam, new Date()) })
       },
-      () => { if (live) setLiveSummary(null) },
+      () => {
+        if (live) setSummaryState((prev) => (prev.summary ? prev : { status: 'error', summary: null }))
+      },
     )
     return () => { live = false }
   }, [active, me, getToken, mode, casesVersion])
+
+  useEffect(() => {
+    if (!active || mode !== 'api' || typeof getToken !== 'function') {
+      setPlanState({ status: 'ready', items: [] })
+      return undefined
+    }
+    const controller = new AbortController()
+    const range = singaporeDayRange(new Date())
+    setPlanState((prev) => ({ status: prev.items.length ? 'ready' : 'loading', items: prev.items }))
+    apiRequest('/planning/calendar?' + new URLSearchParams(range).toString(), { getToken, signal: controller.signal }).then(
+      (data) => {
+        if (controller.signal.aborted) return
+        const mine = visibleDuties(data?.assignments ?? [], { mine: true, userId: me.id, officers: [], category: '' })
+        const protectedDuties = mine.filter((d) => d.status === 'protected')
+        const fixedHistory = data?.fixedHistory ?? []
+        const accepted = data?.accepted ?? []
+        const seen = new Set()
+        const items = [...protectedDuties, ...fixedHistory, ...accepted]
+          .filter((entry) => {
+            if (!entry?.id || !entry?.startAt) return false
+            if (seen.has(entry.id)) return false
+            seen.add(entry.id)
+            return entry.startAt < range.end && (entry.endAt || entry.startAt) > range.start
+          })
+          .sort((a, b) => new Date(a.startAt) - new Date(b.startAt))
+        setPlanState({ status: 'ready', items })
+      },
+      (err) => {
+        if (!controller.signal.aborted && err?.name !== 'AbortError') {
+          setPlanState({ status: 'ready', items: [] })
+        }
+      },
+    )
+    return () => controller.abort()
+  }, [active, me?.id, mode, getToken])
 
   const heroText = active
     ? t('member.hero.active')
@@ -149,61 +211,114 @@ function Overview({ me, name, goTo, getToken, casesVersion }) {
 
       {active ? (
         <div className="member-grid">
-          {canUseCaseCentre(me) && liveSummary && (
-            <section className="panel member-today" aria-labelledby="cases-overview-h">
-              <div className="panel-head">
-                <h2 id="cases-overview-h">{t('member.cases.title')}</h2>
-                <Badge appearance="tint" color="brand">{t('nav.cases')}</Badge>
+          {canUseCaseCentre(me) && (
+            <section className="panel member-workload-panel" aria-labelledby="cases-overview-h">
+              <div className="panel-head member-panel-head">
+                <div>
+                  <h2 id="cases-overview-h">{t('member.cases.title')}</h2>
+                  <p className="muted small">{t('member.cases.subtitle')}</p>
+                </div>
+                <Button appearance="primary" size="small" icon={<ArrowRight16Regular />} iconPosition="after" onClick={() => goTo('cases')}>
+                  {t('member.cases.openCentre')}
+                </Button>
               </div>
-              <p className="muted small">{t('member.cases.subtitle')}</p>
-              <div className="member-cases-summary">
-                <div className="member-cases-metric">
-                  <strong>{liveSummary.open}</strong>
-                  <span>{t('cases.card.open')}</span>
+              {summaryState.status === 'loading' ? (
+                <div className="member-kpi-grid" aria-label={t('member.cases.loading')}>
+                  {WORKLOAD_KPIS.map((k) => (
+                    <Skeleton key={k.id} className="member-kpi-skeleton">
+                      <SkeletonItem style={{ height: 76, borderRadius: 10 }} />
+                    </Skeleton>
+                  ))}
                 </div>
-                <div className={`member-cases-metric${liveSummary.critical > 0 ? ' is-critical' : ''}`}>
-                  <strong>{liveSummary.critical}</strong>
-                  <span>{t('cases.card.critical')}</span>
+              ) : summaryState.status === 'error' ? (
+                <p className="muted small">{t('member.cases.error')}</p>
+              ) : summaryState.summary && (
+                <div className="member-kpi-grid" role="group" aria-label={t('member.cases.title')}>
+                  {WORKLOAD_KPIS.map(({ id, labelKey, icon: Icon, tone, whenPositive }) => {
+                    const value = summaryState.summary[id] ?? 0
+                    const label = t(labelKey)
+                    const activeTone = whenPositive ? (value > 0 ? `tone-${tone}` : 'tone-muted') : `tone-${tone}`
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`member-kpi-card ${activeTone}`}
+                        aria-label={t('member.cases.kpiAction', { label, n: value })}
+                        onClick={() => onOpenCasesFiltered(id)}
+                      >
+                        <span className="member-kpi-icon" aria-hidden="true">
+                          <Icon />
+                        </span>
+                        <span className="member-kpi-body">
+                          <strong className="member-kpi-value">{value}</strong>
+                          <span className="member-kpi-label">{label}</span>
+                        </span>
+                      </button>
+                    )
+                  })}
                 </div>
-                <div className={`member-cases-metric${liveSummary.overdue > 0 ? ' is-warn' : ''}`}>
-                  <strong>{liveSummary.overdue}</strong>
-                  <span>{t('cases.card.overdue')}</span>
-                </div>
-                <div className={`member-cases-metric${liveSummary.blocked > 0 ? ' is-warn' : ''}`}>
-                  <strong>{liveSummary.blocked}</strong>
-                  <span>{t('cases.card.blocked')}</span>
-                </div>
-                <div className="member-cases-metric">
-                  <strong>{liveSummary.ready}</strong>
-                  <span>{t('cases.card.ready')}</span>
-                </div>
-              </div>
-              <Button appearance="primary" icon={<ArrowRight16Regular />} iconPosition="after" onClick={() => goTo('cases')}>
-                {t('member.cases.openCentre')}
-              </Button>
+              )}
             </section>
           )}
 
-          <section className="panel member-today" aria-labelledby="today-h">
-            <div className="panel-head">
-              <h2 id="today-h">{t('member.today.title')}</h2>
-              <Badge appearance="tint" color="brand">{t('member.soon')}</Badge>
+          <section className="panel member-plan-panel" aria-labelledby="today-h">
+            <div className="panel-head member-panel-head">
+              <div>
+                <h2 id="today-h">{t('member.today.title')}</h2>
+                <p className="muted small">
+                  {planState.items.length === 1
+                    ? t('member.today.countOne')
+                    : planState.items.length > 1
+                      ? t('member.today.countMany', { n: planState.items.length })
+                      : t('member.today.liveBadge')}
+                </p>
+              </div>
+              <Badge appearance="tint" color={planState.items.length > 0 ? 'success' : 'brand'}>
+                {t('nav.plan')}
+              </Badge>
             </div>
-            {/* Illustration of a day plan's shape only: placeholder bars in the priority colours, no made-up tasks. */}
-            <div className="plan-preview" aria-hidden="true">
-              {['safety', 'deadline', 'service', 'admin'].map((kind) => (
-                <div key={kind} className={`plan-row ${kind}`}>
-                  <span className="plan-time" />
-                  <span className="plan-bar" />
-                  <span className="plan-tag" />
+            {planState.status === 'loading' ? (
+              <div className="member-plan-loading">
+                <Skeleton><SkeletonItem style={{ height: 52, borderRadius: 8 }} /></Skeleton>
+                <Skeleton><SkeletonItem style={{ height: 52, borderRadius: 8 }} /></Skeleton>
+              </div>
+            ) : planState.items.length > 0 ? (
+              <ul className="member-plan-list">
+                {planState.items.slice(0, 4).map((item) => {
+                  const startStr = new Date(item.startAt).toLocaleTimeString(locale, { timeZone: SINGAPORE, hour: 'numeric', minute: '2-digit' })
+                  const endStr = item.endAt
+                    ? new Date(item.endAt).toLocaleTimeString(locale, { timeZone: SINGAPORE, hour: 'numeric', minute: '2-digit' })
+                    : null
+                  return (
+                    <li key={item.id} className="member-plan-item">
+                      <span className="member-plan-time">{endStr ? `${startStr} – ${endStr}` : startStr}</span>
+                      <span className="member-plan-title">{item.title || t('member.today.duty')}</span>
+                      <Badge appearance="tint" color={item.status === 'protected' ? 'brand' : 'success'} size="small">
+                        {item.status === 'protected' ? t('member.today.protected') : t('member.today.duty')}
+                      </Badge>
+                    </li>
+                  )
+                })}
+                {planState.items.length > 4 && (
+                  <li className="muted small member-plan-more">
+                    {t('member.today.moreItems', { n: planState.items.length - 4 })}
+                  </li>
+                )}
+              </ul>
+            ) : (
+              <div className="today-note member-plan-empty">
+                <CalendarLtr24Regular aria-hidden="true" />
+                <div>
+                  <strong>{t('member.today.noneToday')}</strong>
+                  <p className="muted small">{t('member.today.noneTodayHint')}</p>
                 </div>
-              ))}
+              </div>
+            )}
+            <div className="member-plan-footer">
+              <Button appearance="secondary" icon={<ArrowRight16Regular />} iconPosition="after" onClick={() => goTo('plan')}>
+                {t('member.today.openPlan')}
+              </Button>
             </div>
-            <div className="today-note">
-              <CalendarLtr24Regular />
-              <p><strong>{t('member.today.empty')}</strong><br /><span className="muted">{t('member.plan.text')}</span></p>
-            </div>
-            <Button icon={<ArrowRight16Regular />} iconPosition="after" onClick={() => goTo('plan')}>{t('nav.plan')}</Button>
           </section>
 
           <RoleOverviewCard me={me} onViewTeam={() => goTo('team')} />

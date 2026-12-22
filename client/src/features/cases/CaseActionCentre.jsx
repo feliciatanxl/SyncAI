@@ -84,6 +84,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
   const detailSeqRef = useRef(0)
   const listInFlightRef = useRef(false)
   const openIdRef = useRef(null)
+  const lastTriggerRef = useRef(null)
   const archiveModeRef = useRef(archiveMode)
   archiveModeRef.current = archiveMode
   const lastFingerprintRef = useRef(null)
@@ -214,14 +215,21 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
     }
   }, [me, archiveMode, error, load, hydrateCase])
 
-  // Open deep-linked case/tab triggered from actionable in-app notifications.
+  // Open deep-linked case/tab from notifications or filtered KPI cards from Live Case Workload dashboard.
   useEffect(() => {
-    if (!deepLink?.caseId) return
-    setArchiveMode('active')
-    setFocusTarget(null)
-    setTab(deepLink.tab || 'overview')
-    setOpenId(deepLink.caseId)
-    hydrateCase(deepLink.caseId)
+    if (!deepLink) return
+    if (deepLink.caseId) {
+      setArchiveMode('active')
+      setFocusTarget(null)
+      setTab(deepLink.tab || 'overview')
+      setOpenId(deepLink.caseId)
+      hydrateCase(deepLink.caseId)
+    } else if (deepLink.cardFilter) {
+      setArchiveMode('active')
+      setOpenId(null)
+      setFocusTarget(null)
+      setFilters({ ...EMPTY_FILTERS, card: deepLink.cardFilter })
+    }
   }, [deepLink, hydrateCase])
 
   // Stable action bindings: identity depends ONLY on `service` so 15s clock ticks or parent state never trigger child refetch loops.
@@ -450,11 +458,25 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
   }
 
   const openCase = (id, startTab = 'overview', target = null) => {
+    if (typeof document !== 'undefined' && document.activeElement && document.activeElement !== document.body && !document.activeElement.closest('.case-details-workspace')) {
+      lastTriggerRef.current = document.activeElement
+    }
     setFocusTarget(target)
     setTab(startTab)
     setOpenId(id)
     const cachedSummary = [...cases, ...activeSource].find((c) => c.id === id)
     if (cachedSummary?.detailHydrated === false) hydrateCase(id)
+  }
+  const closeCase = () => {
+    setOpenId(null)
+    setFocusTarget(null)
+    const trigger = lastTriggerRef.current
+    lastTriggerRef.current = null
+    if (trigger && trigger.isConnected && typeof trigger.focus === 'function') {
+      requestAnimationFrame(() => {
+        if (trigger.isConnected) trigger.focus()
+      })
+    }
   }
   const actOnFinding = (f) => {
     openCase(f.caseId, outcomeTab(f), { type: f.record?.type, id: f.record?.id, ruleId: f.ruleId, findingId: f.id })
@@ -547,203 +569,214 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
   return (
     <>
       {header}
-      {opened ? (
-        <CaseDetails
-          kase={opened}
-          detailLoading={detailLoadingId === openId}
-          tab={tab}
-          onTab={(nextTab) => { setFocusTarget(null); setTab(nextTab) }}
-          onClose={() => { setOpenId(null); setFocusTarget(null) }}
-          me={me}
-          now={now}
-          officers={data.officers}
-          reassignableOfficers={data.reassignableOfficers}
-          teams={data.teams ?? []}
-          categories={data.categories ?? []}
-          integrations={data.integrations}
-          whatsappStatus={data.whatsappStatus}
-          officerName={officerName}
-          actions={actions}
-          onMove={startMove}
-          onEdit={actions.update ? (c) => setEditId(c.id) : undefined}
-          onArchive={actions.archive ? (c) => setArchivePrompt({ kase: c, mode: 'archive' }) : undefined}
-          onRestore={actions.restore ? (c) => setArchivePrompt({ kase: c, mode: 'restore' }) : undefined}
-          onCancel={actions.cancel ? (c) => setArchivePrompt({ kase: c, mode: 'cancel' }) : undefined}
-          onReinstate={actions.reinstate ? (c) => setArchivePrompt({ kase: c, mode: 'reinstate' }) : undefined}
-          focusTarget={focusTarget}
-          onClearFocus={() => setFocusTarget(null)}
-        />
-      ) : (
-        <>
-          <div className="case-summary" role="group" aria-label={t('cases.summary')}>
-            {CARDS.map((id) => (
-              <button
-                key={id}
-                type="button"
-                className={`case-stat case-stat-${id}`}
-                aria-pressed={archiveMode === 'active' && filters.card === id}
-                onClick={() => {
-                  setArchiveMode('active')
-                  setFilters((f) => ({ ...f, quick: 'all', card: archiveMode !== 'active' || f.card !== id ? id : '' }))
-                }}
-              >
-                <span className="case-stat-icon" aria-hidden="true">{CARD_ICONS[id]}</span>
-                <span className="case-stat-text">
-                  <strong>{summary[id] ?? 0}</strong>
-                  <span>{t(`cases.card.${id}`)}</span>
-                </span>
-              </button>
-            ))}
-          </div>
+      <div className="case-summary" role="group" aria-label={t('cases.summary')}>
+        {CARDS.map((id) => (
+          <button
+            key={id}
+            type="button"
+            className={`case-stat case-stat-${id}`}
+            aria-pressed={archiveMode === 'active' && filters.card === id}
+            onClick={() => {
+              setArchiveMode('active')
+              setFilters((f) => ({ ...f, quick: 'all', card: archiveMode !== 'active' || f.card !== id ? id : '' }))
+            }}
+          >
+            <span className="case-stat-icon" aria-hidden="true">{CARD_ICONS[id]}</span>
+            <span className="case-stat-text">
+              <strong>{summary[id] ?? 0}</strong>
+              <span>{t(`cases.card.${id}`)}</span>
+            </span>
+          </button>
+        ))}
+      </div>
 
-          {unmatchedCount > 0 && (
-            <MessageBar intent="warning" className="case-unmatched-bar">
-              <MessageBarBody>
-                <MessageBarTitle>{t('cases.wa.unmatchedTitle', { n: unmatchedCount })}</MessageBarTitle>
-                {t('cases.wa.unmatchedLead')}
-              </MessageBarBody>
-              <Button size="small" appearance="primary" icon={<Chat16Regular />} onClick={openUnmatchedDrawer}>
-                {t('cases.wa.unmatchedReview')}
-              </Button>
-            </MessageBar>
-          )}
-
-          <div className="case-attention-grid">
-            <NextUp cases={byPriority(activeSource, now)} now={now} officerName={officerName} onStart={openCase} />
-            <FollowUpRadar findings={findings} now={now} onOpen={(id) => openCase(id)} onAct={actOnFinding} />
-          </div>
-
-          <section id="operational" className="panel case-list-panel" aria-labelledby="cases-h">
-            <div className="panel-head">
-              <div>
-                <h2 id="cases-h">{t('cases.list.title')}</h2>
-                <p className="muted small case-count" aria-live="polite">
-                  <span className="case-live-dot" aria-hidden="true" />
-                  {t('cases.showing', { n: shown.length, total: cases.length })}
-                  {lastRefreshedAt && ` · ${t('cases.lastRefreshed', {
-                    time: lastRefreshedAt.toLocaleTimeString(locale, { timeZone: SINGAPORE, hour: '2-digit', minute: '2-digit' }),
-                  })}`}
-                </p>
-              </div>
-              <div className="case-view-controls">
-                <TabList
-                  selectedValue={archiveMode}
-                  onTabSelect={(_e, d) => { setFilters(EMPTY_FILTERS); setOpenId(null); setFocusTarget(null); setArchiveMode(d.value) }}
-                  appearance="subtle"
-                  size="small"
-                  aria-label={t('cases.viewActive')}
-                >
-                  <Tab value="active">{t('cases.viewActive')}</Tab>
-                  <Tab value="cancelled">{t('cases.viewCancelled', { n: cancelledCount })}</Tab>
-                  <Tab value="archived">{t('cases.viewArchived', { n: archivedCount })}</Tab>
-                </TabList>
-                <span className="case-controls-sep" aria-hidden="true" />
-                {archiveMode === 'active' && (
-                  <TabList
-                    selectedValue={view}
-                    onTabSelect={(_e, d) => setView(d.value)}
-                    appearance="subtle"
-                    size="small"
-                    className="case-view-switch"
-                    aria-label={t('cases.viewMode')}
-                  >
-                    <Tab value="list" icon={<TextBulletListLtr20Regular />}>{t('cases.viewList')}</Tab>
-                    <Tab value="board" icon={<Board20Regular />}>{t('cases.viewBoard')}</Tab>
-                  </TabList>
-                )}
-                {createButton && <><span className="case-controls-sep" aria-hidden="true" />{createButton}</>}
-              </div>
+      {unmatchedCount > 0 && (
+        <div className="case-unmatched-banner" role="region" aria-label={t('cases.wa.unmatchedReview')}>
+          <div className="case-unmatched-banner-main">
+            <span className="case-unmatched-icon" aria-hidden="true">
+              <Warning24Regular />
+            </span>
+            <div className="case-unmatched-copy">
+              <strong className="case-unmatched-title">
+                {unmatchedCount === 1
+                  ? t('cases.wa.unmatchedTitleOne')
+                  : t('cases.wa.unmatchedTitle', { n: unmatchedCount })}
+              </strong>
+              <p className="case-unmatched-desc">{t('cases.wa.unmatchedLead')}</p>
             </div>
-
-            <div className="case-filters case-toolbar">
-              <SearchBox value={filters.q} onChange={setFilter('q')} placeholder={t('cases.search')} aria-label={t('cases.search')} />
-              <Select value={filters.estate} onChange={setFilter('estate')} aria-label={t('cases.estate')}>
-                <option value="">{t('cases.allEstates')}</option>
-                {estates.map((e) => <option key={e} value={e}>{e}</option>)}
-              </Select>
-              <Select value={filters.block} onChange={setFilter('block')} aria-label={t('cases.create.f.block')} disabled={blocks.length === 0}>
-                <option value="">{t('cases.allBlocks')}</option>
-                {blocks.map((b) => <option key={b} value={b}>{b}</option>)}
-              </Select>
-              {(data.teams?.length ?? 0) > 1 && (
-                <Select value={filters.teamId} onChange={setFilter('teamId')} aria-label={t('cases.filter.team')}>
-                  <option value="">{t('cases.allTeams')}</option>
-                  {data.teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
-                </Select>
-              )}
-              {me.role === 'manager' && (data.officers?.length ?? 0) > 1 && (
-                <Select value={filters.ownerId} onChange={setFilter('ownerId')} aria-label={t('cases.filter.officer')}>
-                  <option value="">{t('cases.allOfficers')}</option>
-                  {data.officers.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-                </Select>
-              )}
-              <Select value={filters.urgency} onChange={setFilter('urgency')} aria-label={t('cases.col.urgency')}>
-                <option value="">{t('cases.allUrgencies')}</option>
-                {URGENCIES.map((u) => <option key={u} value={u}>{t(`cases.urgency.${u}`)}</option>)}
-              </Select>
-              {archiveMode === 'active' && (
-                <Select value={filters.stage} onChange={setFilter('stage')} aria-label={t('cases.col.stage')}>
-                  <option value="">{t('cases.allStages')}</option>
-                  {STAGES.filter((s) => s !== 'cancelled').map((s) => <option key={s} value={s}>{t(`cases.stage.${s}`)}</option>)}
-                </Select>
-              )}
-              <Select
-                value={filters.card ? 'all' : filters.quick}
-                onChange={(_e, d) => applyQuick(d.value)}
-                aria-label={t('cases.quick.label')}
-              >
-                {QUICK_FILTERS.map((qk) => {
-                  const countTag = qk === 'overdue' ? shift.overdue
-                    : qk === 'dueSoon' ? shift.dueSoon
-                      : qk === 'blocked' ? summary.blocked
-                        : qk === 'ready' ? summary.ready
-                          : qk === 'unreadComms' ? unreadCommsCount
-                            : null
-                  const label = qk === 'all' ? t('cases.quick.label') : t(`cases.quick.${qk}`)
-                  return (
-                    <option key={qk} value={qk}>
-                      {countTag !== null ? `${label} (${countTag})` : label}
-                    </option>
-                  )
-                })}
-              </Select>
-              <Select
-                value={sortBy}
-                onChange={(_e, d) => { setSortBy(d.value); setSortDir(d.value === 'followUps' ? 'desc' : 'asc') }}
-                aria-label={t('cases.sortByLabel')}
-              >
-                <option value="priority">{t('cases.sort.priority')}</option>
-                <option value="deadline">{t('cases.sort.deadline')}</option>
-                <option value="urgency">{t('cases.sort.urgency')}</option>
-                <option value="followUps">{t('cases.sort.followUps')}</option>
-                <option value="number">{t('cases.sort.number')}</option>
-              </Select>
-              {filtered && (
-                <Button appearance="subtle" icon={<Dismiss16Regular />} onClick={() => { setFilters(EMPTY_FILTERS); setSortBy('priority') }}>
-                  {t('cases.clear')}
-                </Button>
-              )}
-            </div>
-
-            {dropError && (
-              <MessageBar intent="error" className="case-stage-check">
-                <MessageBarBody>{dropError}</MessageBarBody>
-              </MessageBar>
-            )}
-            {cases.length === 0 ? (
-              <p className="empty">
-                {archiveMode === 'archived'
-                  ? t('cases.archivedEmpty')
-                  : archiveMode === 'cancelled'
-                    ? t('cases.cancelledEmpty')
-                    : `${t('cases.empty')} ${!canCreate && actions.create ? t('cases.create.noTeams') : ''}`.trim()}
-              </p>
-            )
-              : shown.length === 0 ? <p className="empty">{t('cases.noMatch')}</p>
-                : (archiveMode !== 'active' || view === 'list') ? <CaseTable {...viewProps} /> : <CaseBoard {...viewProps} />}
-          </section>
-        </>
+          </div>
+          <Button
+            size="medium"
+            appearance="primary"
+            className="case-unmatched-cta"
+            icon={<Chat16Regular />}
+            onClick={openUnmatchedDrawer}
+          >
+            {t('cases.wa.unmatchedReview')}
+          </Button>
+        </div>
       )}
+
+      <div className="case-attention-grid">
+        <NextUp cases={byPriority(activeSource, now)} now={now} officerName={officerName} onStart={openCase} />
+        <FollowUpRadar findings={findings} now={now} onOpen={(id) => openCase(id)} onAct={actOnFinding} />
+      </div>
+
+      <section id="operational" className="panel case-list-panel" aria-labelledby="cases-h">
+        <div className="panel-head">
+          <div>
+            <h2 id="cases-h">{t('cases.list.title')}</h2>
+            <p className="muted small case-count" aria-live="polite">
+              <span className="case-live-dot" aria-hidden="true" />
+              {t('cases.showing', { n: shown.length, total: cases.length })}
+              {lastRefreshedAt && ` · ${t('cases.lastRefreshed', {
+                time: lastRefreshedAt.toLocaleTimeString(locale, { timeZone: SINGAPORE, hour: '2-digit', minute: '2-digit' }),
+              })}`}
+            </p>
+          </div>
+          <div className="case-view-controls">
+            <TabList
+              selectedValue={archiveMode}
+              onTabSelect={(_e, d) => { setFilters(EMPTY_FILTERS); setOpenId(null); setFocusTarget(null); setArchiveMode(d.value) }}
+              appearance="subtle"
+              size="small"
+              aria-label={t('cases.viewActive')}
+            >
+              <Tab value="active">{t('cases.viewActive')}</Tab>
+              <Tab value="cancelled">{t('cases.viewCancelled', { n: cancelledCount })}</Tab>
+              <Tab value="archived">{t('cases.viewArchived', { n: archivedCount })}</Tab>
+            </TabList>
+            <span className="case-controls-sep" aria-hidden="true" />
+            {archiveMode === 'active' && (
+              <TabList
+                selectedValue={view}
+                onTabSelect={(_e, d) => setView(d.value)}
+                appearance="subtle"
+                size="small"
+                className="case-view-switch"
+                aria-label={t('cases.viewMode')}
+              >
+                <Tab value="list" icon={<TextBulletListLtr20Regular />}>{t('cases.viewList')}</Tab>
+                <Tab value="board" icon={<Board20Regular />}>{t('cases.viewBoard')}</Tab>
+              </TabList>
+            )}
+            {createButton && <><span className="case-controls-sep" aria-hidden="true" />{createButton}</>}
+          </div>
+        </div>
+
+        <div className="case-filters case-toolbar">
+          <SearchBox value={filters.q} onChange={setFilter('q')} placeholder={t('cases.search')} aria-label={t('cases.search')} />
+          <Select value={filters.estate} onChange={setFilter('estate')} aria-label={t('cases.estate')}>
+            <option value="">{t('cases.allEstates')}</option>
+            {estates.map((e) => <option key={e} value={e}>{e}</option>)}
+          </Select>
+          <Select value={filters.block} onChange={setFilter('block')} aria-label={t('cases.create.f.block')} disabled={blocks.length === 0}>
+            <option value="">{t('cases.allBlocks')}</option>
+            {blocks.map((b) => <option key={b} value={b}>{b}</option>)}
+          </Select>
+          {(data.teams?.length ?? 0) > 1 && (
+            <Select value={filters.teamId} onChange={setFilter('teamId')} aria-label={t('cases.filter.team')}>
+              <option value="">{t('cases.allTeams')}</option>
+              {data.teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+            </Select>
+          )}
+          {me.role === 'manager' && (data.officers?.length ?? 0) > 1 && (
+            <Select value={filters.ownerId} onChange={setFilter('ownerId')} aria-label={t('cases.filter.officer')}>
+              <option value="">{t('cases.allOfficers')}</option>
+              {data.officers.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+            </Select>
+          )}
+          <Select value={filters.urgency} onChange={setFilter('urgency')} aria-label={t('cases.col.urgency')}>
+            <option value="">{t('cases.allUrgencies')}</option>
+            {URGENCIES.map((u) => <option key={u} value={u}>{t(`cases.urgency.${u}`)}</option>)}
+          </Select>
+          {archiveMode === 'active' && (
+            <Select value={filters.stage} onChange={setFilter('stage')} aria-label={t('cases.col.stage')}>
+              <option value="">{t('cases.allStages')}</option>
+              {STAGES.filter((s) => s !== 'cancelled').map((s) => <option key={s} value={s}>{t(`cases.stage.${s}`)}</option>)}
+            </Select>
+          )}
+          <Select
+            value={filters.card ? 'all' : filters.quick}
+            onChange={(_e, d) => applyQuick(d.value)}
+            aria-label={t('cases.quick.label')}
+          >
+            {QUICK_FILTERS.map((qk) => {
+              const countTag = qk === 'overdue' ? shift.overdue
+                : qk === 'dueSoon' ? shift.dueSoon
+                  : qk === 'blocked' ? summary.blocked
+                    : qk === 'ready' ? summary.ready
+                      : qk === 'unreadComms' ? unreadCommsCount
+                        : null
+              const label = qk === 'all' ? t('cases.quick.label') : t(`cases.quick.${qk}`)
+              return (
+                <option key={qk} value={qk}>
+                  {countTag !== null ? `${label} (${countTag})` : label}
+                </option>
+              )
+            })}
+          </Select>
+          <Select
+            value={sortBy}
+            onChange={(_e, d) => { setSortBy(d.value); setSortDir(d.value === 'followUps' ? 'desc' : 'asc') }}
+            aria-label={t('cases.sortByLabel')}
+          >
+            <option value="priority">{t('cases.sort.priority')}</option>
+            <option value="deadline">{t('cases.sort.deadline')}</option>
+            <option value="urgency">{t('cases.sort.urgency')}</option>
+            <option value="followUps">{t('cases.sort.followUps')}</option>
+            <option value="number">{t('cases.sort.number')}</option>
+          </Select>
+          {filtered && (
+            <Button appearance="subtle" icon={<Dismiss16Regular />} onClick={() => { setFilters(EMPTY_FILTERS); setSortBy('priority') }}>
+              {t('cases.clear')}
+            </Button>
+          )}
+        </div>
+
+        {dropError && (
+          <MessageBar intent="error" className="case-stage-check">
+            <MessageBarBody>{dropError}</MessageBarBody>
+          </MessageBar>
+        )}
+        {cases.length === 0 ? (
+          <p className="empty">
+            {archiveMode === 'archived'
+              ? t('cases.archivedEmpty')
+              : archiveMode === 'cancelled'
+                ? t('cases.cancelledEmpty')
+                : `${t('cases.empty')} ${!canCreate && actions.create ? t('cases.create.noTeams') : ''}`.trim()}
+          </p>
+        )
+          : shown.length === 0 ? <p className="empty">{t('cases.noMatch')}</p>
+            : (archiveMode !== 'active' || view === 'list') ? <CaseTable {...viewProps} /> : <CaseBoard {...viewProps} />}
+      </section>
+
+      <CaseDetails
+        kase={opened}
+        detailLoading={detailLoadingId === openId}
+        tab={tab}
+        onTab={(nextTab) => { setFocusTarget(null); setTab(nextTab) }}
+        onClose={closeCase}
+        me={me}
+        now={now}
+        officers={data.officers}
+        reassignableOfficers={data.reassignableOfficers}
+        teams={data.teams ?? []}
+        categories={data.categories ?? []}
+        integrations={data.integrations}
+        whatsappStatus={data.whatsappStatus}
+        officerName={officerName}
+        actions={actions}
+        onMove={startMove}
+        onEdit={actions.update ? (c) => setEditId(c.id) : undefined}
+        onArchive={actions.archive ? (c) => setArchivePrompt({ kase: c, mode: 'archive' }) : undefined}
+        onRestore={actions.restore ? (c) => setArchivePrompt({ kase: c, mode: 'restore' }) : undefined}
+        onCancel={actions.cancel ? (c) => setArchivePrompt({ kase: c, mode: 'cancel' }) : undefined}
+        onReinstate={actions.reinstate ? (c) => setArchivePrompt({ kase: c, mode: 'reinstate' }) : undefined}
+        focusTarget={focusTarget}
+        onClearFocus={() => setFocusTarget(null)}
+      />
       {canCreate && (
         <CreateCaseDialog
           open={creating} teams={data.teams} categories={data.categories ?? []} onCreate={actions.create}
