@@ -1,4 +1,5 @@
-import { freeIntervals, overlaps } from './planningAvailability.js'
+import { committedMinutes, freeIntervals, overlaps } from './planningAvailability.js'
+import { commitmentConflicts } from './planningBooking.js'
 import { outlookAvailabilityMessage } from './planningOutlook.js'
 import { travelLayout } from './planningTravel.js'
 import { allocateSegments } from './scheduleSegments.js'
@@ -23,11 +24,8 @@ export function scheduleRange({ date, mode } = {}) {
 }
 
 function capacity(day, commitments, now) {
-  const midnight = Date.parse(day.date + 'T00:00:00+08:00')
-  const fullDay = { start: midnight, end: midnight + DAY }
-  const workload = commitments.filter(({ kind }) => kind !== 'exception' && kind !== 'lunch')
   const minutes = (windows) => Math.floor(windows.reduce((sum, slot) => sum + slot.end - slot.start, 0) / MINUTE)
-  const protectedMinutes = 1440 - minutes(freeIntervals(fullDay, workload))
+  const protectedMinutes = committedMinutes(day.date, commitments)
   const slots = day.confirmedFree.map((slot) => ({ ...slot, start: Math.max(slot.start, now) })).filter((slot) => slot.start < slot.end)
   const availableMinutes = Math.max(0, Math.min(minutes(slots), day.maxMinutes - protectedMinutes))
   return { ...day, slots, protectedMinutes, availableMinutes, remainingMinutes: availableMinutes }
@@ -45,7 +43,8 @@ function layout(day, entries, availability, now) {
 function fit(day, bounds, task, entries, availability, now, travelBlocked) {
   const duration = task.durationMinutes * MINUTE
   const work = onDay(day, entries)
-  const findTravel = task.fieldVisit && (work.some(({ fieldVisit }) => fieldVisit) || availability.visits?.length)
+  // Every field visit needs its travel buffer before it, even as the day's only visit (Phase 3D.2 Batch 4A).
+  const findTravel = task.fieldVisit
   const existing = layout(day, work, availability, now)
   const slots = findTravel ? day.slots : day.slots.flatMap((window) => freeIntervals(window, existing.blocks ?? []))
   if (!findTravel && task.durationMinutes + (existing.minutes ?? 0) > day.remainingMinutes) {
@@ -150,7 +149,6 @@ export function generateSchedule({ tasks, availability, range, now = Date.now() 
 }
 
 function summarize(ordered, entries, days, availability, range, now, edited = false, travelBlocked = new Set()) {
-  const commitments = availability.commitments
   const scheduled = new Map()
   for (const { assignmentId, durationMinutes } of entries) {
     scheduled.set(assignmentId, (scheduled.get(assignmentId) ?? 0) + durationMinutes)
@@ -159,14 +157,11 @@ function summarize(ordered, entries, days, availability, range, now, edited = fa
   if (availability.outlookStatus !== 'confirmed') warnings.push(outlookAvailabilityMessage(availability.outlookIssue))
   if (!days.length) warnings.push('There are no working hours in this period. Select another date or update your schedule preferences.')
   if (!ordered.length) warnings.push('There are no outstanding duties to schedule.')
-  if (commitments.some((block, i) => commitments.slice(i + 1).some((other) => overlaps(block, other)))) {
-    warnings.push('Existing protected commitments overlap. Review them in your calendar. Both remain protected.')
-  }
-  if (days.some((day) => day.protectedMinutes > day.maxMinutes)) warnings.push('Protected commitments already exceed a daily workload limit.')
+  // Existing commitments that no longer fit, each named with its day, time, constraint and resolution (Phase 3D.2
+  // Sub-batch 4B, replacing three generic warnings). They stay in place: nothing here moves or removes them.
+  const conflicts = commitmentConflicts({ availability, now })
+  warnings.push(...conflicts.map(({ message, resolution }) => resolution ? message + ' ' + resolution : message))
   const layouts = days.map((day) => layout(day, onDay(day, entries), availability, now))
-  if (layouts.some(({ protectedConflict }) => protectedConflict)) {
-    warnings.push('Some protected field visits have insufficient travel time. Review those appointments with your manager.')
-  }
   const allTravel = layouts.flatMap(({ blocks = [] }) => blocks.map(({ start, end, ...block }) => block))
   const travelMinutes = allTravel.reduce((sum, block) => sum + block.durationMinutes, 0)
   const unscheduled = ordered.filter((task) => (scheduled.get(task.id) ?? 0) < task.durationMinutes).map((task) => ({
@@ -203,7 +198,7 @@ function summarize(ordered, entries, days, availability, range, now, edited = fa
       remainingMinutes: days.reduce((sum, day, index) => sum + Math.max(0, day.remainingMinutes - (layouts[index].minutes ?? 0)), 0),
       protectedMinutes: total('protectedMinutes'),
       ...(travelMinutes > 0 && { travelMinutes, fixedTravel: allTravel.filter(({ assignmentId }) => assignmentId === null) }),
-      outlookStatus: availability.outlookStatus, warnings, unscheduled,
+      outlookStatus: availability.outlookStatus, warnings, conflicts, unscheduled,
     },
   }
 }

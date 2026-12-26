@@ -4,8 +4,9 @@ import {
 } from '@fluentui/react-components'
 import { EffortDetails, ProgressHistory } from './DutyProgress.jsx'
 import { DutyAdvice } from './PlanningAdvice.jsx'
+import { BlockConflicts } from './PlanningConflicts.jsx'
 
-export default function DutyDetails({ duty, priorityFactors, formatTime, onClose, onEdit, onCancel, onPlace, onRecord, advice }) {
+export default function DutyDetails({ duty, priorityFactors, formatTime, onClose, onEdit, onCancel, onPlace, onRecord, advice, conflicts, outlook, guidance }) {
   const [confirmation, setConfirmation] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -56,7 +57,9 @@ export default function DutyDetails({ duty, priorityFactors, formatTime, onClose
                 <div className="planning-detail-pair" key={key}><dt>{label}</dt><dd>{duty.factors[key]}</dd></div>
               ))}
               {duty.remarks && <><dt>Remarks</dt><dd>{duty.remarks}</dd></>}
+              {outlook && <><dt>Outlook</dt><dd>{outlook}</dd></>}
             </dl>
+            <BlockConflicts conflicts={conflicts} guidance={guidance} />
             <ProgressHistory history={duty.progressHistory} formatTime={formatTime} />
             {advice && <DutyAdvice id={duty.id} {...advice} />}
             {confirmation && <p>Cancel this assignment? It will be removed from the active calendar or backlog.</p>}
@@ -64,8 +67,8 @@ export default function DutyDetails({ duty, priorityFactors, formatTime, onClose
           </DialogContent>
           <DialogActions>
             <Button disabled={busy} onClick={confirmation ? () => setConfirmation(false) : onClose}>{confirmation ? 'Keep duty' : 'Close'}</Button>
-            {manageable && !confirmation && <Button onClick={() => setConfirmation(true)}>Cancel duty</Button>}
-            {manageable && !confirmation && <Button appearance="primary" onClick={() => onEdit(duty)}>Edit duty</Button>}
+            {manageable && !confirmation && <Button appearance="secondary" className="planning-cancel-duty" onClick={() => setConfirmation(true)}>Cancel duty</Button>}
+            {manageable && !confirmation && <Button appearance="secondary" onClick={() => onEdit(duty)}>Edit duty</Button>}
             {!confirmation && onPlace && <Button appearance="primary" onClick={onPlace}>Place in draft</Button>}
             {!confirmation && onRecord && <Button appearance="primary" onClick={onRecord}>Record progress</Button>}
             {confirmation && <Button appearance="primary" disabled={busy} onClick={cancel}>{busy ? 'Cancelling…' : 'Confirm cancellation'}</Button>}

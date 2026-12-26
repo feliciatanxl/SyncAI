@@ -1,10 +1,13 @@
 import { isDeepStrictEqual } from 'node:util'
 import { CATEGORIES, PRIORITY_FACTORS } from './duties.js'
-import { buildAvailability, DEFAULT_PREFERENCES, validateFixedAvailability } from './planningAvailability.js'
+import { buildAvailability, DEFAULT_PREFERENCES, singaporeDate, singaporeDays } from './planningAvailability.js'
+import { commitmentConflicts, requireBookingFits } from './planningBooking.js'
 import { createScheduleWorkflow, acceptedCommitments, acceptedEntries, lockOfficer } from './scheduleWorkflow.js'
 import { createPlanningExceptions, listExceptions } from './planningExceptions.js'
 import { RuleError } from './teams.js'
-import { effortBalance, progressColumns, progressJoins, recordDutyProgress } from './dutyProgress.js'
+import { managerRejection, reviewedEmailDuty } from './emailPlanning.js'
+import { findDuplicateIssues, readDuplicateDuty, recordDuplicateDecision, rejectedImportSql, rejectionColumnsSql, rejectionType } from './duplicateIssues.js'
+import { completedBlocks, effortBalance, progressColumns, progressJoins, recordDutyProgress } from './dutyProgress.js'
 
 const officerName = "COALESCE(NULLIF(o.display_name, ''), 'Officer')"
 const fields = `
@@ -118,7 +121,9 @@ async function getPreferences(db, officerId) {
 async function fixedCommitments(db, officerId, { start, end }, exclude = null) {
   const { rows } = await db.query(`
     SELECT a.id, a.revision AS "assignmentRevision", a.start_at AS start, a.end_at AS "end", d.title, d.field_visit AS "fieldVisit",
-      d.travel_minutes AS "travelMinutes", d.location
+      d.travel_minutes AS "travelMinutes", d.location, EXISTS (
+        SELECT 1 FROM duty_progress p WHERE p.assignment_id = a.id AND p.entry_id IS NULL AND p.assignment_revision = a.revision
+      ) AS recorded
     FROM duty_assignments a JOIN duties d ON d.id = a.duty_id
     WHERE a.officer_id = $1 AND a.type = 'fixed' AND a.cancelled_at IS NULL
       AND a.start_at < $3 AND a.end_at > $2 AND ($4::uuid IS NULL OR a.id <> $4)
@@ -152,14 +157,82 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
     }
   }
 
-  async function verifyBooking(db, input, id) {
+  async function createAssignment(db, actor, input) {
+    const team = requireTeam(await authorisedTeam(db, actor.id, input.officerId))
+    await verifyCaseLink(db, input.caseId, team)
+    await lockOfficer(db, input.officerId)
+    await verifyBooking(db, input)
+    const { rows: [duty] } = await db.query(`
+      INSERT INTO duties (title, description, category, duration_minutes, deadline, location, share_location, priority_factors, remarks,
+        sla_due, manual_priority, requires_focus, field_visit, travel_minutes, min_segment_minutes, ai_fixture, case_id)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id
+    `, dutyValues(input))
+    const { rows: [assignment] } = await db.query(`
+      INSERT INTO duty_assignments (duty_id, team_id, officer_id, assigned_by, type, start_at, end_at, appointment_window, requires_outlook)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, ${windowSql(8, 9)}, $10) RETURNING id, officer_id, revision
+    `, [duty.id, team, input.officerId, actor.id, input.type, input.startAt, input.endAt, input.windowStart, input.windowEnd, input.requiresOutlook])
+    return record(db, assignment, actor.id, 'created')
+  }
+
+  // Every path that creates or changes a fixed booking (create, edit, reassignment and email approval) calls this
+  // after taking the officer's planning lock, so preferences, exceptions and commitments cannot change meanwhile. It
+  // applies the planner's availability, workload and travel rules to the assigned officer (Phase 3D.2 Batch 4A).
+  // An invalid booking is refused; there is no override. `id` is the booking being changed: its own reservation and
+  // travel legs are left out because this change replaces them, while its recorded work stays.
+  async function verifyBooking(db, input, id = null) {
     if (input.type !== 'fixed') return
-    const range = { start: input.startAt, end: input.endAt }
+    const range = singaporeDays(input.startAt, input.endAt)
+    const preferences = await getPreferences(db, input.officerId)
     const fixed = await fixedCommitments(db, input.officerId, range, id)
     const accepted = await acceptedEntries(db, input.officerId, range)
-    validateFixedAvailability(range, [...fixed, ...accepted.flatMap(({ startAt: start, endAt: end, travel = [] }) =>
-      [{ start, end }, ...travel.map(({ startAt, endAt }) => ({ start: startAt, end: endAt }))])],
-      await readOutlook(input.officerId, range), input.requiresOutlook)
+    const travel = accepted.flatMap((entry) => entry.travel).filter((leg) => !id || (leg.originId !== id && leg.destinationId !== id))
+    const availability = buildAvailability({
+      range, preferences, fixed, accepted: acceptedCommitments(accepted), travel,
+      exceptions: await listExceptions(db, input.officerId, range),
+      completed: await completedBlocks(db, input.officerId, range, { fixed, accepted }),
+      // Only the officer's own sign-in can read their Outlook, so for a manager this is normally unknown.
+      outlook: await readOutlook(input.officerId, range),
+    })
+    requireBookingFits({ availability, maxMinutes: preferences.maxMinutes, requiresOutlook: input.requiresOutlook,
+      booking: { ...input, id: id ?? 'new-booking' } })
+  }
+
+  // The officer's commitments in `range` that no longer fit their availability (Phase 3D.2 Sub-batch 4B), checked day by
+  // day with the planner's own rules (commitmentConflicts). Only SyncAI data is used: Outlook needs the officer's own
+  // sign-in, so the officer's browser adds Outlook overlaps itself. `own` words them for the officer; a manager gets
+  // only conflicts with the bookings `visible` allows.
+  async function officerConflicts(db, officerId, range, { own = true, visible, now = Date.now() } = {}) {
+    const days = singaporeDays(range.start, range.end)
+    const preferences = await getPreferences(db, officerId)
+    const fixed = await fixedCommitments(db, officerId, days)
+    const entries = await acceptedEntries(db, officerId, days)
+    const exceptions = await listExceptions(db, officerId, days)
+    const completed = await completedBlocks(db, officerId, days, { fixed, accepted: entries })
+    const accepted = acceptedCommitments(entries)
+    const travel = entries.flatMap((entry) => entry.travel)
+    const dates = new Set([...fixed, ...accepted].filter((block) => +new Date(block.end) > now && +new Date(block.start) < Date.parse(range.end))
+      .map((block) => singaporeDate(block.start)))
+    const conflicts = []
+    for (const date of [...dates].sort()) {
+      const midnight = Date.parse(date + 'T00:00:00+08:00')
+      const day = { start: new Date(midnight).toISOString(), end: new Date(midnight + 86_400_000).toISOString() }
+      const availability = buildAvailability({ range: day, preferences, fixed, accepted, exceptions, travel, completed })
+      conflicts.push(...commitmentConflicts({ availability, now, own, visible }).map((conflict) => ({ ...conflict, officerId })))
+    }
+    return conflicts
+  }
+
+  // The end of the officer's last commitment that has not ended, or null.
+  async function lastCommitmentEnd(db, officerId) {
+    const { rows: [{ last }] } = await db.query(`
+      SELECT greatest(
+        (SELECT max(e.end_at) FROM schedule_entries e JOIN duty_assignments a ON a.id = e.assignment_id
+          WHERE a.officer_id = $1 AND a.cancelled_at IS NULL AND e.active AND e.end_at > now()),
+        (SELECT max(a.end_at) FROM duty_assignments a
+          WHERE a.officer_id = $1 AND a.type = 'fixed' AND a.cancelled_at IS NULL AND a.end_at > now())
+      ) AS last
+    `, [officerId])
+    return last
   }
 
   const schedule = createScheduleWorkflow({ transaction, activePlanner, getPreferences, fixedCommitments, readOutlook })
@@ -186,6 +259,59 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
         await activePlanner(db, actor.id, true)
         await lockOfficer(db, actor.id)
         return recordDutyProgress(db, actor, assignmentId, entryId, progress)
+      })
+    },
+    // Returns one of the officer's own accepted flexible blocks to Unscheduled Tasks (Phase 3D.2 Sub-batch 4B, Q5). Only
+    // a block that has not started and has no recorded progress qualifies; fixed appointments, other officers' blocks,
+    // recorded work and a field visit awaiting rebooking review do not. The duty stays assigned and its other segments
+    // stay as they are: only this block's unrecorded minutes return to the backlog, once, because the effort balance
+    // counts active unrecorded blocks. Travel legs into or out of a released visit stop being held in the same
+    // transaction; if that would leave another visit that day without enough travel time, nothing changes. Taking the
+    // officer's planning lock orders this with progress recording, draft acceptance and manager edits, and the
+    // revision change makes any open draft and any manager editor working from the old state stale.
+    releaseEntry(actor, assignmentId, entryId) {
+      return transaction(async (db) => {
+        await activePlanner(db, actor.id, true)
+        await lockOfficer(db, actor.id)
+        const { rows: [assignment] } = await db.query(
+          'SELECT id, officer_id, type, cancelled_at FROM duty_assignments WHERE id = $1 FOR UPDATE', [assignmentId])
+        const { rows: [block] } = assignment?.officer_id === actor.id ? await db.query(`
+          SELECT e.id, e.active, e.segment_index AS "segmentIndex", e.start_at AS "startAt", e.end_at AS "endAt",
+            EXISTS (SELECT 1 FROM duty_progress p WHERE p.entry_id = e.id) AS recorded, ${progressColumns} AS effort
+          FROM schedule_entries e JOIN duty_assignments a ON a.id = e.assignment_id JOIN duties d ON d.id = a.duty_id
+          ${progressJoins}
+          WHERE e.id = $1 AND e.assignment_id = $2
+        `, [entryId, assignmentId]) : { rows: [] }
+        if (!block) throw new RuleError(404, 'release_not_found', 'This block was not found in your plan.')
+        const refuse = (message) => { throw new RuleError(409, 'release_not_allowed', message) }
+        const stale = () => { throw new RuleError(409, 'release_not_active', 'This block is no longer in your accepted plan. Refresh My Plan to see the current schedule.') }
+        if (assignment.cancelled_at) stale()
+        if (block.recorded) refuse('Progress is recorded for this block, so it stays in your calendar.')
+        if (!block.active) stale()
+        if (assignment.type !== 'flexible') refuse('Fixed appointments stay protected. Ask your manager to move or reassign it.')
+        const now = Date.now()
+        if (+block.startAt <= now) refuse('Only blocks that haven’t started can be returned to Unscheduled Tasks.')
+        if (effortBalance(block.effort).reviewRequired) refuse('This field visit is awaiting rebooking review by your manager.')
+
+        const day = singaporeDays(block.startAt, block.endAt)
+        const gaps = async () => (await officerConflicts(db, actor.id, day, { now }))
+          .filter(({ code }) => code === 'travel_gap')
+        const before = new Set((await gaps()).map(({ refs }) => refs.join('|')))
+        await db.query('UPDATE schedule_entries SET active = false WHERE id = $1', [entryId])
+        const { rows: [updated] } = await db.query(`
+          UPDATE duty_assignments SET revision = revision + 1, updated_at = now() WHERE id = $1 RETURNING id, officer_id, revision
+        `, [assignmentId])
+        const introduced = (await gaps()).filter(({ refs }) => !before.has(refs.join('|')))
+        if (introduced.length) {
+          throw new RuleError(409, 'release_travel_gap', 'Returning this block would leave too little travel time before another field visit. '
+            + introduced.map(({ message }) => message).join(' ') + ' Keep this block, or return the later visit first.', { conflicts: introduced })
+        }
+        const minutes = Math.round((block.endAt - block.startAt) / 60_000)
+        await record(db, updated, actor.id, 'updated', null, {
+          source: 'officer_release', entryId, segmentIndex: block.segmentIndex,
+          startAt: block.startAt.toISOString(), endAt: block.endAt.toISOString(), minutes,
+        })
+        return { id: updated.id, revision: updated.revision, releasedMinutes: minutes }
       })
     },
     aiDuty(actor, id, managerOnly = false) {
@@ -263,6 +389,7 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
         const accepted = await acceptedEntries(db, actor.id, range)
         return buildAvailability({ range, preferences, fixed, exceptions: await listExceptions(db, actor.id, range),
           accepted: acceptedCommitments(accepted), travel: accepted.flatMap(({ travel }) => travel),
+          completed: await completedBlocks(db, actor.id, range, { fixed, accepted }),
           outlook: await readOutlook(actor.id, range, auth) })
       }, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
     },
@@ -329,31 +456,166 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
             && Date.parse(entry.startAt) === +duty.startAt && Date.parse(entry.endAt) === +duty.endAt) : undefined
           return { ...duty, status, progress, progressHistory: history, blockProgress }
         })
-        return { officers, assignments: duties, fixedHistory, accepted: await acceptedEntries(db, actor.id, { start, end }, true),
+        // Commitments that no longer fit (Phase 3D.2 Sub-batch 4B): all of the signed-in officer's upcoming ones, so a
+        // change of preferences or availability is explained wherever its effect falls, and for a manager also the
+        // bookings they manage in this period. Colleagues' commitments are never checked or described.
+        const now = Date.now()
+        const last = await lastCommitmentEnd(db, actor.id)
+        const conflicts = last ? await officerConflicts(db, actor.id, { start: new Date(now).toISOString(), end: last.toISOString() }, { now }) : []
+        const managed = new Map()
+        for (const duty of duties) {
+          if (!duty.canManage || duty.type !== 'fixed' || duty.cancelledAt || duty.officerId === actor.id || +duty.endAt <= now) continue
+          managed.set(duty.officerId, (managed.get(duty.officerId) ?? new Set()).add(duty.id))
+        }
+        for (const [officerId, bookings] of managed) {
+          conflicts.push(...await officerConflicts(db, officerId, { start, end }, {
+            own: false, now, visible: (block) => block.kind === 'fixed' && bookings.has(block.assignmentId),
+          }))
+        }
+        return { officers, assignments: duties, fixedHistory, conflicts, accepted: await acceptedEntries(db, actor.id, { start, end }, true),
           exceptions: await listExceptions(db, actor.id, { start, end }),
           categories: CATEGORIES, priorityFactors: PRIORITY_FACTORS }
       }, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
     },
 
     create(actor, input) {
+      return transaction((db) => createAssignment(db, actor, input))
+    },
+
+    emailImportStatus(actor, listId, taskId) {
       return transaction(async (db) => {
-        const team = requireTeam(await authorisedTeam(db, actor.id, input.officerId))
-        await verifyCaseLink(db, input.caseId, team)
-        await lockOfficer(db, input.officerId)
-        await verifyBooking(db, input)
-        const { rows: [duty] } = await db.query(`
-          INSERT INTO duties (title, description, category, duration_minutes, deadline, location, share_location, priority_factors, remarks,
-            sla_due, manual_priority, requires_focus, field_visit, travel_minutes, min_segment_minutes, ai_fixture, case_id)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id
-        `, dutyValues(input))
-        const { rows: [assignment] } = await db.query(`
-          INSERT INTO duty_assignments (duty_id, team_id, officer_id, assigned_by, type, start_at, end_at, appointment_window, requires_outlook)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, ${windowSql(8, 9)}, $10) RETURNING id, officer_id, revision
-        `, [duty.id, team, input.officerId, actor.id, input.type, input.startAt, input.endAt, input.windowStart, input.windowEnd, input.requiresOutlook])
-        return record(db, assignment, actor.id, 'created')
+        const { rows: [row] } = await db.query(`
+          SELECT i.id, i.assignment_id IS NOT NULL AS imported,
+            i.duplicate_review->'officer'->>'decision' AS "duplicateDecision",
+            ${rejectionColumnsSql('i')},
+            CASE i.duplicate_review->'manager'->>'decision'
+              WHEN 'reject_general' THEN i.duplicate_review->'manager'->>'reason'
+              WHEN 'reject_duplicate' THEN i.duplicate_review->'manager'->>'justification' END AS "rejectionReason",
+            CASE WHEN ${rejectedImportSql('i')} THEN (i.duplicate_review->'manager'->>'reviewedAt')::timestamptz END AS "rejectedAt",
+            CASE WHEN a.officer_id=$1 AND a.cancelled_at IS NULL THEN a.id END AS "assignmentId",
+            CASE WHEN a.officer_id=$1 AND a.cancelled_at IS NULL THEN a.start_at END AS "startAt"
+          FROM planning_email_import_sources source JOIN planning_email_imports i ON i.id=source.import_id
+          LEFT JOIN duty_assignments a ON a.id=i.assignment_id
+          WHERE source.source_user_id=$1 AND source.list_id=$2 AND source.task_id=$3
+        `, [actor.id, listId, taskId])
+        return row ?? null
+      })
+    },
+    submitEmailImport(actor, source, body, review) {
+      return transaction(async (db) => {
+        const { rows: [member] } = await db.query(
+          "SELECT m.team_id FROM team_memberships m JOIN users u ON u.id=m.user_id WHERE u.id=$1 AND u.role='member' AND u.status='active' AND m.kind='member' FOR UPDATE OF u FOR SHARE OF m", [actor.id])
+        if (!member) throw new RuleError(403, 'import_team_required', 'You need an active team membership to submit a duty for manager review.')
+        const input = reviewedEmailDuty(body, actor.id, source.fieldVisit)
+        // Serialize submissions by source account so two different tasks representing
+        // the same message cannot create different approval records or aliases.
+        const { rows: [existingTask] } = await db.query(`
+          SELECT i.id, CASE WHEN a.officer_id=$1 AND a.cancelled_at IS NULL THEN a.id END AS "assignmentId",
+            ${rejectionColumnsSql('i')}
+          FROM planning_email_import_sources source
+          JOIN planning_email_imports i ON i.id=source.import_id
+          LEFT JOIN duty_assignments a ON a.id=i.assignment_id
+          WHERE source.source_user_id=$1 AND source.list_id=$2 AND source.task_id=$3
+        `, [actor.id, source.listId, source.taskId])
+        // A replay of a rejected request (same task, or the same message through another task)
+        // returns the rejection: it never creates a new request that bypasses the manager.
+        const replay = ({ id, assignmentId, rejected, rejectionType: type }) => rejected ? { id, assignmentId, rejected, rejectionType: type } : { id, assignmentId }
+        if (existingTask) return replay(existingTask)
+        let { rows: [result] } = await db.query(
+          `SELECT i.id, CASE WHEN a.officer_id=$1 AND a.cancelled_at IS NULL THEN a.id END AS "assignmentId",
+            ${rejectionColumnsSql('i')} FROM planning_email_imports i LEFT JOIN duty_assignments a ON a.id=i.assignment_id WHERE i.source_user_id=$1 AND i.message_hash=$2`,
+          [actor.id, source.messageHash])
+        if (!result) {
+          const officer = recordDuplicateDecision(await findDuplicateIssues(db, actor, member.team_id, input, null, source.facts), review)
+          const { rows: [created] } = await db.query(`
+            INSERT INTO planning_email_imports (source_user_id,team_id,list_id,task_id,message_hash,source_version,reviewed,source_facts,duplicate_review)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id, assignment_id AS "assignmentId"
+          `, [actor.id, member.team_id, source.listId, source.taskId, source.messageHash, source.version,
+            input, { ...source.facts, fieldVisit: source.fieldVisit }, { officer }])
+          result = created
+        }
+        await db.query(`
+          INSERT INTO planning_email_import_sources(source_user_id,list_id,task_id,source_version,import_id)
+          VALUES ($1,$2,$3,$4,$5)
+        `, [actor.id, source.listId, source.taskId, source.version, result.id])
+        return replay(result)
       })
     },
 
+    emailImportQueue(actor) {
+      return transaction(async (db) => {
+        const { rows } = await db.query(`
+          SELECT i.id, i.reviewed, i.source_facts AS facts, i.submitted_at AS "submittedAt",
+            i.duplicate_review AS "duplicateReview",
+            COALESCE(NULLIF(u.display_name,''),'Officer') AS "officerName"
+          FROM planning_email_imports i JOIN users u ON u.id=i.source_user_id
+          JOIN team_memberships lead ON lead.team_id=i.team_id AND lead.user_id=$1 AND lead.kind='manager'
+          JOIN team_memberships member ON member.team_id=i.team_id AND member.user_id=u.id AND member.kind='member'
+          WHERE i.assignment_id IS NULL AND NOT ${rejectedImportSql('i')}
+            AND u.status='active' AND u.role='member' ORDER BY i.submitted_at
+        `, [actor.id])
+        return rows
+      })
+    },
+
+    emailImportDuplicates(actor, id, body) {
+      return transaction(async (db) => {
+        const { rows: [row] } = await db.query('SELECT * FROM planning_email_imports WHERE id=$1', [id])
+        if (!row || !await authorisedTeam(db, actor.id, row.source_user_id, row.team_id)) throw notFound()
+        if (row.assignment_id || rejectionType(row.duplicate_review)) throw new RuleError(409, 'import_decided', 'This request has already been decided.')
+        const input = body ? reviewedEmailDuty(body, row.source_user_id, row.source_facts.fieldVisit) : row.reviewed
+        return findDuplicateIssues(db, actor, row.team_id, input, id, row.source_facts)
+      })
+    },
+
+    duplicateDutyDetails(actor, id) {
+      return transaction((db) => readDuplicateDuty(db, actor, id))
+    },
+
+    approveEmailImport(actor, id, body) {
+      return transaction(async (db) => {
+        const { rows: [row] } = await db.query('SELECT * FROM planning_email_imports WHERE id=$1 FOR UPDATE', [id])
+        if (!row || !await authorisedTeam(db, actor.id, row.source_user_id, row.team_id)) throw notFound()
+        if (rejectionType(row.duplicate_review)) throw new RuleError(409, 'import_rejected', 'This email duty request has already been rejected.')
+        if (row.assignment_id) return { id: row.id, assignmentId: row.assignment_id }
+        const input = reviewedEmailDuty(body, row.source_user_id, row.source_facts.fieldVisit)
+        const manager = recordDuplicateDecision(await findDuplicateIssues(db, actor, row.team_id, input, id, row.source_facts), body.duplicateReview)
+        const assignment = await createAssignment(db, actor, input)
+        await db.query('UPDATE planning_email_imports SET assignment_id=$2, reviewed=$3, approved_at=now(), approved_by=$4, duplicate_review=$5 WHERE id=$1',
+          [id, assignment.id, input, actor.id, { ...row.duplicate_review, manager }])
+        return { id, assignmentId: assignment.id }
+      })
+    },
+    rejectEmailImport(actor, id, body) {
+      return transaction(async (db) => {
+        const { rows: [row] } = await db.query('SELECT * FROM planning_email_imports WHERE id=$1 FOR UPDATE', [id])
+        // The row lock serialises approval and rejection, and the team check runs before the payload
+        // is read, so other teams learn nothing about the request, its status or its reason.
+        if (!row || !await authorisedTeam(db, actor.id, row.source_user_id, row.team_id)) throw notFound()
+        const general = managerRejection(body)
+        if (row.assignment_id) throw new RuleError(409, 'import_approved', 'This request has already been approved.')
+        const decided = rejectionType(row.duplicate_review)
+        const decidedError = () => new RuleError(409, 'import_decided', 'This request has already been decided.')
+        if (general) {
+          // The first decision is final. An identical retry (from any authorised manager) changes
+          // nothing, so the original manager and time remain; any other change is refused.
+          if (decided === 'general' && row.duplicate_review.manager.reason === general.reason) return { id, rejected: true, rejectionType: 'general' }
+          if (decided) throw decidedError()
+          await db.query(`
+            UPDATE planning_email_imports SET duplicate_review = duplicate_review || jsonb_build_object('manager',
+              jsonb_build_object('decision', 'reject_general', 'reason', $2::text, 'actorId', $3::text, 'reviewedAt', now()))
+            WHERE id=$1
+          `, [id, general.reason, actor.id])
+          return { id, rejected: true, rejectionType: 'general' }
+        }
+        if (decided === 'duplicate') return { id, rejected: true, rejectionType: 'duplicate' }
+        if (decided) throw decidedError()
+        const input = reviewedEmailDuty(body, row.source_user_id, row.source_facts.fieldVisit)
+        const manager = recordDuplicateDecision(await findDuplicateIssues(db, actor, row.team_id, input, id, row.source_facts), body.duplicateReview, true)
+        await db.query('UPDATE planning_email_imports SET duplicate_review=$2 WHERE id=$1', [id, { ...row.duplicate_review, manager: { ...manager, actorId: actor.id } }])
+        return { id, rejected: true, rejectionType: 'duplicate' }
+      })
+    },
     update(actor, id, { revision, cancel, input }) {
       return transaction(async (db) => {
         const { rows: [target] } = await db.query(`
@@ -377,12 +639,13 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
         if (!cancel && current.officer_id !== input.officerId) {
           requireTeam(await authorisedTeam(db, actor.id, input.officerId, current.team_id))
         }
+        let saved = null
         if (!cancel) {
-          const { rows: [saved] } = await db.query(`
+          saved = (await db.query(`
             SELECT d.*, lower(a.appointment_window) AS window_start, upper(a.appointment_window) AS window_end,
               ${progressColumns} AS effort
             FROM duty_assignments a JOIN duties d ON d.id = a.duty_id ${progressJoins} WHERE a.id = $1
-          `, [id])
+          `, [id])).rows[0]
           if (input.previousCaseId !== undefined && input.previousCaseId !== saved.case_id) {
             throw new RuleError(409, 'duty_case_changed', 'The linked case changed. Refresh the calendar and try again.')
           }
@@ -419,6 +682,8 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
         const bookingChanged = current.officer_id !== input.officerId || current.type !== input.type
           || current.start_at?.toISOString() !== input.startAt || current.end_at?.toISOString() !== input.endAt
           || current.requires_outlook !== input.requiresOutlook
+          // The travel a fixed visit needs depends on these, so the whole replacement is checked again.
+          || saved.field_visit !== input.fieldVisit || saved.travel_minutes !== input.travelMinutes || saved.location !== input.location
         if (bookingChanged) await verifyBooking(db, input, id)
         await db.query(`
           UPDATE duties SET title = $1, description = $2, category = $3, duration_minutes = $4, deadline = $5,

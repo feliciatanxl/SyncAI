@@ -1,8 +1,20 @@
+import { useEffect, useRef } from 'react'
+import { Draggable } from '@fullcalendar/react/interaction'
 import { Button, DrawerBody, DrawerHeader, DrawerHeaderTitle, OverlayDrawer, Spinner } from '@fluentui/react-components'
 import { Dismiss20Regular } from '@fluentui/react-icons'
 
 export default function UnscheduledTasks({ wide, open, onClose, tasks, loading, error, accessDenied, filtered, viewDuty,
-  mine, priorityFactors, deadlineLabel, now }) {
+  mine, priorityFactors, deadlineLabel, now, canDrag }) {
+  const list = useRef(null)
+  useEffect(() => {
+    if (!wide || !open || !canDrag || !list.current) return
+    const draggable = new Draggable(list.current, {
+      itemSelector: '[data-drag-duty]',
+      eventData: { create: false },
+      minDistance: 8,
+    })
+    return () => draggable.destroy()
+  }, [wide, open, canDrag])
   const contents = (
     <div className="planning-task-contents" aria-busy={loading}>
       {loading && <Spinner size="tiny" label="Loading tasks" />}
@@ -11,7 +23,7 @@ export default function UnscheduledTasks({ wide, open, onClose, tasks, loading, 
         <p>{filtered ? 'No tasks match your filters.' : 'Flexible duties appear here until they’re scheduled.'}</p>
       )}
       {tasks.length > 0 && (
-        <ul className="planning-backlog-list">
+        <ul ref={list} className="planning-backlog-list">
           {tasks.map((duty) => {
             const priorities = priorityFactors.filter(({ key }) => duty.factors?.[key]).map(({ label }) => label)
             const due = [duty.deadline, duty.slaDue].filter(Boolean).sort()[0]
@@ -19,9 +31,12 @@ export default function UnscheduledTasks({ wide, open, onClose, tasks, loading, 
             const sla = due && due === duty.slaDue
             return (
               <li key={duty.id}>
-                <button type="button" className="planning-task" onClick={() => viewDuty(duty)}>
+                <button type="button" className="planning-task"
+                  data-drag-duty={canDrag && wide && duty.status === 'unscheduled' ? duty.id : undefined}
+                  onClick={() => viewDuty(duty)}>
                   <strong>{duty.title}</strong>
                   <span>{duty.category}{!mine ? ' · ' + duty.officerName : ''}</span>
+                  {duty.fieldVisit && duty.travelMinutes > 0 && <span>Field visit · {duty.travelMinutes} min configured travel</span>}
                   {priorities.length > 0 && <span className="planning-task-priority">Priority: {priorities.join(' · ')}</span>}
                   <span className="planning-task-timing">
                     <span data-overdue={Boolean(overdue)}>{due

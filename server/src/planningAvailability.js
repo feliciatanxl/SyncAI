@@ -63,6 +63,24 @@ const asInterval = ({ start, end }) => ({
 const validInterval = ({ start, end }) => Number.isFinite(start) && Number.isFinite(end) && start < end
 export const singaporeDate = (value) => new Date(+new Date(value) + SINGAPORE_OFFSET).toISOString().slice(0, 10)
 
+// The whole Singapore days that [startAt, endAt) touches, so working hours, lunch and the daily limit are read for
+// complete days.
+export function singaporeDays(startAt, endAt) {
+  const first = zonedInstant(singaporeDate(startAt), '00:00')
+  const last = zonedInstant(singaporeDate(+new Date(endAt) - 1), '00:00') + DAY
+  return { start: new Date(first).toISOString(), end: new Date(last).toISOString() }
+}
+
+// Committed minutes on one Singapore day: the union of every block that counts toward the daily workload limit
+// (everything except unavailable periods and lunch), so overlapping blocks count once. The planner's capacity and the
+// manager booking check both use this, so the limit they enforce is the same.
+export function committedMinutes(date, blocks) {
+  const midnight = zonedInstant(date, '00:00')
+  const workload = blocks.filter(({ kind }) => kind !== 'exception' && kind !== 'lunch')
+  const free = freeIntervals({ start: midnight, end: midnight + DAY }, workload)
+  return 1440 - Math.floor(free.reduce((sum, slot) => sum + slot.end - slot.start, 0) / 60_000)
+}
+
 export function planningInstant(value) {
   const valid = typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.000)?Z$/.test(value)
   const stamp = valid ? Date.parse(value) : NaN
@@ -107,12 +125,13 @@ export function freeIntervals(window, blocked) {
   return free
 }
 
-export function buildAvailability({ range, preferences, outlook, fixed = [], accepted = [], exceptions = [], travel = [] }) {
+export function buildAvailability({ range, preferences, outlook, fixed = [], accepted = [], exceptions = [], travel = [], completed = [] }) {
   const bounds = asInterval(range)
   const outlookState = outlookCoverage(range, outlook)
+  // Completed: blocks with recorded progress, which still occupy their time (see completedBlocks).
   const commitments = [
     ...outlookState.busy.map((block) => ({ ...block, kind: 'outlook' })),
-    ...[[fixed, 'fixed'], [accepted, 'accepted'], [travel.map(({ startAt: start, endAt: end }) => ({ start, end })), 'travel'],
+    ...[[fixed, 'fixed'], [accepted, 'accepted'], [completed, 'completed'], [travel.map(({ startAt: start, endAt: end }) => ({ start, end })), 'travel'],
       [exceptions.filter(({ kind }) => kind !== 'hours'), 'exception']].flatMap(([entries, kind]) =>
       entries.map((entry) => ({ ...asInterval(entry), kind }))),
   ].filter((block) => validInterval(block) && overlaps(block, bounds))
@@ -141,17 +160,14 @@ export function buildAvailability({ range, preferences, outlook, fixed = [], acc
   }
   const visits = [...fixed, ...accepted].filter(({ fieldVisit }) => fieldVisit)
     .map((entry) => ({ ...entry, ...asInterval(entry) }))
+  // The bookings and accepted blocks that start in this range, with what names them, so a conflict found later
+  // can say which commitment it concerns (Phase 3D.2 Sub-batch 4B). Recorded ones are history, not conflicts.
+  const bookings = [[fixed, 'fixed'], [accepted, 'accepted']].flatMap(([entries, kind]) => entries.map((entry) => ({
+    ...asInterval(entry), kind, assignmentId: kind === 'fixed' ? entry.id : entry.assignmentId ?? entry.id,
+    entryId: kind === 'accepted' ? entry.entryId ?? null : null, title: entry.title ?? null,
+    fieldVisit: Boolean(entry.fieldVisit), recorded: Boolean(entry.recorded || entry.progress),
+  }))).filter((block) => validInterval(block) && block.start >= bounds.start && block.start < bounds.end)
   return { timeZone: 'Asia/Singapore', outlookStatus: outlookState.status, visits, travel,
-    ...(outlookState.status === 'unknown' && outlook?.issue && { outlookIssue: outlook.issue }), commitments, days }
-}
-
-export function validateFixedAvailability(range, fixed, snapshot, requiresOutlook) {
-  const candidate = asInterval(range)
-  const outlook = outlookCoverage(range, snapshot)
-  if ([...fixed.map(asInterval), ...outlook.busy].some((block) => overlaps(candidate, block))) {
-    throw new RuleError(409, 'protected_overlap', 'This appointment overlaps a protected commitment.')
-  }
-  if (requiresOutlook && outlook.status !== 'confirmed') {
-    throw new RuleError(409, 'outlook_unverified', 'Outlook availability could not be verified for this officer. Save an allowed window as flexible work instead.')
-  }
+    ...(outlookState.status === 'unknown' && outlook?.issue && { outlookIssue: outlook.issue }), commitments, days,
+    bookings, maxMinutes: preferences.maxMinutes }
 }

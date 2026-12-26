@@ -104,3 +104,22 @@ export async function recordDutyProgress(db, actor, assignmentId, entryId, { com
   if (entryId && !target.fieldVisit) await db.query('UPDATE schedule_entries SET active = false WHERE id = $1', [entryId])
   return saved
 }
+
+// Recorded blocks keep their committed time on the officer's calendar and daily workload, whatever effort was
+// confirmed (time-based accounting: an implementation assumption, not a confirmed EM Services policy). They come
+// from the progress history itself (who recorded the work and the block's own times), so later edits,
+// cancellation or reassignment never move or erase that time. A block that is still one of the officer's current
+// commitments (an active field-visit entry, or a fixed booking with the same identity and times) is left out so
+// the same time is not listed twice.
+export async function completedBlocks(db, officerId, { start, end }, { fixed = [], accepted = [] } = {}) {
+  const { rows } = await db.query(`
+    SELECT entry_id AS "entryId", assignment_id AS "assignmentId", start_at AS start, end_at AS "end"
+    FROM duty_progress WHERE actor_id = $1 AND start_at < $3 AND end_at > $2
+    ORDER BY start_at, id
+  `, [officerId, start, end])
+  const same = (block, startAt, endAt) => +new Date(block.start) === +new Date(startAt) && +new Date(block.end) === +new Date(endAt)
+  return rows.filter((block) => !(block.entryId
+    ? accepted.some((entry) => entry.id === block.entryId && same(block, entry.startAt, entry.endAt))
+    : fixed.some((booking) => booking.id === block.assignmentId && same(block, booking.start, booking.end))))
+    .map(({ start: blockStart, end: blockEnd }) => ({ start: blockStart, end: blockEnd }))
+}

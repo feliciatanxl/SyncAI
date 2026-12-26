@@ -4,6 +4,7 @@ import { DUTY_SCHEMA } from './dutySchema.js'
 import { RuleError, checkPlacement, staleKinds } from './teams.js'
 import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4 } from './cases.js'
 import { EMAIL_INTAKE_SCHEMA } from './emailIntake.js'
+import { EMAIL_PLANNING_SCHEMA } from './emailPlanning.js'
 export { DEFAULT_DB_RETRY, isTransientConnectionError, retryTransientDbOperation, runTransactionBeforeBeginRetry } from './dbRetry.js'
 
 const SCHEMA = `
@@ -94,6 +95,10 @@ export const MIGRATIONS = [
     CREATE INDEX IF NOT EXISTS duties_case_id ON duties (case_id) WHERE case_id IS NOT NULL;
   ` },
   { version: 6, name: 'case_email_intake_foundation', sql: EMAIL_INTAKE_SCHEMA },
+  { version: 7, name: 'planning_email_imports', sql: EMAIL_PLANNING_SCHEMA },
+  { version: 8, name: 'planning_email_duplicate_review', sql: `
+    ALTER TABLE planning_email_imports ADD COLUMN IF NOT EXISTS duplicate_review JSONB NOT NULL DEFAULT '{}'::jsonb;
+  ` },
 ]
 
 async function readMigrationLedger(db) {
@@ -155,10 +160,11 @@ export async function migrate(pool, { maxRetries = 4, retryDelayMs = 1200 } = {}
 const REQUIRED_TABLES = ['users', 'activity', 'teams', 'team_memberships', 'schema_migrations',
   'cases', 'case_contacts', 'case_blockers', 'case_checkpoints', 'case_evidence', 'case_evidence_files',
   'case_events', 'case_history', 'user_notification_reads', 'case_whatsapp_messages', 'whatsapp_webhook_events',
-  'case_email_intake', 'case_email_intake_audit']
+  'case_email_intake', 'case_email_intake_audit', 'planning_email_imports', 'planning_email_import_sources']
 const REQUIRED_COLUMNS = [
   ['users', 'last_active_at'],
   ['duties', 'case_id'],
+  ['planning_email_imports', 'duplicate_review'],
   ['cases', 'follow_up_due'],
   ['cases', 'version'],
   ['cases', 'created_by'],

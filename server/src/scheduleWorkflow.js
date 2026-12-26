@@ -4,7 +4,7 @@ import { outlookAvailabilityMessage } from './planningOutlook.js'
 import { editProposal, generateSchedule, proposalFits, scheduleRange } from './smartSchedule.js'
 import { listExceptions } from './planningExceptions.js'
 import { RuleError } from './teams.js'
-import { effortBalance, progressColumns, progressJoins } from './dutyProgress.js'
+import { completedBlocks, effortBalance, progressColumns, progressJoins } from './dutyProgress.js'
 
 export async function lockOfficer(db, id) {
   await db.query("SELECT pg_advisory_xact_lock(hashtextextended('planning:' || $1::text, 0))", [id])
@@ -27,16 +27,18 @@ export async function acceptedEntries(db, officerId, { start, end }, includeHist
     LEFT JOIN LATERAL (
       SELECT jsonb_agg(block) AS travel
       FROM jsonb_array_elements(COALESCE(e.details->'travel', '[]'::jsonb)) block
-      JOIN duty_assignments origin ON origin.id = (block->>'originId')::uuid
+      LEFT JOIN duty_assignments origin ON origin.id = (block->>'originId')::uuid
       JOIN duty_assignments destination ON destination.id = (block->>'destinationId')::uuid
       LEFT JOIN schedule_entries previous ON previous.assignment_id = origin.id AND previous.active
       LEFT JOIN schedule_entries next ON next.assignment_id = destination.id AND next.active
-      WHERE origin.officer_id = a.officer_id AND destination.officer_id = a.officer_id
-        AND origin.cancelled_at IS NULL AND destination.cancelled_at IS NULL
-        AND origin.revision = COALESCE((block->>'originRevision')::integer, origin.revision)
+      WHERE destination.officer_id = a.officer_id AND destination.cancelled_at IS NULL
         AND destination.revision = COALESCE((block->>'destinationRevision')::integer, destination.revision)
-        AND COALESCE(origin.end_at, previous.end_at) = (block->>'originEndAt')::timestamptz
         AND COALESCE(destination.start_at, next.start_at) = (block->>'endAt')::timestamptz
+        -- A leg before the day's first visit has no origin (Phase 3D.2 Batch 4A); any other leg needs its origin unchanged.
+        AND (block->>'originId' IS NULL OR (
+          origin.officer_id = a.officer_id AND origin.cancelled_at IS NULL
+          AND origin.revision = COALESCE((block->>'originRevision')::integer, origin.revision)
+          AND COALESCE(origin.end_at, previous.end_at) = (block->>'originEndAt')::timestamptz))
     ) holds ON e.active
     WHERE ((a.officer_id = $1 AND e.active AND a.cancelled_at IS NULL) OR ($4 AND p.actor_id = $1))
       AND ((e.start_at < $3 AND e.end_at > $2) OR EXISTS (
@@ -49,7 +51,7 @@ export async function acceptedEntries(db, officerId, { start, end }, includeHist
 }
 
 export const acceptedCommitments = (entries) => entries.map((entry) => ({
-  ...entry, id: entry.assignmentId, start: entry.startAt, end: entry.endAt,
+  ...entry, id: entry.assignmentId, entryId: entry.id, start: entry.startAt, end: entry.endAt,
 }))
 
 async function draftEntries(db, id) {
@@ -94,6 +96,7 @@ export function createScheduleWorkflow({ transaction, activePlanner, getPreferen
     const preferences = await getPreferences(db, actor.id)
     const fixed = await fixedCommitments(db, actor.id, range)
     const accepted = await acceptedEntries(db, actor.id, range)
+    const completed = await completedBlocks(db, actor.id, range, { fixed, accepted })
     const exceptions = await listExceptions(db, actor.id, range)
     const { rows } = await db.query(`
       SELECT a.id, a.revision, a.type, d.title, d.deadline, ${progressColumns} AS effort,
@@ -117,7 +120,7 @@ export function createScheduleWorkflow({ transaction, activePlanner, getPreferen
     `, [actor.id, range.start, range.end])
     const outlook = await readOutlook(actor.id, range, auth)
     const availability = { ...buildAvailability({
-      range, preferences, fixed, outlook, exceptions, accepted: acceptedCommitments(accepted),
+      range, preferences, fixed, outlook, exceptions, accepted: acceptedCommitments(accepted), completed,
       travel: accepted.flatMap(({ travel }) => travel),
     }), progress: { ...progress, ...period } }
     const commitments = [...new Set(availability.commitments.map((block) => JSON.stringify(block)))].sort()

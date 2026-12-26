@@ -80,8 +80,8 @@ export default function SchedulePreferencesDialog({ getToken, onClose, onSaved, 
     setSaving(true)
     try {
       validate(form)
-      await apiRequest(PATH, { getToken, method: 'PUT', body: { ...form, maxMinutes: Number(form.maxMinutes) } })
-      onSaved()
+      const saved = await apiRequest(PATH, { getToken, method: 'PUT', body: { ...form, maxMinutes: Number(form.maxMinutes) } })
+      onSaved(saved)
     } catch (cause) {
       setError(cause.message)
       setSaving(false)

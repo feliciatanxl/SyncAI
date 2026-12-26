@@ -96,7 +96,9 @@ export function dutyInput(body) {
   }
   if (fixed && Date.parse(end) - Date.parse(start) < durationMs) invalid('The booked time is shorter than the estimated duration.')
   if (fixed && hasWindow && (start < earliest || end > latest)) invalid('The fixed booking must stay inside the appointment window.')
-  if (fixed && hasWindow && cutoff && end > cutoff) invalid('The appointment must end by its deadline.')
+  // The planner treats the earlier of the deadline and SLA as a hard end for scheduled work, so a fixed booking must end
+  // by it too, with or without an appointment window (Phase 3D.2 Batch 4A). Priority remains advisory.
+  if (fixed && cutoff && end > cutoff) invalid('The appointment must end by its deadline or SLA.')
   return {
     officerId, category, type, durationMinutes, shareLocation, fieldVisit, travelMinutes, splittable, minSegmentMinutes,
     approveRebooking, aiFixture, caseId: caseId?.toLowerCase() ?? caseId,

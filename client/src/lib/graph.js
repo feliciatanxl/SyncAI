@@ -1,3 +1,5 @@
+import { parseEmailTask } from './taskEmail.js'
+
 // Small read-only Microsoft Graph client. Every call is a GET with a delegated token the caller supplies
 // (see getGraphToken in auth/msal.js); tokens are never stored, logged or sent anywhere but Graph.
 const GRAPH_BASE = 'https://graph.microsoft.com/v1.0'
@@ -121,7 +123,8 @@ export const getProfile = (getToken, signal) =>
 // Only what the list shows. Calendars.Read would also allow body, attendees and attachments, but SyncAI
 // has no use for them, so they are never requested.
 const EVENT_FIELDS = 'id,subject,start,end,isAllDay,showAs,isCancelled,location,sensitivity'
-const SHOW_AS = new Set(['free', 'tentative', 'busy', 'oof', 'workingElsewhere'])
+// Graph's own availability values. Anything else, or none, is 'unknown' and treated as busy (Phase 3D.2 Sub-batch 4B, F-53).
+const SHOW_AS = new Set(['free', 'tentative', 'busy', 'oof', 'workingElsewhere', 'unknown'])
 const SINGAPORE_OUTLOOK_ZONE = 'Singapore Standard Time'
 const EXPLICIT_OFFSET = /(Z|[+-]\d\d:\d\d)$/
 
@@ -157,7 +160,7 @@ export function toEvent(raw) {
     allDay,
     restricted,
     minutes: Math.max(0, Math.round((end - start) / 60_000)),
-    showAs: restricted ? 'busy' : SHOW_AS.has(raw.showAs) ? raw.showAs : null,
+    showAs: restricted ? 'busy' : SHOW_AS.has(raw.showAs) ? raw.showAs : 'unknown',
     location: restricted ? null : raw.location?.displayName?.trim() || null,
   }
 }
@@ -223,7 +226,28 @@ function byOpenThenDue(a, b) {
 // shortcut: stops after maxPages x 100 tasks and reports `truncated`, raise maxPages for longer lists.
 export async function listTasks({ getToken, listId, signal, maxPages = 5 }) {
   const { items, truncated } = await graphPages(`/me/todo/lists/${encodeURIComponent(listId)}/tasks?$top=100`, { getToken, signal }, maxPages)
-  return { tasks: items.map(toTask).sort(byOpenThenDue), truncated }
+  return { tasks: items.map((raw) => {
+    const task = toTask(raw)
+    const type = String(raw.body?.contentType ?? '').toLowerCase()
+    if (typeof raw.body?.content === 'string' && (type !== 'html' || typeof document !== 'undefined') &&
+      parseEmailTask({ content: raw.body.content, contentType: type })) task.emailGenerated = true
+    return task
+  }).sort(byOpenThenDue), truncated }
+}
+
+// Load the selected task only. The list ID is part of the Graph address, not a task property.
+export async function getTaskDetails({ getToken, listId, taskId, signal }) {
+  const raw = await graphRequest(`/me/todo/lists/${encodeURIComponent(listId)}/tasks/${encodeURIComponent(taskId)}`, { getToken, signal })
+  if (!raw || raw.id !== taskId) throw new GraphError('unavailable')
+  return {
+    ...toTask(raw), listId,
+    body: {
+      content: typeof raw.body?.content === 'string' ? raw.body.content : '',
+      contentType: String(raw.body?.contentType ?? '').toLowerCase() === 'html' ? 'html' : 'text',
+    },
+    createdAt: parseDateTime(raw.createdDateTime),
+    modifiedAt: parseDateTime(raw.lastModifiedDateTime),
+  }
 }
 
 // A due date in the viewer's own timezone (or `timeZone`, for tests): To Do stores "due on the 12th" as

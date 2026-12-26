@@ -643,3 +643,116 @@ test('summarizeCaseBrief parses explainable JSON recommendations, sanitizes fiel
   assert.equal(proseOut.summary, 'Plain summary only.')
   assert.equal(proseOut.recommendations, null)
 })
+
+// F-08, limited to the email-import routes: authentication and role checks run before any store,
+// Microsoft source or AI call. Team scope and request existence are covered by the database tests.
+test('email-import routes refuse unauthenticated and unauthorised callers before any store call', async () => {
+  const users = fakeUsers()
+  const person = (token, role, status = 'active') => users.rows.set(`t1/${token}`, { id: randomUUID(), email: token, displayName: token, role, status, lastActiveAt: new Date() })
+  person('member@x.com', 'member')
+  person('manager@x.com', 'manager')
+  person('admin@x.com', 'admin')
+  person('pending@x.com', 'member', 'pending')
+  const calls = []
+  const id = randomUUID()
+  const store = (name, value) => async (...args) => { calls.push([name, ...args]); return value }
+  const duties = {
+    emailImportStatus: store('status', null),
+    submitEmailImport: store('submit', { id, assignmentId: null }),
+    emailImportQueue: store('queue', []),
+    emailImportDuplicates: store('duplicates', Object.defineProperty({ matches: [], reviewToken: 'token' }, 'pairs', { value: [] })),
+    approveEmailImport: store('approve', { id, assignmentId: randomUUID() }),
+    rejectEmailImport: store('reject', { id, rejected: true, rejectionType: 'general' }),
+  }
+  const readEmailSource = async (...args) => { calls.push(['source', ...args]); return { listId: 'list', taskId: 'task' } }
+  const assistant = { configured: true, structuredPlanning: async (...args) => { calls.push(['ai', ...args]); return { assessment: 'different issues' } } }
+  const server = createApp({ verifyToken, users, duties, readEmailSource, assistant }).listen(0)
+  await new Promise((resolve) => server.once('listening', resolve))
+  const call = (method, path, token, body) => fetch(`http://localhost:${server.address().port}/api${path}`, {
+    method, headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
+    body: method === 'GET' ? undefined : JSON.stringify(body),
+  })
+  const routes = [
+    ['GET', '/planning/email-imports/status?listId=list&taskId=task', 'member'],
+    ['POST', '/planning/email-imports', 'member'],
+    ['GET', '/planning/email-imports', 'manager'],
+    ['GET', `/planning/email-imports/${id}/duplicates`, 'manager'],
+    ['POST', `/planning/email-imports/${id}/duplicates`, 'manager'],
+    ['POST', `/planning/email-imports/${id}/approve`, 'manager'],
+    ['POST', `/planning/email-imports/${id}/reject`, 'manager'],
+  ]
+  const payload = { rejection: { type: 'general', reason: 'Synthetic reason' } }
+  try {
+    for (const [method, path, role] of routes) {
+      for (const token of [undefined, 'bad']) assert.equal((await call(method, path, token, payload)).status, 401, `${method} ${path} without a valid token`)
+      for (const token of ['pending@x.com', 'member@x.com', 'manager@x.com', 'admin@x.com'].filter((token) => token !== `${role}@x.com`)) {
+        assert.equal((await call(method, path, token, payload)).status, 403, `${method} ${path} as ${token}`)
+      }
+    }
+    for (const [method, action] of [['GET', 'duplicates'], ['POST', 'duplicates'], ['POST', 'approve'], ['POST', 'reject']]) {
+      assert.equal((await call(method, `/planning/email-imports/not-a-uuid/${action}`, 'manager@x.com', payload)).status, 400)
+    }
+    assert.deepEqual(calls, [])
+    // An authorised rejection reaches the store unchanged, without reading the Microsoft source or calling the AI.
+    const response = await call('POST', `/planning/email-imports/${id}/reject`, 'manager@x.com', payload)
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { id, rejected: true, rejectionType: 'general' })
+    assert.deepEqual(calls.map(([name]) => name), ['reject'])
+    const [, actor, target, body] = calls[0]
+    assert.deepEqual([actor.email, actor.role, target], ['manager@x.com', 'manager', id])
+    assert.deepEqual(body, payload)
+  } finally {
+    server.close()
+  }
+})
+
+// Phase 3D.2 Sub-batch 4B: returning an accepted block to Unscheduled Tasks is for signed-in planners only, needs a valid
+// duty and block id before the store is called, and passes the store's eligibility refusal through unchanged.
+test('the release route authenticates, validates ids before any store call and keeps the store’s refusal', async () => {
+  const users = fakeUsers()
+  const person = (token, role, status = 'active') => users.rows.set(`t1/${token}`, { id: randomUUID(), email: token, displayName: token, role, status, lastActiveAt: new Date() })
+  person('member@x.com', 'member')
+  person('manager@x.com', 'manager')
+  person('admin@x.com', 'admin')
+  person('pending@x.com', 'member', 'pending')
+  const calls = []
+  const id = randomUUID()
+  const entryId = randomUUID()
+  let refusal = null
+  const duties = {
+    releaseEntry: async (...args) => {
+      calls.push(args)
+      if (refusal) throw refusal
+      return { id, revision: 2, releasedMinutes: 60 }
+    },
+  }
+  const server = createApp({ verifyToken, users, duties }).listen(0)
+  await new Promise((resolve) => server.once('listening', resolve))
+  const call = (method, path, token, body) => fetch(`http://localhost:${server.address().port}/api${path}`, {
+    method, headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
+    body: method === 'GET' ? undefined : JSON.stringify(body),
+  })
+  const path = `/planning/assignments/${id}/release`
+  try {
+    for (const token of [undefined, 'bad']) assert.equal((await call('POST', path, token, { entryId })).status, 401)
+    for (const token of ['pending@x.com', 'admin@x.com']) assert.equal((await call('POST', path, token, { entryId })).status, 403, token)
+    assert.equal((await call('GET', path, 'member@x.com')).status, 405)
+    for (const [target, body] of [['/planning/assignments/not-a-uuid/release', { entryId }], [path, {}], [path, { entryId: 'x' }], [path, { entryId: [entryId] }]]) {
+      assert.equal((await call('POST', target, 'member@x.com', body)).status, 404, JSON.stringify([target, body]))
+    }
+    assert.deepEqual(calls, [])
+    for (const token of ['member@x.com', 'manager@x.com']) {
+      const response = await call('POST', path, token, { entryId, officerId: randomUUID() })
+      assert.equal(response.status, 200)
+      assert.deepEqual(await response.json(), { id, revision: 2, releasedMinutes: 60 })
+    }
+    assert.deepEqual(calls.map(([actor, target, block]) => [actor.email, target, block]),
+      [['member@x.com', id, entryId], ['manager@x.com', id, entryId]], 'the store acts for the signed-in officer only')
+    refusal = new RuleError(409, 'release_not_allowed', 'Progress is recorded for this block, so it stays in your calendar.')
+    const refused = await call('POST', path, 'member@x.com', { entryId })
+    assert.equal(refused.status, 409)
+    assert.deepEqual(await refused.json(), { code: 'release_not_allowed', message: 'Progress is recorded for this block, so it stays in your calendar.' })
+  } finally {
+    server.close()
+  }
+})

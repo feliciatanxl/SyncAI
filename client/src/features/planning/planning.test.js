@@ -1,7 +1,34 @@
 import { describe, expect, it } from 'vitest'
-import { dutyEditPayload, dutyPayload, initialDuty, visibleDuties } from './planning.js'
+import { countEventsOnHiddenDays, dutyEditPayload, dutyPayload, initialDuty, visibleDuties, visibleWeekBounds, workWeekHiddenDays } from './planning.js'
 
 describe('Team Calendar', () => {
+  it('uses configured ISO weekdays, including Saturday and Sunday, and leaves the full week visible if preferences are unavailable', () => {
+    expect(workWeekHiddenDays({ days: [2, 4, 6, 7] })).toEqual([1, 3, 5])
+    expect(workWeekHiddenDays(null)).toEqual([])
+    expect(workWeekHiddenDays({ days: [1, 2, 3, 4, 5, 6, 7] })).toEqual([])
+  })
+
+  it('formats the visible first and last work days while keeping full-week data boundaries', () => {
+    const period = { start: '2026-12-20T16:00:00Z', end: '2026-12-27T16:00:00Z' }
+    expect(visibleWeekBounds(period, [0, 6]).map((day) => day.toISOString())).toEqual([
+      '2026-12-20T16:00:00.000Z', '2026-12-24T16:00:00.000Z',
+    ])
+    expect(visibleWeekBounds(period, [1, 3, 5]).map((day) => day.toISOString())).toEqual([
+      '2026-12-21T16:00:00.000Z', '2026-12-26T16:00:00.000Z',
+    ])
+  })
+
+  it('counts events on hidden Singapore calendar days, including all-day and spanning events, once per event', () => {
+    const period = { start: '2026-11-22T16:00:00Z', end: '2026-11-29T16:00:00Z' }
+    const events = [
+      { start: '2026-11-28T02:00:00Z', end: '2026-11-28T03:00:00Z' },
+      { start: '2026-11-28', end: '2026-11-30', allDay: true },
+      { start: '2026-11-27T15:00:00Z', end: '2026-11-27T16:00:00Z' },
+      { start: '2026-11-29T16:00:00Z', end: '2026-11-29T17:00:00Z' },
+    ]
+    expect(countEventsOnHiddenDays(events, [0, 6], period)).toBe(2)
+    expect(countEventsOnHiddenDays(events, [], period)).toBe(0)
+  })
   it('unlinks without rounding existing appointment times or resubmitting an unchanged link', () => {
     const duty = { type: 'fixed', startAt: '2026-11-23T02:00:17.000Z', endAt: '2026-11-23T03:00:17.000Z',
       linkedCase: { id: 'case-id' } }
@@ -65,5 +92,16 @@ describe('Team Calendar', () => {
     expect(dutyPayload(form)).toMatchObject({ splittable: true, minSegmentMinutes: 60, durationMinutes: 180 })
     expect(dutyPayload({ ...form, fieldVisit: true })).toMatchObject({ splittable: false, minSegmentMinutes: null })
     expect(() => dutyPayload({ ...form, minSegmentMinutes: '181' })).toThrow(/minimum segment/)
+  })
+
+  it('refuses a fixed booking without a window that ends after the earlier of its deadline and SLA (4A, Q7)', () => {
+    const form = {
+      ...initialDuty({}), type: 'fixed', durationMinutes: 60,
+      startAt: '2026-11-23T10:00', endAt: '2026-11-23T11:00',
+    }
+    expect(dutyPayload({ ...form, deadline: '2026-11-23T11:00' })).toMatchObject({ endAt: '2026-11-23T03:00:00.000Z' })
+    expect(() => dutyPayload({ ...form, deadline: '2026-11-23T10:59' })).toThrow(/deadline or SLA/)
+    expect(() => dutyPayload({ ...form, deadline: '2026-11-24T10:00', slaDue: '2026-11-23T10:30' })).toThrow(/deadline or SLA/)
+    expect(dutyPayload({ ...form, type: 'flexible', deadline: '2026-11-23T10:59' })).toMatchObject({ startAt: null })
   })
 })

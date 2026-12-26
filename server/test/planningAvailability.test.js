@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildAvailability, DEFAULT_PREFERENCES, preferencesInput, validateFixedAvailability } from '../src/planningAvailability.js'
+import { buildAvailability, DEFAULT_PREFERENCES, preferencesInput } from '../src/planningAvailability.js'
 
 const range = { start: '2026-11-22T16:00:00Z', end: '2026-11-23T16:00:00Z' }
 const meeting = { start: '2026-11-23T02:00:00Z', end: '2026-11-23T03:00:00Z' }
@@ -36,12 +36,4 @@ test('availability combines protected sources and never presents partial coverag
   assert.deepEqual(partial.days[0].unverifiedWindows, day.confirmedFree)
   const malformed = buildAvailability({ ...inputs, outlook: { ...confirmed, range: { ...range, start: null } } })
   assert.equal(malformed.outlookStatus, 'unknown')
-})
-
-test('fixed bookings block protected overlaps and require complete Outlook coverage when requested', () => {
-  const touching = { start: meeting.end, end: '2026-11-23T04:00:00Z' }
-  assert.throws(() => validateFixedAvailability(meeting, [meeting], null, false), /overlaps/)
-  assert.throws(() => validateFixedAvailability(meeting, [], confirmed, true), /overlaps/)
-  assert.throws(() => validateFixedAvailability(touching, [], null, true), /could not be verified/)
-  assert.doesNotThrow(() => validateFixedAvailability(touching, [meeting], confirmed, true))
 })

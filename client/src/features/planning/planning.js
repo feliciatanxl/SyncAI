@@ -12,6 +12,38 @@ export const toPlanningInput = (value) => value ? localParts.format(new Date(val
 // EMS schedules use Singapore time. The browser's timezone does not change a booking.
 export const fromPlanningInput = (value) => value ? new Date(value + ':00+08:00').toISOString() : null
 
+// Preferences use ISO weekdays (Monday = 1, Sunday = 7). FullCalendar uses Sunday = 0.
+export function workWeekHiddenDays(preferences) {
+  const days = preferences?.days
+  if (!Array.isArray(days) || !days.length || days.some((day) => !Number.isInteger(day) || day < 1 || day > 7)) return []
+  return [0, 1, 2, 3, 4, 5, 6].filter((day) => !days.includes(day || 7))
+}
+
+// The data request still covers the full week so off-day duties can be discovered.
+export function visibleWeekBounds(period, hiddenDays) {
+  const visible = []
+  for (let start = Date.parse(period.start); start < Date.parse(period.end); start += 86_400_000) {
+    if (!hiddenDays.includes(new Date(start + 8 * 3_600_000).getUTCDay())) visible.push(start)
+  }
+  return visible.length ? [new Date(visible[0]), new Date(visible.at(-1))] : null
+}
+
+export function countEventsOnHiddenDays(events, hiddenDays, period) {
+  if (!hiddenDays.length || !period) return 0
+  const dayLength = 86_400_000
+  const hiddenRanges = []
+  for (let start = Date.parse(period.start); start < Date.parse(period.end); start += dayLength) {
+    const weekday = new Date(start + 8 * 3_600_000).getUTCDay()
+    if (hiddenDays.includes(weekday)) hiddenRanges.push([start, start + dayLength])
+  }
+  const boundary = (value, allDay) => Date.parse(allDay ? value + 'T00:00:00+08:00' : value)
+  return events.filter(({ start, end, allDay }) => {
+    const from = boundary(start, allDay)
+    const to = boundary(end, allDay)
+    return hiddenRanges.some(([dayStart, dayEnd]) => from < dayEnd && to > dayStart)
+  }).length
+}
+
 export function initialDuty({ officerId, start, duty }) {
   return {
     officerId: duty?.officerId || officerId || '',
@@ -68,6 +100,10 @@ export function dutyPayload(form) {
     if (startAt && (startAt < windowStart || endAt > latest)) {
       throw Object.assign(new Error('The fixed booking must stay inside the appointment window and end by its deadline.'), { dutyField: 'windowStart' })
     }
+  }
+  // Matches the server: a fixed booking ends by the earlier of the deadline and SLA, with or without a window.
+  if (startAt && cutoff && endAt > cutoff) {
+    throw Object.assign(new Error('The appointment must end by its deadline or SLA.'), { dutyField: 'startAt' })
   }
   if (startAt && Date.parse(endAt) - Date.parse(startAt) < durationMinutes * 60_000) {
     throw Object.assign(new Error('The booked time is shorter than the estimated duration.'), { dutyField: 'startAt' })

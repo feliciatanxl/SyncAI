@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { Tooltip } from '@fluentui/react-components'
+import { Button, Popover, PopoverSurface, Tooltip } from '@fluentui/react-components'
 import {
   ArrowCounterclockwise16Regular, CalendarCancel16Regular, CalendarLtr16Regular, CheckmarkCircle16Filled, CheckmarkCircle16Regular,
-  Clock16Regular, LockClosed16Regular, VehicleCar16Regular,
+  Clock16Regular, Dismiss20Regular, LockClosed16Regular, VehicleCar16Regular, Warning12Filled,
 } from '@fluentui/react-icons'
-import { EVENT_SOURCE } from './calendarEvents.js'
-import { PLANNING_ZONE } from './planning.js'
+import { EVENT_SOURCE, protectedOverlap } from './calendarEvents.js'
+import { PLANNING_ZONE, toPlanningInput } from './planning.js'
 
 const eventTypes = {
   [EVENT_SOURCE.accepted]: { label: 'Accepted', Icon: CheckmarkCircle16Regular },
@@ -20,7 +20,7 @@ const clock = new Intl.DateTimeFormat('en-GB', {
   timeZone: PLANNING_ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 })
 
-export default function CalendarEventCard({ event, data, viewType, officer, formatTime, formatAllDay }) {
+export default function CalendarEventCard({ event, data, viewType, officer, formatTime, formatAllDay, overlapping, conflicts = [] }) {
   const card = useRef(null)
   const [tooltipOpen, setTooltipOpen] = useState(false)
   const source = event.extendedProps.source
@@ -31,9 +31,10 @@ export default function CalendarEventCard({ event, data, viewType, officer, form
   const stateLabel = completed ? 'Completed block' : progress ? 'Unfinished block' : label
   const travel = source === EVENT_SOURCE.travel
   const split = data.segmentCount > 1
-  const timed = !event.allDay && viewType !== 'dayGridMonth'
-  const minutes = (event.end - event.start) / 60_000
+  const timed = !event.allDay && viewType.startsWith('timeGrid')
+  const short = timed && event.end - event.start <= 15 * 60_000
   const title = travel ? 'Travel · ' + data.durationMinutes + ' min' : event.title
+  const secondary = data.location || data.category || officer
   const compactTime = !event.allDay && event.start && event.end
     ? clock.format(event.start) + '–' + clock.format(event.end) : ''
   const fullTime = event.start && event.end
@@ -44,7 +45,9 @@ export default function CalendarEventCard({ event, data, viewType, officer, form
     progress ? progress.completedMinutes + ' of ' + progress.plannedMinutes + ' min confirmed' : '',
     data.carryOver ? 'Carry-over' : '',
     split ? 'Part ' + data.segmentIndex + ' of ' + data.segmentCount + ', ' + data.durationMinutes + ' min' : '',
-    fullTime, officer, travel ? data.status : '',
+    fullTime, officer, data.category, data.location, travel ? data.status : '',
+    // Phase 3D.2 Sub-batch 4B: a named conflict is read out with the block; the card itself shows a small marker.
+    conflicts.length ? 'Conflict: ' + conflicts.map(({ message }) => message).join(' ') : '',
   ].filter(Boolean).join(' · ')
 
   useEffect(() => {
@@ -67,21 +70,22 @@ export default function CalendarEventCard({ event, data, viewType, officer, form
   return (
     <Tooltip content={description} relationship="inaccessible" visible={tooltipOpen}
       onVisibleChange={(_, { visible }) => setTooltipOpen(visible)} positioning="above">
-      <span ref={card} className="planning-event" data-source={source} data-timed={timed}
-        data-stacked={timed && minutes >= 45 && !travel} data-brief={timed && minutes < 15}>
+      <span ref={card} className="planning-event" data-source={source} data-timed={timed} data-short={short} data-overlapping={overlapping}
+        data-conflict={conflicts.length > 0 || undefined}>
         <span className="visually-hidden">{description}</span>
         <span className="planning-event-content" aria-hidden="true">
           <span className="planning-event-main">
             <StateIcon className="planning-event-icon" />
             <span className="planning-event-name">{title}</span>
+            {conflicts.length > 0 && <Warning12Filled className="planning-event-conflict" />}
             {split && <span className="planning-event-part">{data.segmentIndex}/{data.segmentCount}</span>}
             {data.carryOver && !progress && <ArrowCounterclockwise16Regular className="planning-event-icon" />}
           </span>
-          {(compactTime || officer || split) && (
+          {(compactTime || secondary || split) && (
             <span className="planning-event-meta">
               {compactTime && <span>{compactTime}</span>}
               {split && <span>{data.durationMinutes} min</span>}
-              {officer && <span>{officer}</span>}
+              {secondary && <span className="planning-event-secondary">{secondary}</span>}
             </span>
           )}
         </span>
@@ -90,14 +94,69 @@ export default function CalendarEventCard({ event, data, viewType, officer, form
   )
 }
 
+const outlookStatuses = { busy: 'Busy', tentative: 'Tentative', oof: 'Away', free: 'Free', workingElsewhere: 'Working elsewhere', unknown: 'Availability unknown' }
+
+function overflowStatus(source, data) {
+  const progress = source === EVENT_SOURCE.accepted ? data.progress : data.blockProgress
+  if (progress) return progress.completedMinutes === progress.plannedMinutes ? 'Completed' : 'Unfinished'
+  if (source === EVENT_SOURCE.outlook) return 'Outlook · ' + (outlookStatuses[data.showAs] ?? 'Availability unknown')
+  if (source === EVENT_SOURCE.travel) return data.status + ' travel'
+  if (source === EVENT_SOURCE.duty) return 'Protected appointment'
+  if (source === EVENT_SOURCE.exception) return data.kind === 'hours' ? 'Working hours override' : 'Unavailable'
+  return eventTypes[source].label
+}
+
+export function CalendarOverlapPopover({ anchor, date, timed, entries, allEntries, mine, onClose, onSelect, formatTime, formatAllDay, formatDate }) {
+  if (!entries.length) return null
+  return (
+    <Popover open positioning={{ target: anchor?.querySelector('.planning-more-label') ?? anchor, position: 'below', align: 'end' }} closeOnScroll
+      onOpenChange={(_, data) => { if (!data.open) onClose() }}>
+      <PopoverSurface className="planning-overlap-popover" aria-label={'Events on ' + formatDate(date)}>
+        <div className="planning-overlap-header">
+          <div><h3>{formatDate(date)}</h3><span>{entries.length} {timed ? 'overlapping events' : 'events'}</span></div>
+          <Button appearance="subtle" size="small" icon={<Dismiss20Regular />} aria-label="Close event list" onClick={onClose} />
+        </div>
+        <ul className="planning-overlap-list">
+          {entries.map((entry) => {
+            const { input, data } = entry
+            const source = input.extendedProps.source
+            const { Icon } = eventTypes[source]
+            const start = new Date(input.start)
+            const end = new Date(input.end)
+            const timing = input.allDay ? formatAllDay({ start, end })
+              : toPlanningInput(start).slice(0, 10) === toPlanningInput(end).slice(0, 10)
+                ? clock.format(start) + '–' + clock.format(end) + ' SGT'
+                : formatTime(start) + ' – ' + formatTime(end)
+            const conflict = protectedOverlap(entry, allEntries, mine)
+            return (
+              <li key={input.id}>
+                <button type="button" className="planning-event planning-overlap-row" data-source={source}
+                  onClick={() => onSelect(input.id)}>
+                  <span className="planning-overlap-title"><Icon aria-hidden="true" /><strong>{input.title}</strong></span>
+                  <span className="planning-overlap-meta"><span>{timing}</span><span>{overflowStatus(source, data)}</span></span>
+                  {(!mine && data.officerName) && <span className="planning-overlap-meta">{data.officerName}</span>}
+                  {conflict && <span className="planning-overlap-conflict">Overlaps protected time</span>}
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      </PopoverSurface>
+    </Popover>
+  )
+}
+
 export function CalendarEventLegend() {
   return (
-    <ul className="planning-event-legend" aria-label="Calendar event legend">
-      {Object.entries(eventTypes).map(([source, { label, Icon }]) => (
-        <li key={source} data-source={source}>
-          <span className="planning-event-swatch"><Icon aria-hidden="true" /></span>{label}
-        </li>
-      ))}
-    </ul>
+    <details className="planning-legend-details">
+      <summary>Event colours</summary>
+      <ul className="planning-event-legend" aria-label="Calendar event legend">
+        {Object.entries(eventTypes).map(([source, { label, Icon }]) => (
+          <li key={source} data-source={source}>
+            <span className="planning-event-swatch"><Icon aria-hidden="true" /></span>{label}
+          </li>
+        ))}
+      </ul>
+    </details>
   )
 }

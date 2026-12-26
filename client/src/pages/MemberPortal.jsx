@@ -45,6 +45,7 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
   const name = me.displayName || me.email || t('app.unnamed')
   const [casesVersion, setCasesVersion] = useState(0)
   const [caseLink, setCaseLink] = useState(null)
+  const [planLink, setPlanLink] = useState(null)
   const notifState = useCaseNotifications(me, getToken, current, casesVersion)
 
   const openFromNotification = (nextSection, notif) => {
@@ -68,7 +69,7 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
       tag={active ? t(`role.${me.role}`) : t(`status.${me.status}`)}
       sections={ids.map((id) => ({ id, icon: ICONS[id] }))}
       section={current}
-      onSection={setSection}
+      onSection={(next) => { setPlanLink(null); setSection(next) }}
       account={{ name, email: me.email, photo, tenantId, onSwitchAccount, onSignOut }}
     >
       {current === 'overview' ? (
@@ -77,11 +78,11 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
         <CaseActionCentre me={me} getToken={getToken} deepLink={caseLink} onCasesChanged={() => setCasesVersion((v) => v + 1)} />
       ) : current === 'tasks' ? (
         <ComingSoon icon={<TaskListLtr24Regular />} title={t('nav.tasks')} heading={t('member.tasks.heading')} text={t('member.tasks.text')}>
-          <MicrosoftToDo me={me} />
+          <MicrosoftToDo me={me} getToken={getToken} onOpenPlan={(link) => { setPlanLink(link); setSection('plan') }} />
         </ComingSoon>
       ) : current === 'plan' ? (
         <Suspense fallback={<Spinner label={t('app.loading')} />}>
-          <TeamCalendar key={me.id} me={me} getToken={getToken} />
+          <TeamCalendar key={me.id} me={me} getToken={getToken} deepLink={planLink} />
         </Suspense>
       ) : current === 'team' ? (
         <MyTeam getToken={getToken} />
