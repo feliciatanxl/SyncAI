@@ -32,3 +32,11 @@ export function relativeTime(date, now, locale) {
   if (minutes < 24 * 60) return rtf.format(-Math.floor(minutes / 60), 'hour')
   return rtf.format(-Math.floor(minutes / (24 * 60)), 'day')
 }
+
+export const SINGAPORE = 'Asia/Singapore'
+
+const singaporeDay = new Intl.DateTimeFormat('en-CA', {
+  timeZone: SINGAPORE, year: 'numeric', month: '2-digit', day: '2-digit',
+})
+
+export const singaporeDayKey = (date) => singaporeDay.format(new Date(date))

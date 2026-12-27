@@ -510,11 +510,12 @@ code { font-size: 0.9em; }
 
 /* ---------- Activity ---------- */
 .activity-tools { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 16px; }
-.activity-filter { display: grid; gap: 4px; min-width: 220px; }
-.activity-filter > span, .activity-filter-header > span { font-size: 0.8125rem; font-weight: 600; color: var(--colorNeutralForeground2); }
-.activity-filter-header { display: flex; justify-content: space-between; align-items: baseline; }
-.activity-clear-btn { background: none; border: none; padding: 0; font-size: 0.75rem; color: var(--colorBrandForeground1); cursor: pointer; text-decoration: underline; }
-.activity-clear-btn:hover { color: var(--colorBrandForeground2); }
+.activity-filter { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; flex: 1 1 148px; min-width: 0; }
+.activity-filter:nth-child(2) { flex-grow: 1.25; }
+.activity-filter .fui-Select, .activity-filter .fui-Input { width: 100%; min-width: 0; }
+.activity-filter .fui-Select__select { max-width: 100%; min-width: 0; text-overflow: ellipsis; }
+.activity-tool-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.activity-filter > span { font-size: 0.8125rem; font-weight: 600; color: var(--colorNeutralForeground2); }
 .activity-day { margin-bottom: 20px; }
 .activity-day h2 { font-size: 0.875rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--colorNeutralForeground3); margin: 0 0 8px; }
 .activity-list { list-style: none; margin: 0; padding: 4px 0; }
@@ -525,6 +526,7 @@ code { font-size: 0.9em; }
 .activity-item.tone-bad .activity-icon { background: var(--colorPaletteRedBackground1); color: var(--colorPaletteRedForeground1); }
 .activity-item.tone-info .activity-icon { background: var(--colorBrandBackground2); color: var(--colorBrandForeground1); }
 .activity-text { overflow-wrap: anywhere; }
+.activity-case-reference { display: block; }
 .activity-item time { font-size: 0.8125rem; color: var(--colorNeutralForeground3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .activity-more { display: flex; justify-content: center; margin-top: 8px; }
 .privacy-note { display: flex; gap: 8px; align-items: flex-start; margin-top: 20px; max-width: 70ch; }
@@ -939,32 +941,7 @@ code { font-size: 0.9em; }
   font-style: italic;
 }
 
-.team-add-form {
-  display: flex;
-  gap: 8px;
-  margin-top: 6px;
-}
 
-.team-add-form .fui-Select {
-  flex: 1;
-}
-
-.team-all-assigned-hint {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 6px;
-  background: var(--colorNeutralBackground2);
-  font-size: 0.8125rem;
-  color: var(--colorNeutralForeground3);
-  line-height: 1.4;
-}
-
-.team-all-assigned-hint svg {
-  flex: none;
-  color: var(--colorBrandForeground1);
-}
 
 /* Empty card for Teams (Microsoft 365 style) */
 .empty-card {
@@ -1287,64 +1264,156 @@ code { font-size: 0.9em; }
     align-items: stretch;
   }
   .teams-toolbar-left {
+    flex: 0 1 auto;
     flex-direction: column;
     align-items: stretch;
   }
   .teams-search {
+    flex: 0 1 auto;
     max-width: 100%;
   }
 }
 
-/* Manager My Team view */
-.myteam-content {
-  padding: 16px 20px 20px;
-  border-top: 1px solid var(--colorNeutralStroke2);
+/* Manager My Team */
+.managed-team-card {
+  min-width: 0;
+  border: 1px solid var(--colorNeutralStroke1);
+  border-radius: 12px;
   background: var(--colorNeutralBackground1);
 }
-
-.myteam-empty-state {
-  display: flex;
-  flex-direction: column;
+.managed-team-heading { margin: 0; }
+.managed-team-toggle {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
-  justify-content: center;
-  text-align: center;
-  padding: 32px 20px;
-  border-radius: 8px;
-  background: var(--colorNeutralBackground2);
-  border: 1px dashed var(--colorNeutralStroke2);
-  gap: 6px;
-}
-
-.myteam-empty-icon {
-  display: inline-grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  background: var(--colorNeutralBackground3);
-  color: var(--colorNeutralForeground3);
-  margin-bottom: 4px;
-}
-
-.myteam-empty-icon svg {
-  font-size: 22px;
-  width: 22px;
-  height: 22px;
-}
-
-.myteam-empty-state h3 {
-  margin: 0;
-  font-size: 0.9375rem;
-  font-weight: 600;
+  gap: 12px;
+  width: 100%;
+  border: 0;
+  border-radius: 11px;
+  padding: 14px 16px;
+  background: transparent;
   color: var(--colorNeutralForeground1);
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+}
+.managed-team-toggle:hover { background: var(--colorNeutralBackground1Hover); }
+.managed-team-toggle:focus-visible { outline: 2px solid var(--colorBrandStroke1); outline-offset: -3px; }
+.managed-team-info { display: grid; gap: 4px; }
+.managed-team-name { font-size: 1rem; font-weight: 650; overflow-wrap: anywhere; }
+.managed-team-counts {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  row-gap: 2px;
+  color: var(--colorNeutralForeground2);
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+.managed-team-chevron { transition: transform 150ms ease; }
+.managed-team-toggle[aria-expanded="true"] .managed-team-chevron { transform: rotate(180deg); }
+.managed-team-content { padding: 0 16px; }
+.managed-team-list,
+.role-overview ul,
+.team-picker-list { list-style: none; margin: 0; padding: 0; }
+.managed-team-person {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 14rem);
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0;
+  border-top: 1px solid var(--colorNeutralStroke2);
+}
+.managed-team-person-info,
+.managed-team-person-meta { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.managed-team-person-meta { justify-items: end; text-align: end; }
+.managed-team-person-meta time { font-variant-numeric: tabular-nums; }
+.managed-team-empty { padding: 12px 0; border-top: 1px solid var(--colorNeutralStroke2); }
+.managed-team-empty h3, .managed-team-empty p { margin: 0; }
+.managed-team-empty h3 { font-size: 0.9375rem; }
+
+.panel.role-overview {
+  align-self: start;
+  display: grid;
+  align-items: start;
+  gap: 16px;
+  min-width: 0;
+  padding: clamp(18px, 2vw, 28px);
+  overflow-wrap: anywhere;
+}
+.role-overview h2, .role-overview h3, .role-overview p { margin: 0; }
+.role-overview h2, .role-overview h3 { font-size: 0.875rem; font-weight: 650; }
+.role-overview-header, .role-overview-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.role-overview-identity { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 12px; }
+.role-overview-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: var(--colorBrandBackground2);
+  color: var(--colorBrandForeground1);
+}
+.role-overview-title { display: grid; justify-items: start; gap: 4px; }
+.role-overview-designation { font-size: 1.25rem; font-weight: 650; line-height: 1.25; }
+.role-overview-description { font-size: 0.875rem; line-height: 1.5; }
+.role-overview-section {
+  display: grid;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--colorNeutralStroke2);
+}
+.role-overview li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  padding-block: 8px;
+}
+.role-overview li + li { border-top: 1px solid var(--colorNeutralStroke2); }
+.role-overview-row-icon { display: grid; place-items: center; color: var(--colorBrandForeground1); }
+.role-overview .role-overview-action {
+  margin-inline-start: auto;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  padding-inline: 0;
+  color: var(--colorBrandForeground1);
 }
 
-.myteam-empty-state p {
-  margin: 0;
-  font-size: 0.8125rem;
-  color: var(--colorNeutralForeground3);
-  max-width: 420px;
-  line-height: 1.4;
+.team-picker-content { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.team-picker-name { margin: 0; font-weight: 650; }
+.fui-DialogActions.team-picker-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; }
+.team-picker-actions > button { max-width: 100%; white-space: normal; }
+.team-picker-list { max-height: min(20rem, 38vh); overflow: auto; }
+.team-picker-list li + li { border-top: 1px solid var(--colorNeutralStroke2); }
+.team-picker-list .fui-Checkbox { display: flex; align-items: center; width: 100%; }
+.team-picker-list .fui-Checkbox__label { flex: 1; min-width: 0; }
+.team-picker-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.team-picker-person { display: grid; }
+.team-picker-empty p, .team-picker-content > p { margin: 0; }
+.team-picker-errors { margin-block: 4px 0; padding-inline-start: 20px; }
+.activity-text { overflow-wrap: anywhere; }
+.activity-case-reference { display: block; }
+
+@media (max-width: 600px) {
+  .managed-team-toggle { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .managed-team-avatars { display: none; }
+  .managed-team-person { grid-template-columns: auto minmax(0, 1fr); }
+  .managed-team-person-meta { grid-column: 2; justify-items: start; text-align: start; }
+}
+@media (max-width: 420px) {
+  .team-picker-row { grid-template-columns: auto minmax(0, 1fr); }
+  .team-picker-row > :last-child { grid-column: 2; justify-self: start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .managed-team-chevron { transition: none; }
 }
 
 /* Outlook calendar (live Microsoft Graph data) */

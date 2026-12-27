@@ -14,12 +14,10 @@ import {
   ChevronUp20Regular,
   PeopleTeam20Regular,
   PeopleTeam24Regular,
-  Person20Regular,
-  PresenceAvailable12Filled,
 } from '@fluentui/react-icons'
 import { apiRequest } from '../lib/api.js'
 import { useLocale, useT } from '../lib/i18n.js'
-import { relativeTime, useNow } from '../lib/time.js'
+import { SINGAPORE, singaporeDayKey, useNow } from '../lib/time.js'
 import PageHeader, { HeroStat } from './PageHeader.jsx'
 
 const STATUS_COLOR = { pending: 'warning', active: 'success', disabled: 'subtle' }
@@ -31,6 +29,7 @@ export default function MyTeam({ getToken }) {
   const now = useNow()
   const [teams, setTeams] = useState(null)
   const [error, setError] = useState(null)
+  const [attempt, setAttempt] = useState(0)
   const [query, setQuery] = useState('')
   const [expandedIds, setExpandedIds] = useState(() => new Set())
 
@@ -38,22 +37,23 @@ export default function MyTeam({ getToken }) {
     const controller = new AbortController()
     apiRequest('/my-teams', { getToken, signal: controller.signal }).then(
       (list) => {
+        if (controller.signal.aborted) return
         setTeams(list)
         if (list && list.length > 0) {
           // By default expand the first team (or all if 2 or fewer) so it feels approachable
           setExpandedIds(new Set(list.length <= 2 ? list.map((item) => item.id) : [list[0].id]))
         }
       },
-      (err) => err.name !== 'AbortError' && setError(err)
+      (err) => !controller.signal.aborted && setError(err)
     )
     return () => controller.abort()
-  }, [getToken])
+  }, [getToken, attempt])
 
   const allMembers = (teams ?? []).flatMap((team) => team.members)
-  const today = new Date(now)
-  today.setHours(0, 0, 0, 0)
-  const totalActiveToday = allMembers.filter((m) => m.lastActiveAt && new Date(m.lastActiveAt) >= today).length
-  const nameOf = (m) => m.displayName || m.email
+  const today = singaporeDayKey(now)
+  const wasActiveToday = (m) => m.lastActiveAt && singaporeDayKey(m.lastActiveAt) === today
+  const totalActiveToday = allMembers.filter(wasActiveToday).length
+  const nameOf = (m) => m.displayName || m.email || t('app.unnamed')
 
   // Filter teams and their members based on search box
   const q = query.trim().toLowerCase()
@@ -99,8 +99,9 @@ export default function MyTeam({ getToken }) {
         <MessageBar intent="error" className="portal-error">
           <MessageBarBody>
             <MessageBarTitle>{t('err.loadTeams')}</MessageBarTitle>
-            {error.message}
+            {t('myteam.loadRetry')}
           </MessageBarBody>
+          <Button onClick={() => { setError(null); setTeams(null); setAttempt((n) => n + 1) }}>{t('app.retry')}</Button>
         </MessageBar>
       ) : teams == null ? (
         <div className="panel">
@@ -155,122 +156,71 @@ export default function MyTeam({ getToken }) {
               {shownTeams.map((team) => {
                 const isExpanded = expandedIds.has(team.id)
                 const teamMembers = team.members ?? []
-                const activeCount = teamMembers.filter(
-                  (m) => m.lastActiveAt && new Date(m.lastActiveAt) >= today
-                ).length
+                const activeCount = teamMembers.filter(wasActiveToday).length
                 const memberCountLabel =
                   teamMembers.length === 1
                     ? t('teams.memberCountOne')
                     : t('teams.memberCount', { n: teamMembers.length })
 
                 return (
-                  <section
-                    key={team.id}
-                    className={`team-card ${isExpanded ? 'is-expanded' : ''}`}
-                    aria-labelledby={`myteam-${team.id}`}
-                  >
-                    <div
-                      className="team-card-header"
-                      onClick={() => toggleExpand(team.id)}
-                      role="button"
-                      tabIndex={0}
-                      aria-expanded={isExpanded}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          toggleExpand(team.id)
-                        }
-                      }}
-                    >
-                      <div className="team-card-main">
-                        <span className="team-card-icon" aria-hidden="true">
-                          <PeopleTeam20Regular />
+                  <section key={team.id} className="managed-team-card" aria-labelledby={`myteam-${team.id}`}>
+                    <h2 className="managed-team-heading">
+                      <button
+                        type="button"
+                        className="managed-team-toggle"
+                        aria-expanded={isExpanded}
+                        aria-controls={`myteam-content-${team.id}`}
+                        onClick={() => toggleExpand(team.id)}
+                      >
+                        <span className="team-card-icon" aria-hidden="true"><PeopleTeam20Regular /></span>
+                        <span className="managed-team-info">
+                          <span id={`myteam-${team.id}`} className="managed-team-name">{team.name}</span>
+                          <span className="managed-team-counts">
+                            <span>{memberCountLabel}</span>
+                            <span>{t(activeCount === 1 ? 'myteam.activeCountOne' : 'myteam.activeCount', { n: activeCount })}</span>
+                          </span>
                         </span>
-                        <div className="team-card-info">
-                          <div className="team-card-title-row">
-                            <h2 id={`myteam-${team.id}`}>{team.name}</h2>
-                          </div>
-                          <div className="team-badges-row">
-                            <span className="team-badge">
-                              <Person20Regular /> {memberCountLabel}
-                            </span>
-                            {activeCount > 0 && (
-                              <span className="team-badge is-active">
-                                <PresenceAvailable12Filled />{' '}
-                                {activeCount === 1
-                                  ? t('myteam.activeCountOne')
-                                  : t('myteam.activeCount', { n: activeCount })}
-                              </span>
-                            )}
-                            {teamMembers.length > 0 && (
-                              <div className="team-avatar-stack" aria-hidden="true">
-                                {teamMembers.slice(0, 4).map((m) => (
-                                  <Avatar key={m.id} name={nameOf(m)} size={24} color="colorful" />
-                                ))}
-                                {teamMembers.length > 4 && (
-                                  <span className="team-avatar-more">+{teamMembers.length - 4}</span>
-                                )}
-                              </div>
-                            )}
-                          </div>
+                        <span className="team-avatar-stack managed-team-avatars" aria-hidden="true">
+                          {teamMembers.slice(0, 4).map((m) => (
+                            <Avatar key={m.id} name={nameOf(m)} size={24} color="colorful" />
+                          ))}
+                          {teamMembers.length > 4 && <span className="team-avatar-more">+{teamMembers.length - 4}</span>}
+                        </span>
+                        <ChevronDown20Regular className="managed-team-chevron" aria-hidden="true" />
+                      </button>
+                    </h2>
+                    <div hidden={!isExpanded} id={`myteam-content-${team.id}`} className="managed-team-content">
+                      {teamMembers.length === 0 ? (
+                        <div className="managed-team-empty">
+                          <h3>{t('teams.noMembers')}</h3>
+                          <p className="muted">{t('myteam.emptyMembersHint')}</p>
                         </div>
-                      </div>
-
-                      <div className="team-card-controls" onClick={(e) => e.stopPropagation()}>
-                        <Button
-                          appearance="subtle"
-                          size="small"
-                          icon={isExpanded ? <ChevronUp20Regular /> : <ChevronDown20Regular />}
-                          onClick={() => toggleExpand(team.id)}
-                          aria-label={isExpanded ? t('teams.collapseAll') : t('teams.expandAll')}
-                        />
-                      </div>
+                      ) : (
+                        <ul className="managed-team-list">
+                          {teamMembers.map((m) => (
+                            <li key={m.id} className="managed-team-person">
+                              <Avatar name={nameOf(m)} size={36} color="colorful" aria-hidden="true" />
+                              <div className="managed-team-person-info">
+                                <strong>{nameOf(m)}</strong>
+                                {m.email && <span className="muted small">{m.email}</span>}
+                                {m.role && <span className="muted small">{t(`role.${m.role}`)}</span>}
+                              </div>
+                              <div className="managed-team-person-meta">
+                                <Badge appearance="tint" color={STATUS_COLOR[m.status]}>{t(`status.${m.status}`)}</Badge>
+                                <span className="muted small">
+                                  {t('people.lastActive')}{' · '}
+                                  {m.lastActiveAt
+                                    ? <time dateTime={m.lastActiveAt}>{new Date(m.lastActiveAt).toLocaleString(locale, {
+                                        timeZone: SINGAPORE, dateStyle: 'medium', timeStyle: 'short',
+                                      })}</time>
+                                    : t('lastActive.never')}
+                                </span>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
-
-                    {isExpanded && (
-                      <div className="myteam-content">
-                        {teamMembers.length === 0 ? (
-                          <div className="myteam-empty-state">
-                            <div className="myteam-empty-icon" aria-hidden="true">
-                              <Person20Regular />
-                            </div>
-                            <h3>{t('teams.noMembers')}</h3>
-                            <p>{t('myteam.emptyMembersHint')}</p>
-                          </div>
-                        ) : (
-                          <ul className="team-people-list">
-                            {teamMembers.map((m) => (
-                              <li key={m.id} className="team-person-item">
-                                <Avatar name={nameOf(m)} size={36} color="colorful" />
-                                <div className="team-person-details">
-                                  <div className="team-person-name-row">
-                                    <strong>{nameOf(m)}</strong>
-                                    <Badge appearance="tint" color={STATUS_COLOR[m.status]}>
-                                      {t(`status.${m.status}`)}
-                                    </Badge>
-                                  </div>
-                                  <span>{m.email}</span>
-                                </div>
-                                <div className="team-person-meta">
-                                  <span className="team-last">
-                                    {m.lastActiveAt ? (
-                                      <time
-                                        dateTime={m.lastActiveAt}
-                                        title={new Date(m.lastActiveAt).toLocaleString(locale)}
-                                      >
-                                        {relativeTime(m.lastActiveAt, now, locale) ?? t('lastActive.justNow')}
-                                      </time>
-                                    ) : (
-                                      t('lastActive.never')
-                                    )}
-                                  </span>
-                                </div>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    )}
                   </section>
                 )
               })}

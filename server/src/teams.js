@@ -29,6 +29,7 @@ export function checkPlacement({ user, kind, inThisTeam, memberTeamName }) {
   if (kind === 'manager' && user.role !== 'manager') throw new RuleError(400, 'not_manager', 'Only people with the Manager role can manage a team.')
   if (kind === 'member' && user.role !== 'member') throw new RuleError(400, 'not_member', 'Only team members can join a team as a member.')
   if (user.status === 'disabled') throw new RuleError(400, 'disabled', 'Turn their access back on before adding them to a team.')
+  if (user.status !== 'active') throw new RuleError(400, 'approval_required', 'Approve this account in People before adding it to a team.')
   if (inThisTeam) throw new RuleError(409, 'already_in_team', 'They’re already in this team.')
   if (kind === 'member' && memberTeamName) {
     throw new RuleError(409, 'member_has_team', `They’re already in ${memberTeamName}. Remove them there first.`, { team: memberTeamName })

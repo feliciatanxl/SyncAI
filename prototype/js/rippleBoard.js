@@ -391,7 +391,8 @@ export function applyDecision(s, scenarioId, optionId, actor) {
     }
   }
   s.rippleDecisions ||= [];
-  s.rippleDecisions.unshift({ scenarioId, label: board.def.label, optionId, optionLabel: option.label, at: NOW, by: actor, changed, summary: option.explain.headline });
+  const moves = option.moves.map((m) => `${m.title}: ${m.from} to ${m.to}`);
+  s.rippleDecisions.unshift({ scenarioId, label: board.def.label, optionId, optionLabel: option.label, at: NOW, by: actor, changed, summary: option.explain.headline, moves });
   s.rippleDecisions = s.rippleDecisions.slice(0, 10);
   logActivity(s, `Ripple Intelligence: approved "${option.label}" for ${board.def.label} (${changed} change${changed === 1 ? '' : 's'}).`, actor);
   return changed;

@@ -16,13 +16,19 @@ export class ApiError extends Error {
 // Calls the SyncAI API. Resolves with the parsed body (null for 204), or throws ApiError.
 // `getToken` is an async function returning an Entra access token, passed in by the caller.
 export async function apiRequest(path, { method = 'GET', body, getToken, signal } = {}) {
+  const isForm = typeof FormData !== 'undefined' && body instanceof FormData
   const headers = { Accept: 'application/json' }
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (body !== undefined && !isForm) headers['Content-Type'] = 'application/json'
   if (getToken) headers.Authorization = `Bearer ${await getToken()}`
 
   let res
   try {
-    res = await fetch(`${BASE_URL}${path}`, { method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body) })
+    res = await fetch(`${BASE_URL}${path}`, {
+      method,
+      headers,
+      signal,
+      body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
+    })
   } catch (err) {
     if (err.name === 'AbortError') throw err
     throw new ApiError(0)
@@ -32,6 +38,27 @@ export async function apiRequest(path, { method = 'GET', body, getToken, signal 
   const data = res.status === 204 ? null : isJson ? await res.json().catch(() => null) : await res.text()
   if (!res.ok) throw new ApiError(res.status, isJson ? data : null)
   return data
+}
+
+// Downloads an authorised binary attachment with bearer token, returning { blob, fileName, contentType }.
+export async function apiDownload(path, { getToken, signal } = {}) {
+  const headers = {}
+  if (getToken) headers.Authorization = `Bearer ${await getToken()}`
+  let res
+  try {
+    res = await fetch(`${BASE_URL}${path}`, { method: 'GET', headers, signal })
+  } catch (err) {
+    if (err.name === 'AbortError') throw err
+    throw new ApiError(0)
+  }
+  if (!res.ok) {
+    const isJson = res.headers.get('content-type')?.includes('application/json')
+    throw new ApiError(res.status, isJson ? await res.json().catch(() => null) : null)
+  }
+  const blob = await res.blob()
+  const disposition = res.headers.get('content-disposition') || ''
+  const match = disposition.match(/filename="([^"]+)"/i)
+  return { blob, fileName: match?.[1] || 'attachment', contentType: res.headers.get('content-type') || blob.type }
 }
 
 // Like apiRequest, but for a plain-text answer streamed while it's written. Calls onText(textSoFar) as pieces

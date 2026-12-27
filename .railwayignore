@@ -1,0 +1,95 @@
+# Exclusions for Railway CLI (`railway up`) deployments from the repository root
+# so ONLY the clean SyncAI server webhook runtime is packaged and uploaded.
+# Note: Only used by `railway up` CLI uploads (does not affect GitHub `main` builds later).
+
+# Git metadata & workflows
+.git/
+**/.git/
+.gitignore
+.gitattributes
+.github/
+**/.github/
+
+# Environment files & credentials
+.env
+.env.*
+*.env
+**/.env
+**/.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.der
+*.jks
+*.keystore
+*credential*
+*.secrets.json
+secrets/
+**/secrets/
+
+# Database backups, dumps & local database files
+*.sql
+*.dump
+*.bak
+*.backup
+*.sqlite
+*.sqlite3
+*.db
+backups/
+**/backups/
+pgdata/
+**/pgdata/
+
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Test files, fixtures & build/test artefacts
+test/
+**/test/
+tests/
+**/tests/
+**/*.test.*
+**/*.spec.*
+coverage/
+**/coverage/
+.nyc_output/
+**/.nyc_output/
+test-results/
+playwright-report/
+.vitest/
+vitest.config.*
+*.log
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+tmp/
+**/tmp/
+temp/
+**/temp/
+.tmp/
+
+# Frontend, prototype, docs & local maintenance/seed scripts
+client/
+prototype/
+docs/
+dist/
+build/
+server/scripts/
+server/README.md
+README.md
+CODE_OF_CONDUCT.md
+CONTRIBUTING.md
+LICENSE
+SECURITY.md
+*.md
+
+# IDE / OS metadata
+.vscode/
+.vs/
+.idea/
+.DS_Store
+Thumbs.db

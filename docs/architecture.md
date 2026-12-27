@@ -340,3 +340,31 @@ The integration foundation connecting the four workstreams is defined by shared 
 
 All four workstreams unite under SyncAI's single core product differentiator:  
 **Operationally Aware AI Scheduling** — combining Consequence-Aware Priority, Capacity-Aware Planning, and Operational Ripple Intelligence. Four workstreams do not represent four separate products or competing value propositions.
+
+## 9. My Plan and Case Action Centre integration
+
+### Linking and permissions
+
+- A duty may reference one case. Multiple duties, including standalone duties with no case reference, can coexist within a team. Managers create or change links through My Plan. The duty API validates the manager's existing assignment permissions and requires a case in the assignment's team.
+- Case information in duty responses is limited to ID, number, title, deadline and stage. The server includes this information for an authorised team manager or for an officer who is both assigned the duty and currently owns the case within that team. The Case Action Centre applies its own permission check to the case details endpoint. Changing case ownership changes visibility on the next fetch and leaves duty ownership intact.
+- A case deadline is shown as case information. Planning uses the duty's own deadline, priority factors and constraints. Changing the case deadline leaves existing duty deadlines and schedules intact.
+- An existing duty remains linked when its case closes, and My Plan marks the case closed. Managers can unlink it or link it to another eligible case. New links to closed cases return a conflict. The current Case Action Centre has no cancellation stage or working reassignment or deadline-edit endpoints. Those workflows, including any future team transfer policy, require agreement with the Case Action Centre owner.
+- Duty completion writes to My Plan progress only. It does not change the case stage. Linking, relinking and unlinking alone preserve accepted slots, travel buffers, progress and scheduling history. The edit endpoint accepts the previous case ID to detect concurrent link-only changes. The scheduling history continues to record scheduling revisions.
+- Linked and standalone duties use the same planning pipeline, including conflict checks, travel buffers, splitting and carry-over. The existing AI advisor remains limited to approved synthetic fixtures. Case fields are excluded from recommendations sent to the model. Operational duties continue through the deterministic planner.
+
+### Shared database rollout
+
+Migration 5, `planning_duty_case_link`, runs after the baseline duty schema and the existing migrations 1–4. It adds a nullable UUID foreign key from `duties.case_id` to `cases.id` and a partial, non-unique index for populated case references. Existing duties and assignments require no backfill. A case deletion sets affected references to null and leaves scheduling records intact. The migration runner commits the DDL and ledger entry together.
+
+Before deployment, get explicit approval from the shared database owner and confirm the deployment window with the Case Action Centre owner. Check the migration ledger and the actual column, constraint and index definitions. The migration's `IF NOT EXISTS` clauses do not repair a pre-existing object with a different definition. The migration runner also executes baseline schema DDL. Test the exact upgrade against a staging copy, confirm a recoverable backup, and account for table locks during the foreign key change and index build. The isolated regression covers the upgrade from the pre-link schema with existing case, duty and assignment rows, plus foreign-key deletion behaviour. Shared schema, row counts and lock duration still need deployment verification. [PostgreSQL 16 ALTER TABLE](https://www.postgresql.org/docs/16/sql-altertable.html) · [PostgreSQL 16 CREATE INDEX](https://www.postgresql.org/docs/16/sql-createindex.html)
+
+If a deployment fails during migration, inspect the transaction outcome and the migration ledger before retrying. For an application rollback after migration succeeds, retain the additive column and index so stored links survive. Dropping the column is a separate data rollback because it discards case references.
+
+### Proposed Power Automate email intake
+
+Phase 3B.1 adds a pending email queue and authorised manager review endpoints alongside the existing case lifecycle. See the [API contract, synthetic pilot setup, and deployment runbook](power-automate-email-intake.md). Manager confirmation and case creation from the queue remain Phase 3B.2.
+
+1. Agree with the Case Action Centre and Microsoft 365 owners on the shared mailbox, team routing, triage owner, integration identity, and retention rules. Confirm mailbox access and tenant connector policy.
+2. Pilot the Office 365 Outlook shared mailbox trigger with test email. Send an allowlisted set of fields to a dedicated authenticated Case Action Centre intake endpoint. Start with plain-text content and keep attachments out of the first release. Provide a manual triage path for unsupported mail. [Office 365 Outlook connector](https://learn.microsoft.com/en-us/connectors/office365/)
+3. Route on the server using configured mailbox-to-team rules. Deduplicate by mailbox and message identifier, and persist the intake receipt and case in one transaction through the Case Action Centre's case creation path. Restrict the integration identity to intake, and keep email bodies out of operational logs.
+4. Verify duplicate delivery, transient retries, unauthorised requests, missing routes, and connector failures in staging. Monitor failed deliveries during the pilot. Officers and managers continue to create or link duties in My Plan explicitly.
