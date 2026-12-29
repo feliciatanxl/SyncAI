@@ -31,6 +31,9 @@ export function closureGaps(c) {
   for (const cp of activeCheckpoints(c)) {
     if (cp.requiredForClosure && !cp.completed) items.push(`Complete: ${cp.title}${cp.requiresManager ? ' (manager sign-off)' : ''}`)
   }
+  if ((c.whatsappAwaitingReplyCount ?? 0) > 0) {
+    items.push('Reply to awaiting resident WhatsApp message')
+  }
   return items
 }
 

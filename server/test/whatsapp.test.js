@@ -1499,4 +1499,121 @@ describe('WhatsApp & Communication Intelligence API (PostgreSQL)', { skip }, () 
       aiDraftingEnabled: true,
     })
   })
+
+  test('unknown WhatsApp contacts, inbound send_method attribution, same-second ordering, and closure readiness work end-to-end', async () => {
+    const postSigned = (payload) => {
+      const raw = JSON.stringify(payload)
+      return call(null, 'POST', '/webhooks/whatsapp', raw, {
+        'content-type': 'application/json',
+        'x-hub-signature-256': signWebhook(Buffer.from(raw), APP_SECRET),
+      })
+    }
+    // Finding #2 & #5: Inbound webhook from an unknown number (not on any case)
+    const unknownTs = String(Math.floor(Date.now() / 1000))
+    const unknownHook = await postSigned({
+      object: 'whatsapp_business_account',
+      entry: [{
+        id: WABA_ID,
+        changes: [{
+          value: {
+            metadata: { phone_number_id: PHONE_NUMBER_ID, display_phone_number: '6560001111' },
+            messages: [{ id: 'wamid.unknown.1', from: '6598765432', timestamp: unknownTs, type: 'text', text: { body: 'Unknown caller water leak report' } }],
+          },
+        }],
+      }],
+    })
+    assert.equal(unknownHook.status, 200)
+    assert.equal(unknownHook.body.unmatched, 1)
+
+    // Verify send_method is 'inbound' (not 'manual') in DB
+    const [rawUnknown] = await q(`SELECT send_method, match_status FROM case_whatsapp_messages WHERE provider_message_id = 'wamid.unknown.1'`)
+    assert.deepEqual(rawUnknown, { send_method: 'inbound', match_status: 'unmatched' })
+
+    // Unassigned member (offB) MUST NOT see unknown number; authorised manager (mgrA) CAN see and assign it
+    const offBUnmatched = await call('offB', 'GET', '/whatsapp/unmatched')
+    assert.equal(offBUnmatched.body.conversations.some((c) => c.messages.some((m) => m.body.includes('Unknown caller water leak report'))), false)
+
+    const mgrAUnmatched = await call('mgrA', 'GET', '/whatsapp/unmatched')
+    const unknownConv = mgrAUnmatched.body.conversations.find((c) => c.messages.some((m) => m.body.includes('Unknown caller water leak report')))
+    assert.ok(unknownConv, 'manager should see unknown inbound conversation')
+    assert.ok(unknownConv.candidates.some((c) => c.id === ids.A1))
+    assert.equal(unknownConv.candidates.some((c) => c.id === ids.B1), false, 'manager must not see other team cases')
+
+    // Manager assigns unknown conversation to A1 with rememberRoute=true
+    const assignUnknown = await call('mgrA', 'POST', '/whatsapp/unmatched/assign', {
+      conversationId: unknownConv.conversationId,
+      messageIds: unknownConv.messages.map((m) => m.id),
+      caseId: ids.A1,
+      rememberRoute: true,
+      reason: 'Matched to A1 after review',
+    })
+    assert.equal(assignUnknown.status, 200)
+    assert.equal(assignUnknown.body.attachedCount, 1)
+    assert.equal(assignUnknown.body.routePersisted, true)
+
+    // After assignment, send_method remains 'inbound'
+    const [assignedRow] = await q(`SELECT send_method, match_status, case_id FROM case_whatsapp_messages WHERE provider_message_id = 'wamid.unknown.1'`)
+    assert.deepEqual(assignedRow, { send_method: 'inbound', match_status: 'matched', case_id: ids.A1 })
+
+    // Subsequent message from that previously-unknown number auto-routes to A1
+    const followUpUnknown = await postSigned({
+      object: 'whatsapp_business_account',
+      entry: [{
+        id: WABA_ID,
+        changes: [{
+          value: {
+            metadata: { phone_number_id: PHONE_NUMBER_ID },
+            messages: [{ id: 'wamid.unknown.2', from: '6598765432', timestamp: String(Number(unknownTs) + 1), type: 'text', text: { body: 'Follow-up from unknown caller' } }],
+          },
+        }],
+      }],
+    })
+    assert.equal(followUpUnknown.body.processed, 1)
+    assert.equal(followUpUnknown.body.unmatched, 0)
+
+    // Finding #6: Same-second ordering & reply status (staff reply followed by resident inbound in the same second)
+    const ctRes = await call('offA', 'POST', `/cases/${ids.A1}/contacts`, {
+      name: 'SameSecond Resident', contactType: 'resident', phone: '+6597776666', consentStatus: 'granted', whatsappEligible: true,
+    })
+    assert.equal(ctRes.status, 201)
+    const ctId = ctRes.body.contact.id
+    const sameSecIso = '2026-12-28T10:15:30.000Z'
+    const sameSecStaffIso = '2026-12-28T10:15:30.450Z'
+
+    // Insert staff reply at .450Z first, then resident inbound at .000Z (same second!)
+    await q(`
+      INSERT INTO case_whatsapp_messages (case_id, contact_id, direction, message_mode, send_method, body, status, match_status, sender_user_id, sender_label, sender_role, to_phone_e164, created_at)
+      VALUES ($1, $2, 'outbound', 'freeform', 'manual', 'Staff reply at .450', 'delivered', 'matched', $3, 'Officer A', 'member', '+6597776666', $4::timestamptz)
+    `, [ids.A1, ctId, ids.offA, sameSecStaffIso])
+    await q(`
+      INSERT INTO case_whatsapp_messages (case_id, contact_id, direction, message_mode, send_method, body, status, match_status, provider_message_id, from_phone_e164, created_at)
+      VALUES ($1, $2, 'inbound', 'inbound', 'inbound', 'Resident message after staff in same second', 'received', 'matched', 'wamid.samesec.in', '+6597776666', $3::timestamptz)
+    `, [ids.A1, ctId, sameSecIso])
+
+    const threadRes = await call('offA', 'GET', `/cases/${ids.A1}/whatsapp/messages?contactId=${ctId}`)
+    assert.equal(threadRes.status, 200)
+    assert.deepEqual(threadRes.body.messages.map((m) => m.body), [
+      'Staff reply at .450',
+      'Resident message after staff in same second',
+    ])
+    const sameSecContact = threadRes.body.contacts.find((c) => c.id === ctId)
+    assert.equal(sameSecContact.repliedStatus, 'awaiting_reply')
+
+    // Finding #3: Case with awaiting resident WhatsApp message cannot be moved to ready_for_closure (even after manager reads it)
+    const msgToRead = threadRes.body.messages[1].id
+    await call('mgrA', 'POST', `/cases/${ids.A1}/whatsapp/messages/read`, { messageIds: [msgToRead] })
+    const blockedReady = await call('mgrA', 'POST', `/cases/${ids.A1}/stage`, { target: 'ready_for_closure', expectedVersion: (await call('mgrA', 'GET', `/cases/${ids.A1}`)).body.version })
+    assert.equal(blockedReady.status, 409)
+    assert.match(blockedReady.body.message, /Reply to awaiting resident WhatsApp message/)
+
+    // Now staff replies in a later second -> repliedStatus becomes 'replied' and case can move to ready_for_closure
+    await q(`
+      INSERT INTO case_whatsapp_messages (case_id, contact_id, direction, message_mode, send_method, body, status, match_status, sender_user_id, sender_label, sender_role, to_phone_e164, created_at)
+      VALUES ($1, $2, 'outbound', 'freeform', 'manual', 'Staff follow-up reply', 'delivered', 'matched', $3, 'Officer A', 'member', '+6597776666', '2026-12-28T10:15:31.100Z'::timestamptz)
+    `, [ids.A1, ctId, ids.offA])
+    const threadAfter = await call('offA', 'GET', `/cases/${ids.A1}/whatsapp/messages?contactId=${ctId}`)
+    assert.equal(threadAfter.body.contacts.find((c) => c.id === ctId).repliedStatus, 'replied')
+    const okReady = await call('mgrA', 'POST', `/cases/${ids.A1}/stage`, { target: 'ready_for_closure', expectedVersion: (await call('mgrA', 'GET', `/cases/${ids.A1}`)).body.version })
+    assert.equal(okReady.status, 200)
+  })
 })

@@ -137,10 +137,15 @@ export function closureReadiness(c) {
   for (const cp of cps) {
     if (cp.requiredForClosure && !cp.completed) items.push(`Complete: ${cp.title}${cp.requiresManager ? ' (manager sign-off)' : ''}`)
   }
+  const awaitingReplies = c.whatsappAwaitingReplyCount ?? (c.whatsappContacts ?? []).filter((ct) => ct.repliedStatus === 'awaiting_reply').length
+  if (awaitingReplies > 0) {
+    items.push('Reply to awaiting resident WhatsApp message')
+  }
   const checks = [
     ...cps.filter((cp) => cp.requiredForClosure).map((cp) => ({ label: cp.title, done: cp.completed })),
     ...evs.filter((e) => e.requiredForClosure).map((e) => ({ label: e.title, done: e.status === 'verified' })),
     { label: 'No active blockers', done: activeBlockers(c).length === 0 },
+    ...(awaitingReplies > 0 ? [{ label: 'Resident WhatsApp reply sent', done: false }] : []),
   ]
   return { ready: items.length === 0, items, checks }
 }

@@ -110,6 +110,9 @@ describe('closure and transitions', () => {
     expect(r.ready).toBe(false)
     expect(r.items).toEqual(['Resolve blocker: Wait', 'Verify evidence: Photo'])
     expect(closureReadiness(ready).ready).toBe(true)
+    const awaitingReply = closureReadiness({ ...ready, whatsappAwaitingReplyCount: 1 })
+    expect(awaitingReply.ready).toBe(false)
+    expect(awaitingReply.items).toContain('Reply to awaiting resident WhatsApp message')
   })
 
   it('blocks out-of-scope and admin changes', () => {

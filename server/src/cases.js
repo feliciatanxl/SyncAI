@@ -533,6 +533,20 @@ END;
 $$ LANGUAGE plpgsql;
 `
 
+export const CASE_SCHEMA_V11 = `
+  ALTER TABLE case_whatsapp_messages
+    ADD COLUMN IF NOT EXISTS event_seq BIGSERIAL;
+  CREATE INDEX IF NOT EXISTS case_whatsapp_messages_thread_order
+    ON case_whatsapp_messages (case_id, contact_id, created_at DESC, event_seq DESC);
+
+  UPDATE case_whatsapp_messages
+  SET send_method = 'inbound'
+  WHERE send_method = 'manual'
+    AND direction = 'inbound'
+    AND message_mode = 'inbound'
+    AND provider_message_id IS NOT NULL;
+`
+
 export const CHANNELS = ['Phone', 'Email', 'SMS', 'In person', 'WhatsApp (manual)', 'Teams (manual)', 'Telegram (manual)']
 export const CATEGORIES = ['Inspection', 'Maintenance', 'Resident Feedback', 'Contractor', 'Admin', 'Cleaning', 'Horticulture']
 export const PARTY_TYPES = ['resident', 'contractor', 'agency', 'internal']
@@ -732,6 +746,21 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
           )
       )::int AS "whatsappAlertCount",
       count(*) FILTER (WHERE m.direction = 'inbound' AND m.match_status = 'matched' AND m.acknowledged_at IS NULL)::int AS "whatsappUnackedCount",
+      count(DISTINCT m.contact_id) FILTER (
+        WHERE m.direction = 'inbound' AND m.match_status = 'matched' AND m.contact_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM case_whatsapp_messages rep
+            WHERE rep.case_id = m.case_id
+              AND rep.contact_id = m.contact_id
+              AND rep.match_status = 'matched'
+              AND rep.direction = 'outbound'
+              AND rep.status IN ('accepted', 'sent', 'delivered', 'read')
+              AND (
+                date_trunc('second', rep.created_at) > date_trunc('second', m.created_at)
+                OR (date_trunc('second', rep.created_at) = date_trunc('second', m.created_at) AND rep.event_seq > m.event_seq)
+              )
+          )
+      )::int AS "whatsappAwaitingReplyCount",
       count(*) FILTER (WHERE m.match_status = 'matched')::int AS "whatsappTotalCount",
       max(m.created_at) FILTER (WHERE m.match_status = 'matched') AS "lastWhatsappAt"
       FROM case_whatsapp_messages m WHERE m.case_id = ANY($1) GROUP BY m.case_id`, [ids, userId])
@@ -794,6 +823,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         whatsappUnreadCount: wa?.whatsappUnreadCount ?? 0,
         whatsappAlertCount: wa?.whatsappAlertCount ?? 0,
         whatsappUnackedCount: wa?.whatsappUnackedCount ?? 0,
+        whatsappAwaitingReplyCount: wa?.whatsappAwaitingReplyCount ?? 0,
         whatsappTotalCount: wa?.whatsappTotalCount ?? 0,
         lastWhatsappAt: wa?.lastWhatsappAt ?? null,
         detailHydrated: !summaryOnly,
@@ -1084,14 +1114,18 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         [user.id],
       )).rows
 
+      const canTriageUnknown = ['admin', 'manager'].includes(user.role)
       const unmatchedStats = (await pool.query(
         `SELECT count(*)::int AS n,
                 count(DISTINCT (coalesce(m.from_phone_e164, m.id::text) || '|' || coalesce(m.business_phone_number_id, 'default')))::int AS conversations
          FROM case_whatsapp_messages m
          WHERE m.match_status = 'unmatched'
-           AND EXISTS (SELECT 1 FROM unnest(m.candidate_case_ids) cid JOIN cases c ON c.id = cid
-                       WHERE ${scope} AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage <> 'cancelled')`,
-        [user.id],
+           AND (
+             ($2::boolean AND cardinality(m.candidate_case_ids) = 0)
+             OR EXISTS (SELECT 1 FROM unnest(m.candidate_case_ids) cid JOIN cases c ON c.id = cid
+                        WHERE ${scope} AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage <> 'cancelled')
+           )`,
+        [user.id, canTriageUnknown],
       )).rows[0]
       const unmatchedWhatsappCount = unmatchedStats?.n ?? 0
       const unmatchedConversationCount = unmatchedStats?.conversations ?? unmatchedWhatsappCount

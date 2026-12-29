@@ -243,26 +243,35 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
       [caseId, user?.id ?? null],
     )).rows
 
+    const lastInbounds = (await db.query(
+      `SELECT DISTINCT ON (contact_id)
+              contact_id AS "contactId", created_at AS "createdAt", event_seq AS "eventSeq"
+       FROM case_whatsapp_messages
+       WHERE case_id = $1 AND contact_id IS NOT NULL AND match_status = 'matched' AND direction = 'inbound'
+       ORDER BY contact_id, date_trunc('second', created_at) DESC, event_seq DESC`,
+      [caseId],
+    )).rows
+
     const lastMsgs = (await db.query(
       `SELECT DISTINCT ON (contact_id)
-              contact_id AS "contactId", direction, status, body, created_at AS "createdAt",
+              contact_id AS "contactId", direction, status, body, created_at AS "createdAt", event_seq AS "eventSeq",
               sender_user_id AS "senderUserId", sender_label AS "senderLabel", sender_role AS "senderRole",
               send_method AS "sendMethod"
        FROM case_whatsapp_messages
        WHERE case_id = $1 AND contact_id IS NOT NULL AND match_status = 'matched'
-       ORDER BY contact_id, created_at DESC`,
+       ORDER BY contact_id, date_trunc('second', created_at) DESC, event_seq DESC`,
       [caseId],
     )).rows
 
     const lastSuccessfulReplies = (await db.query(
       `SELECT DISTINCT ON (contact_id)
-              contact_id AS "contactId", created_at AS "createdAt", direction, status,
+              contact_id AS "contactId", created_at AS "createdAt", event_seq AS "eventSeq", direction, status,
               sender_user_id AS "senderUserId", sender_label AS "senderLabel", sender_role AS "senderRole",
               send_method AS "sendMethod"
        FROM case_whatsapp_messages
        WHERE case_id = $1 AND contact_id IS NOT NULL AND match_status = 'matched'
          AND direction = 'outbound' AND status IN ('accepted', 'sent', 'delivered', 'read')
-       ORDER BY contact_id, created_at DESC`,
+       ORDER BY contact_id, date_trunc('second', created_at) DESC, event_seq DESC`,
       [caseId],
     )).rows
 
@@ -322,6 +331,7 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
     }
 
     const statByContact = new Map(msgStats.map((s) => [s.contactId, s]))
+    const lastInboundByContact = new Map(lastInbounds.map((m) => [m.contactId, m]))
     const lastByContact = new Map(lastMsgs.map((m) => [m.contactId, m]))
     const lastReplyByContact = new Map(
       lastSuccessfulReplies
@@ -330,14 +340,23 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
     )
     return rows.map((r) => {
       const st = statByContact.get(r.id)
+      const li = lastInboundByContact.get(r.id)
       const lm = lastByContact.get(r.id)
       const lr = lastReplyByContact.get(r.id)
-      const lastIn = st?.lastInboundAt ? new Date(st.lastInboundAt) : null
-      const lastRep = st?.lastSuccessfulReplyAt
-        ? new Date(st.lastSuccessfulReplyAt)
-        : (lr?.createdAt ? new Date(lr.createdAt) : null)
-      const repliedStatus = lastIn
-        ? (!lastRep || lastIn > lastRep ? 'awaiting_reply' : 'replied')
+      const lastIn = li?.createdAt ? new Date(li.createdAt) : (st?.lastInboundAt ? new Date(st.lastInboundAt) : null)
+      const lastRep = lr?.createdAt
+        ? new Date(lr.createdAt)
+        : (st?.lastSuccessfulReplyAt ? new Date(st.lastSuccessfulReplyAt) : null)
+      const lastInSec = lastIn ? Math.floor(lastIn.getTime() / 1000) : null
+      const lastRepSec = lastRep ? Math.floor(lastRep.getTime() / 1000) : null
+      const lastInSeq = li?.eventSeq != null ? Number(li.eventSeq) : null
+      const lastRepSeq = lr?.eventSeq != null ? Number(lr.eventSeq) : null
+      const repliedStatus = lastInSec !== null
+        ? (lastRepSec === null || lastInSec > lastRepSec
+          ? 'awaiting_reply'
+          : lastInSec === lastRepSec
+            ? (lastInSeq !== null && lastRepSeq !== null ? (lastInSeq > lastRepSeq ? 'awaiting_reply' : 'replied') : 'awaiting_reply')
+            : 'replied')
         : lastRep
           ? 'replied'
           : (lm?.direction === 'inbound' ? 'awaiting_reply' : lm?.direction === 'outbound' && !['failed', 'delivery_unknown', 'sending'].includes(lm?.status) ? 'replied' : 'no_messages')
@@ -474,11 +493,15 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
       }
 
       const allCandIds = [...new Set(lockedRows.flatMap((r) => r.candidate_case_ids ?? []))]
+      const isZeroCandidateUnknown = lockedRows.every((r) => !(r.candidate_case_ids?.length))
+      const canTriageUnknown = ['admin', 'manager'].includes(user.role)
       const allowedRows = allCandIds.length
         ? (await db.query(`SELECT c.id FROM cases c WHERE ${scope} AND c.id = ANY($2::uuid[])`, [user.id, allCandIds])).rows
         : []
       const allowedSet = new Set(allowedRows.map((r) => r.id))
-      if (!allowedSet.size || !lockedRows.every((r) => (r.candidate_case_ids ?? []).some((cid) => allowedSet.has(cid)))) {
+      if (isZeroCandidateUnknown) {
+        if (!canTriageUnknown) throw new RuleError(404, 'message_not_found', 'Unmatched message not found.')
+      } else if (!allowedSet.size || !lockedRows.every((r) => (r.candidate_case_ids ?? []).some((cid) => allowedSet.has(cid)))) {
         throw new RuleError(404, 'message_not_found', 'Unmatched message not found.')
       }
 
@@ -487,7 +510,7 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         await db.query("UPDATE case_whatsapp_messages SET match_status = 'dismissed' WHERE id = ANY($1::uuid[])", [lockedIds])
         await db.query(
           'INSERT INTO activity (actor_id, action, details) VALUES ($1, $2, $3)',
-          [user.id, 'case_whatsapp_unmatched_dismissed', { caseId: allowedRows[0].id, count: lockedIds.length }],
+          [user.id, 'case_whatsapp_unmatched_dismissed', { caseId: allowedRows[0]?.id ?? null, count: lockedIds.length }],
         )
         return {
           result: { ok: true, status: 'dismissed', dismissedCount: lockedIds.length },
@@ -495,7 +518,7 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         }
       }
 
-      if (!allowedSet.has(targetCaseId) || !lockedRows.every((r) => (r.candidate_case_ids ?? []).includes(targetCaseId))) {
+      if (!isZeroCandidateUnknown && (!allowedSet.has(targetCaseId) || !lockedRows.every((r) => (r.candidate_case_ids ?? []).includes(targetCaseId)))) {
         throw new RuleError(403, 'case_not_candidate', 'Choose one of your authorised candidate cases for this number.')
       }
 
@@ -563,7 +586,8 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
 
       const updated = (await db.query(
         `UPDATE case_whatsapp_messages
-         SET case_id = $2, contact_id = $3, match_status = 'matched'
+         SET case_id = $2, contact_id = $3, match_status = 'matched',
+             send_method = CASE WHEN direction = 'inbound' OR message_mode = 'inbound' THEN 'inbound' ELSE send_method END
          WHERE id = ANY($1::uuid[]) AND match_status = 'unmatched'
          RETURNING *`,
         [lockedIds, targetCaseId, resolvedContactId],
@@ -970,7 +994,7 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
            AND ($5::text IS NULL OR m.body ILIKE $5 ESCAPE '\\' OR cc.name ILIKE $5 ESCAPE '\\')
            AND ($6::text IS NULL OR m.direction = $6)
            AND ($7::text IS NULL OR ($7 = 'failed_or_unknown' AND m.status IN ('failed', 'delivery_unknown')) OR m.status = $7)
-         ORDER BY m.created_at DESC
+         ORDER BY date_trunc('second', m.created_at) DESC, m.event_seq DESC
          LIMIT $4`,
         [caseId, contactId, before, limit + 1, qLike, direction, status, user.id],
       )).rows
@@ -1758,13 +1782,14 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
 
     async listUnmatchedMessages(user) {
       const scope = scopeOf(user)
+      const canTriageUnknown = ['admin', 'manager'].includes(user.role)
       const scopedCases = (await pool.query(
-        `SELECT c.id, c.stage FROM cases c WHERE ${scope} AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage <> 'cancelled'`,
+        `SELECT c.id, c.number, c.title, c.stage FROM cases c WHERE ${scope} AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage <> 'cancelled' ORDER BY c.created_at DESC`,
         [user.id],
       )).rows
       const scopedIds = scopedCases.map((r) => r.id)
       const scopedSet = new Set(scopedIds)
-      if (!scopedIds.length) {
+      if (!scopedIds.length && !canTriageUnknown) {
         return { items: [], messages: [], conversations: [], totalMessages: 0, totalConversations: 0 }
       }
       const rows = (await pool.query(
@@ -1773,11 +1798,20 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
                 coalesce(m.business_phone_e164, m.to_phone_e164) AS "businessPhoneE164",
                 m.candidate_case_ids AS "candidateCaseIds", m.created_at AS "createdAt"
          FROM case_whatsapp_messages m
-         WHERE m.match_status = 'unmatched' AND m.candidate_case_ids && $1::uuid[]
+         WHERE m.match_status = 'unmatched'
+           AND (
+             ($2::boolean AND cardinality(m.candidate_case_ids) = 0)
+             OR m.candidate_case_ids && $1::uuid[]
+           )
          ORDER BY m.created_at DESC
          LIMIT 200`,
-        [scopedIds],
+        [scopedIds, canTriageUnknown],
       )).rows
+      const unknownAssignableCases = canTriageUnknown
+        ? scopedCases
+          .filter((c) => !['closed', 'cancelled'].includes(c.stage))
+          .map((c) => ({ id: c.id, number: c.number, title: c.title, stage: c.stage, editable: true, contacts: [] }))
+        : []
       const allCandIds = [...new Set(rows.flatMap((r) => r.candidateCaseIds).filter((id) => scopedSet.has(id)))]
       const candRows = allCandIds.length
         ? (await pool.query(
@@ -1804,7 +1838,9 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
           bodyPreview: preview,
           body: preview,
           createdAt: r.createdAt,
-          candidates: r.candidateCaseIds.map((id) => candMap.get(id)).filter(Boolean),
+          candidates: r.candidateCaseIds.length
+            ? r.candidateCaseIds.map((id) => candMap.get(id)).filter(Boolean)
+            : unknownAssignableCases,
         }
       })
 
@@ -1844,6 +1880,9 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
             const cand = candMap.get(cid)
             if (cand) entry.candidateMap.set(cid, cand)
           }
+        }
+        if (entry.candidateMap.size === 0 && r.candidateCaseIds.length === 0) {
+          for (const cand of unknownAssignableCases) entry.candidateMap.set(cand.id, cand)
         }
       }
 
@@ -2164,6 +2203,24 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
                   )
                 }
               }
+            } else if (uniqueCases.length === 0 && activeRouteRow) {
+              const routeCase = (await db.query(
+                `SELECT c.id AS "caseId", cc.id AS "contactId"
+                 FROM cases c
+                 LEFT JOIN case_contacts cc ON cc.id = $2 AND cc.case_id = c.id
+                 WHERE c.id = $1
+                   AND c.archived_at IS NULL AND c.cancelled_at IS NULL AND c.stage NOT IN ('closed', 'cancelled')
+                   AND ($2::uuid IS NULL OR (cc.id IS NOT NULL AND cc.active = true AND cc.opted_out_at IS NULL AND cc.consent_status <> 'opted_out'))`,
+                [activeRouteRow.caseId, activeRouteRow.contactId ?? null],
+              )).rows[0]
+              if (routeCase) {
+                chosen = { caseId: routeCase.caseId, contactId: routeCase.contactId ?? null }
+              } else {
+                const staleActiveIds = routeRows.filter((r) => r.active).map((r) => r.id)
+                if (staleActiveIds.length) {
+                  await db.query('UPDATE whatsapp_conversation_routes SET active = false, updated_at = now() WHERE id = ANY($1::uuid[])', [staleActiveIds])
+                }
+              }
             } else {
               const staleActiveIds = routeRows.filter((r) => r.active).map((r) => r.id)
               if (staleActiveIds.length) {
@@ -2203,10 +2260,10 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
 
             await db.query(
               `INSERT INTO case_whatsapp_messages (
-                 case_id, contact_id, direction, message_mode, body, status, match_status, candidate_case_ids,
+                 case_id, contact_id, direction, message_mode, send_method, body, status, match_status, candidate_case_ids,
                  provider_message_id, from_phone_e164, to_phone_e164, business_phone_number_id, business_phone_e164,
                  created_at, status_updated_at, retain_until
-               ) VALUES (NULL, NULL, 'inbound', 'inbound', $1, 'received', 'unmatched', $2::uuid[], $3, $4, $5, $6, $5, $7, $7, now() + make_interval(days => $8))
+               ) VALUES (NULL, NULL, 'inbound', 'inbound', 'inbound', $1, 'received', 'unmatched', $2::uuid[], $3, $4, $5, $6, $5, $7, $7, now() + make_interval(days => $8))
                ON CONFLICT (provider_message_id) WHERE provider_message_id IS NOT NULL DO NOTHING`,
               [ev.body, candidateCaseIds, ev.providerMessageId, senderPhone, bizPhoneE164, bizId, ev.timestamp, retentionDays],
             )

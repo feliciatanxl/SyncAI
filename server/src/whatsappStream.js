@@ -59,12 +59,19 @@ export function createWhatsAppSyncBus({
       ...(Array.isArray(event.candidateCaseIds) ? event.candidateCaseIds : []),
     ]
     const uniqueIds = [...new Set(candidateIds.filter(Boolean))]
-    if (!uniqueIds.length) return
+    const isUnknownUnmatched = (event.type === 'unmatched' || event.matchStatus === 'unmatched') && uniqueIds.length === 0
+    if (!uniqueIds.length && !isUnknownUnmatched) return
 
     const at = new Date().toISOString()
     await Promise.all([...subscribers.values()].map(async (sub) => {
       if (!sub.alive || sub.res.writableEnded) return
       try {
+        if (isUnknownUnmatched) {
+          if (['admin', 'manager'].includes(sub.user?.role)) {
+            scheduleFlush(sub, 'unmatched', { type: 'unmatched', at })
+          }
+          return
+        }
         const scoped = await currentCases.filterScopedCaseIds(sub.user, uniqueIds)
         if (!scoped.length || !sub.alive || sub.res.writableEnded) return
         const allowed = new Set(scoped)
