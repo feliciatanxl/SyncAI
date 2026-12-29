@@ -1,3 +1,4 @@
+import { capturedVisit } from './dutyProgress.js'
 import { RuleError } from './teams.js'
 
 export const WORKING_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
@@ -125,15 +126,28 @@ export function freeIntervals(window, blocked) {
   return free
 }
 
-export function buildAvailability({ range, preferences, outlook, fixed = [], accepted = [], exceptions = [], travel = [], completed = [] }) {
+export function buildAvailability({ range, preferences, outlook, fixed = [], accepted = [], exceptions = [], travel = [], completed = [],
+  historical = [] }) {
   const bounds = asInterval(range)
   const outlookState = outlookCoverage(range, outlook)
+  // The day's field visits. A recorded visit keeps its place in the sequence, so the next visit still needs travel from its
+  // site, and keeps the travel reserved before it, which is never laid out again (Phase 3D.2 Sub-batch 4C): a visit no
+  // longer in the plan (historical, see historicalVisits); since migration 10, a booking or accepted block still in the plan
+  // whose progress captured its travel (Sub-batch 4C.1, every planning path reads it here); and a block recorded before
+  // that, which keeps exactly the legs stored with it.
+  const inPlan = (visit) => visit.progressTravel ? capturedVisit(visit) : visit
+  const visits = [...fixed.map(inPlan), ...accepted.map((entry) => entry.progress ? { ...inPlan(entry), historical: true } : entry),
+    ...historical.map((visit) => ({ ...visit, historical: true }))].filter(({ fieldVisit }) => fieldVisit)
+    .map((entry) => ({ ...entry, ...asInterval(entry) }))
+  // The travel those recorded visits keep: reserved travel, marked recorded, counted once with everything else.
+  const kept = visits.flatMap(({ keptTravel }) => keptTravel ?? [])
   // Completed: blocks with recorded progress, which still occupy their time (see completedBlocks).
   const commitments = [
     ...outlookState.busy.map((block) => ({ ...block, kind: 'outlook' })),
     ...[[fixed, 'fixed'], [accepted, 'accepted'], [completed, 'completed'], [travel.map(({ startAt: start, endAt: end }) => ({ start, end })), 'travel'],
       [exceptions.filter(({ kind }) => kind !== 'hours'), 'exception']].flatMap(([entries, kind]) =>
       entries.map((entry) => ({ ...asInterval(entry), kind }))),
+    ...kept.map(({ startAt: start, endAt: end }) => ({ ...asInterval({ start, end }), kind: 'travel', recorded: true })),
   ].filter((block) => validInterval(block) && overlaps(block, bounds))
   const days = []
   const firstDate = Math.floor((bounds.start + SINGAPORE_OFFSET) / DAY) * DAY
@@ -152,14 +166,13 @@ export function buildAvailability({ range, preferences, outlook, fixed = [], acc
     }] : commitments
     const windows = freeIntervals({ start, end }, blocked)
     days.push({
-      date, maxMinutes: preferences.maxMinutes, working: { start, end }, protected: blocked.filter((block) => overlaps(block, { start, end })),
+      date, maxMinutes: preferences.maxMinutes, working: { start, end }, temporary: Boolean(override),
+      protected: blocked.filter((block) => overlaps(block, { start, end })),
       confirmedFree: outlookState.status === 'confirmed' ? windows : [],
       unverifiedWindows: outlookState.status === 'unknown' ? windows : [],
       focus: preferences.focus.map((period) => ({ start: zonedInstant(date, period.start), end: zonedInstant(date, period.end) })),
     })
   }
-  const visits = [...fixed, ...accepted].filter(({ fieldVisit }) => fieldVisit)
-    .map((entry) => ({ ...entry, ...asInterval(entry) }))
   // The bookings and accepted blocks that start in this range, with what names them, so a conflict found later
   // can say which commitment it concerns (Phase 3D.2 Sub-batch 4B). Recorded ones are history, not conflicts.
   const bookings = [[fixed, 'fixed'], [accepted, 'accepted']].flatMap(([entries, kind]) => entries.map((entry) => ({
@@ -167,7 +180,11 @@ export function buildAvailability({ range, preferences, outlook, fixed = [], acc
     entryId: kind === 'accepted' ? entry.entryId ?? null : null, title: entry.title ?? null,
     fieldVisit: Boolean(entry.fieldVisit), recorded: Boolean(entry.recorded || entry.progress),
   }))).filter((block) => validInterval(block) && block.start >= bounds.start && block.start < bounds.end)
-  return { timeZone: 'Asia/Singapore', outlookStatus: outlookState.status, visits, travel,
+  // Which bookings and accepted blocks among the commitments hold recorded work, for the per-day workload breakdown
+  // (Phase 3D.2 Sub-batch 4D). They are counted once, as commitments; this only names them.
+  const recordedWork = [...fixed.filter(({ recorded }) => recorded), ...accepted.filter(({ progress }) => progress)]
+    .map((entry) => ({ ...asInterval(entry), kind: 'recorded' })).filter((block) => validInterval(block) && overlaps(block, bounds))
+  return { timeZone: 'Asia/Singapore', outlookStatus: outlookState.status, visits, travel: [...travel, ...kept],
     ...(outlookState.status === 'unknown' && outlook?.issue && { outlookIssue: outlook.issue }), commitments, days,
-    bookings, maxMinutes: preferences.maxMinutes }
+    bookings, recordedWork, maxMinutes: preferences.maxMinutes }
 }

@@ -1,13 +1,15 @@
 import { isDeepStrictEqual } from 'node:util'
 import { CATEGORIES, PRIORITY_FACTORS } from './duties.js'
-import { buildAvailability, DEFAULT_PREFERENCES, singaporeDate, singaporeDays } from './planningAvailability.js'
+import { buildAvailability, DEFAULT_PREFERENCES, overlaps, singaporeDate, singaporeDays } from './planningAvailability.js'
 import { commitmentConflicts, requireBookingFits } from './planningBooking.js'
-import { createScheduleWorkflow, acceptedCommitments, acceptedEntries, lockOfficer } from './scheduleWorkflow.js'
+import { travelBefore, travelLayout } from './planningTravel.js'
+import { dailyWorkload, entriesWithin, workloadTotals } from './planningWorkload.js'
+import { createScheduleWorkflow, acceptedCommitments, acceptedEntries, lockOfficer, openDraftEntries } from './scheduleWorkflow.js'
 import { createPlanningExceptions, listExceptions } from './planningExceptions.js'
 import { RuleError } from './teams.js'
 import { managerRejection, reviewedEmailDuty } from './emailPlanning.js'
 import { findDuplicateIssues, readDuplicateDuty, recordDuplicateDecision, rejectedImportSql, rejectionColumnsSql, rejectionType } from './duplicateIssues.js'
-import { completedBlocks, effortBalance, progressColumns, progressJoins, recordDutyProgress } from './dutyProgress.js'
+import { actualByDay, completedBlocks, effortBalance, historicalVisits, keptVisit, progressColumns, progressJoins, recordDutyProgress } from './dutyProgress.js'
 
 const officerName = "COALESCE(NULLIF(o.display_name, ''), 'Officer')"
 const fields = `
@@ -118,13 +120,20 @@ async function getPreferences(db, officerId) {
   return row?.preferences ?? DEFAULT_PREFERENCES
 }
 
+// `recorded`: work at the booking's current time was recorded by its current officer, as the calendar matches a block's
+// progress, so an edit that keeps the time (a new title, say) does not make it unrecorded (Phase 3D.2 Sub-batch 4C).
+// `progressTravel`: the travel that progress captured when it was recorded (Sub-batch 4C.1), or null when it captured
+// none (recorded before migration 10) or nothing is recorded. A captured record is preferred to one that is not.
 async function fixedCommitments(db, officerId, { start, end }, exclude = null) {
   const { rows } = await db.query(`
     SELECT a.id, a.revision AS "assignmentRevision", a.start_at AS start, a.end_at AS "end", d.title, d.field_visit AS "fieldVisit",
-      d.travel_minutes AS "travelMinutes", d.location, EXISTS (
-        SELECT 1 FROM duty_progress p WHERE p.assignment_id = a.id AND p.entry_id IS NULL AND p.assignment_revision = a.revision
-      ) AS recorded
+      d.travel_minutes AS "travelMinutes", d.location, recorded.id IS NOT NULL AS recorded, recorded.travel AS "progressTravel"
     FROM duty_assignments a JOIN duties d ON d.id = a.duty_id
+    LEFT JOIN LATERAL (
+      SELECT p.id, p.travel FROM duty_progress p WHERE p.assignment_id = a.id AND p.entry_id IS NULL AND p.actor_id = a.officer_id
+        AND p.start_at = a.start_at AND p.end_at = a.end_at
+      ORDER BY p.travel IS NULL, p.recorded_at, p.id LIMIT 1
+    ) recorded ON true
     WHERE a.officer_id = $1 AND a.type = 'fixed' AND a.cancelled_at IS NULL
       AND a.start_at < $3 AND a.end_at > $2 AND ($4::uuid IS NULL OR a.id <> $4)
       AND (d.field_visit OR NOT EXISTS (
@@ -133,6 +142,20 @@ async function fixedCommitments(db, officerId, { start, end }, exclude = null) {
     ORDER BY a.id
   `, [officerId, start, end, exclude])
   return rows
+}
+
+// The officer's commitments in `range` as every check reads them: bookings, accepted blocks and the travel they hold,
+// recorded work, and recorded visits kept with their travel after a change (Phase 3D.2 Sub-batch 4C). `exclude` is a
+// booking being changed: it and the travel held into or out of it are left out, while its recorded work stays.
+async function commitmentsOf(db, officerId, range, exclude = null) {
+  const fixed = await fixedCommitments(db, officerId, range, exclude)
+  const entries = await acceptedEntries(db, officerId, range)
+  return {
+    fixed, accepted: acceptedCommitments(entries),
+    travel: entries.flatMap((entry) => entry.travel).filter((leg) => !exclude || (leg.originId !== exclude && leg.destinationId !== exclude)),
+    completed: await completedBlocks(db, officerId, range, { fixed, accepted: entries }),
+    historical: await historicalVisits(db, officerId, range, { fixed, accepted: entries }),
+  }
 }
 
 function windowSql(first, last) {
@@ -178,18 +201,21 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
   // after taking the officer's planning lock, so preferences, exceptions and commitments cannot change meanwhile. It
   // applies the planner's availability, workload and travel rules to the assigned officer (Phase 3D.2 Batch 4A).
   // An invalid booking is refused; there is no override. `id` is the booking being changed: its own reservation and
-  // travel legs are left out because this change replaces them, while its recorded work stays.
-  async function verifyBooking(db, input, id = null) {
+  // travel legs are left out because this change replaces them, while its recorded work stays. `kept` are the recorded
+  // visits this same change keeps with their travel (Sub-batch 4C), not yet in history while it is checked. One whose
+  // progress captured its travel (Sub-batch 4C.1) is already among the commitments, so it is counted once.
+  async function verifyBooking(db, input, id = null, kept = []) {
     if (input.type !== 'fixed') return
     const range = singaporeDays(input.startAt, input.endAt)
     const preferences = await getPreferences(db, input.officerId)
-    const fixed = await fixedCommitments(db, input.officerId, range, id)
-    const accepted = await acceptedEntries(db, input.officerId, range)
-    const travel = accepted.flatMap((entry) => entry.travel).filter((leg) => !id || (leg.originId !== id && leg.destinationId !== id))
+    const commitments = await commitmentsOf(db, input.officerId, range, id)
+    const known = (visit) => commitments.historical.some((other) => other.assignmentId === id
+      && (other.entryId ?? null) === (visit.entryId ?? null) && Date.parse(other.start) === Date.parse(visit.startAt))
     const availability = buildAvailability({
-      range, preferences, fixed, accepted: acceptedCommitments(accepted), travel,
+      range, preferences, ...commitments,
+      historical: [...commitments.historical, ...kept.filter((visit) => visit.officerId === input.officerId && !known(visit))
+        .map((visit) => keptVisit(id, visit))],
       exceptions: await listExceptions(db, input.officerId, range),
-      completed: await completedBlocks(db, input.officerId, range, { fixed, accepted }),
       // Only the officer's own sign-in can read their Outlook, so for a manager this is normally unknown.
       outlook: await readOutlook(input.officerId, range),
     })
@@ -204,19 +230,16 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
   async function officerConflicts(db, officerId, range, { own = true, visible, now = Date.now() } = {}) {
     const days = singaporeDays(range.start, range.end)
     const preferences = await getPreferences(db, officerId)
-    const fixed = await fixedCommitments(db, officerId, days)
-    const entries = await acceptedEntries(db, officerId, days)
+    const commitments = await commitmentsOf(db, officerId, days)
+    const { fixed, accepted } = commitments
     const exceptions = await listExceptions(db, officerId, days)
-    const completed = await completedBlocks(db, officerId, days, { fixed, accepted: entries })
-    const accepted = acceptedCommitments(entries)
-    const travel = entries.flatMap((entry) => entry.travel)
     const dates = new Set([...fixed, ...accepted].filter((block) => +new Date(block.end) > now && +new Date(block.start) < Date.parse(range.end))
       .map((block) => singaporeDate(block.start)))
     const conflicts = []
     for (const date of [...dates].sort()) {
       const midnight = Date.parse(date + 'T00:00:00+08:00')
       const day = { start: new Date(midnight).toISOString(), end: new Date(midnight + 86_400_000).toISOString() }
-      const availability = buildAvailability({ range: day, preferences, fixed, accepted, exceptions, travel, completed })
+      const availability = buildAvailability({ range: day, preferences, ...commitments, exceptions })
       conflicts.push(...commitmentConflicts({ availability, now, own, visible }).map((conflict) => ({ ...conflict, officerId })))
     }
     return conflicts
@@ -233,6 +256,87 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
       ) AS last
     `, [officerId])
     return last
+  }
+
+  // The travel reserved before a visit now (travelBefore): the legs stored into it and the leg the rules lay out for it,
+  // from the officer's SyncAI commitments, preferences and exceptions.
+  async function reservedBefore(db, officerId, assignmentId, startAt, endAt) {
+    const range = singaporeDays(startAt, endAt)
+    const availability = buildAvailability({ range, preferences: await getPreferences(db, officerId),
+      ...await commitmentsOf(db, officerId, range), exceptions: await listExceptions(db, officerId, range) })
+    return travelBefore(availability, assignmentId, startAt)
+  }
+
+  // Phase 3D.2 Sub-batch 4C.1: what a progress record captures of the travel reserved before its visit. It is read inside
+  // the recording transaction, after the officer's planning lock, which every change to the officer's commitments,
+  // preferences and exceptions also takes, so it is the travel committed at that moment. Every record captures something:
+  // a visit with no travel reserved, or work that is not a field visit, captures an empty list, so only progress recorded
+  // before migration 10 has none. Like the booking check and 4C, it reads SyncAI data only, not Outlook.
+  async function travelSnapshot(db, officerId, { assignmentId, start, end, fieldVisit, travelMinutes, location }) {
+    if (!fieldVisit) return { fieldVisit: false, reserved: [] }
+    const leg = await reservedBefore(db, officerId, assignmentId, new Date(start).toISOString(), new Date(end).toISOString())
+    return { fieldVisit: true, travelMinutes, location, reserved: leg ? [leg] : [] }
+  }
+
+  // Phase 3D.2 Sub-batch 4C (F-46): the recorded field visits a manager's change takes out of the officer's plan, each
+  // with the travel reserved before it, for the change's history row. A field visit's accepted block stays in the plan
+  // after progress, so a recorded visit leaves it only here: every edit or cancellation returns a duty's planned blocks,
+  // and a booking leaves when it is cancelled, reassigned, moved or made flexible (`bookingLeaves`). Progress that captured
+  // its travel (Sub-batch 4C.1) is copied exactly, so the history row and the progress record never disagree. Progress
+  // recorded before migration 10 keeps the travel reserved just before the change (travelBefore) and the location and
+  // buffer it was planned with: an accepted block's own copy, or the booking's. Only SyncAI data is read, as in the
+  // booking check: a manager cannot read Outlook.
+  async function keptVisits(db, assignmentId, bookingLeaves) {
+    const { rows } = await db.query(`
+      SELECT p.actor_id AS "officerId", p.entry_id AS "entryId", p.title, p.start_at AS "startAt", p.end_at AS "endAt",
+        CASE WHEN p.entry_id IS NULL THEN d.travel_minutes ELSE COALESCE((e.details->>'travelMinutes')::int, 0) END AS "travelMinutes",
+        CASE WHEN p.entry_id IS NULL THEN d.location ELSE e.details->>'location' END AS location, p.travel AS captured
+      FROM duty_progress p JOIN duty_assignments a ON a.id = p.assignment_id JOIN duties d ON d.id = a.duty_id
+      LEFT JOIN schedule_entries e ON e.id = p.entry_id
+      WHERE p.assignment_id = $1 AND p.actor_id = a.officer_id AND CASE WHEN p.entry_id IS NULL
+        THEN $2 AND a.type = 'fixed' AND d.field_visit AND p.start_at = a.start_at AND p.end_at = a.end_at
+        ELSE e.active AND COALESCE((e.details->>'fieldVisit')::boolean, false) END
+      ORDER BY p.start_at, p.id
+    `, [assignmentId, bookingLeaves])
+    const kept = []
+    for (const { captured, ...visit } of rows) {
+      const startAt = visit.startAt.toISOString()
+      const endAt = visit.endAt.toISOString()
+      // A capture holds at most one interval, because travelBefore joins a visit's legs into one block.
+      kept.push(captured
+        ? { ...visit, startAt, endAt, travelMinutes: captured.travelMinutes, location: captured.location, travel: captured.reserved[0] ?? null }
+        : { ...visit, startAt, endAt, travel: await reservedBefore(db, visit.officerId, assignmentId, startAt, endAt) })
+    }
+    return kept
+  }
+
+  // The travel of the officer's own field visits in `range` that their calendar shows apart from accepted blocks, laid out
+  // once from SyncAI data, as the booking check lays it out:
+  //   - recorded: the travel kept with a visit a change took out of the plan, and the travel laid out before a recorded
+  //     visit still in it (Sub-batch 4C);
+  //   - booked: the travel laid out before an unrecorded booking (Sub-batch 4E.1). The workload already counts it, but the
+  //     calendar showed it only inside a draft, so the officer's browser could not check it against Outlook.
+  // Travel that an accepted block holds is listed with that block, and none of this is counted again anywhere.
+  async function visitTravel(db, officerId, range) {
+    const days = singaporeDays(range.start, range.end)
+    const commitments = await commitmentsOf(db, officerId, days)
+    const availability = buildAvailability({ range: days, preferences: await getPreferences(db, officerId),
+      ...commitments, exceptions: await listExceptions(db, officerId, days) })
+    const recorded = availability.visits.filter((visit) => visit.recorded || visit.progress)
+    const booked = new Set(commitments.fixed.filter(({ fieldVisit, recorded: done }) => fieldVisit && !done)
+      .map(({ id, start }) => id + '|' + +new Date(start)))
+    const laidOut = availability.days.flatMap((day) => travelLayout({ ...day, confirmedFree: day.unverifiedWindows, availableMinutes: Infinity },
+      [], availability.visits, availability.travel, -Infinity).blocks ?? [])
+    const bounds = { start: Date.parse(range.start), end: Date.parse(range.end) }
+    const listed = (legs) => legs.filter((leg) => overlaps({ start: Date.parse(leg.startAt), end: Date.parse(leg.endAt) }, bounds))
+      .sort((a, b) => a.startAt.localeCompare(b.startAt) || a.id.localeCompare(b.id))
+    const plain = ({ start: _start, end: _end, ...leg }) => leg
+    return {
+      recorded: listed([...availability.travel.filter((leg) => leg.recorded), ...laidOut
+        .filter((leg) => recorded.some((visit) => visit.id === leg.destinationId && visit.start === leg.end))
+        .map((leg) => ({ ...plain(leg), recorded: true }))]),
+      booked: listed(laidOut.filter((leg) => booked.has(leg.destinationId + '|' + leg.end)).map(plain)),
+    }
   }
 
   const schedule = createScheduleWorkflow({ transaction, activePlanner, getPreferences, fixedCommitments, readOutlook })
@@ -258,7 +362,7 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
       return transaction(async (db) => {
         await activePlanner(db, actor.id, true)
         await lockOfficer(db, actor.id)
-        return recordDutyProgress(db, actor, assignmentId, entryId, progress)
+        return recordDutyProgress(db, actor, assignmentId, entryId, progress, (visit) => travelSnapshot(db, actor.id, visit))
       })
     },
     // Returns one of the officer's own accepted flexible blocks to Unscheduled Tasks (Phase 3D.2 Sub-batch 4B, Q5). Only
@@ -385,12 +489,20 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
       return transaction(async (db) => {
         await activePlanner(db, actor.id)
         const preferences = await getPreferences(db, actor.id)
-        const fixed = await fixedCommitments(db, actor.id, range)
-        const accepted = await acceptedEntries(db, actor.id, range)
-        return buildAvailability({ range, preferences, fixed, exceptions: await listExceptions(db, actor.id, range),
-          accepted: acceptedCommitments(accepted), travel: accepted.flatMap(({ travel }) => travel),
-          completed: await completedBlocks(db, actor.id, range, { fixed, accepted }),
-          outlook: await readOutlook(actor.id, range, auth) })
+        const build = async (period) => buildAvailability({ range: period, preferences, ...await commitmentsOf(db, actor.id, period),
+          exceptions: await listExceptions(db, actor.id, period), outlook: await readOutlook(actor.id, period, auth) })
+        const availability = await build(range)
+        // Phase 3D.2 Sub-batch 4D (B012, Q6): each whole Singapore day's workload, counted as the planner counts it, for
+        // accepted weeks as well as drafts. The open draft's blocks in the period are added as proposed, never as committed.
+        // Outlook is the officer's own calendar, read with their sign-in as the planner reads it; when it cannot be read the
+        // days say so and free time is not confirmed.
+        const days = singaporeDays(range.start, range.end)
+        const daily = days.start === range.start && days.end === range.end ? availability : await build(days)
+        const draft = await openDraftEntries(db, actor.id)
+        const entries = draft ? entriesWithin(draft.entries, days) : []
+        const workload = dailyWorkload({ availability: daily, range: days, entries, actual: await actualByDay(db, actor.id, days) })
+        return { ...availability, workload: { days: workload, period: workloadTotals(workload), outlookStatus: daily.outlookStatus,
+          proposal: entries.length ? { draftId: draft.id, revision: draft.revision, mode: draft.mode, date: draft.date } : null } }
       }, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
     },
     list(actor, { start, end }) {
@@ -472,7 +584,9 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
             own: false, now, visible: (block) => block.kind === 'fixed' && bookings.has(block.assignmentId),
           }))
         }
+        const travel = await visitTravel(db, actor.id, { start, end })
         return { officers, assignments: duties, fixedHistory, conflicts, accepted: await acceptedEntries(db, actor.id, { start, end }, true),
+          recordedTravel: travel.recorded, bookingTravel: travel.booked,
           exceptions: await listExceptions(db, actor.id, { start, end }),
           categories: CATEGORIES, priorityFactors: PRIORITY_FACTORS }
       }, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
@@ -669,6 +783,23 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
             throw new RuleError(409, 'rebooking_required', 'Confirm rebooking for the unfinished field visit.')
           }
         }
+        // Sub-batch 4C: a booking that stays at the same time for the same officer is the recorded visit itself, so once
+        // work there is recorded it keeps the field-visit setting, travel buffer and location it was planned with.
+        // Rebooking remaining work at another time keeps the recorded visit and its travel in history, so that may change them.
+        const sameBooking = !cancel && current.type === 'fixed' && input.type === 'fixed' && input.officerId === current.officer_id
+          && current.start_at.toISOString() === input.startAt && current.end_at.toISOString() === input.endAt
+        if (sameBooking && (saved.field_visit || input.fieldVisit) && (saved.field_visit !== input.fieldVisit
+          || saved.travel_minutes !== input.travelMinutes || saved.location !== input.location)) {
+          const { rowCount } = await db.query(`
+            SELECT 1 FROM duty_progress WHERE assignment_id = $1 AND entry_id IS NULL AND actor_id = $2 AND start_at = $3 AND end_at = $4
+          `, [id, current.officer_id, current.start_at, current.end_at])
+          if (rowCount) {
+            throw new RuleError(409, 'progress_travel_locked', 'Work at this appointment has been recorded, so its field-visit setting, travel buffer and location stay as they are. Rebook any remaining work at a new time to change them.')
+          }
+        }
+        // Recorded field visits this change takes out of the plan keep their travel in its history row (Sub-batch 4C).
+        const kept = await keptVisits(db, id, !sameBooking)
+        const details = kept.length ? { recordedVisits: kept } : {}
         // Retain accepted history in its draft. Changed work goes back to the backlog
         // so a previously accepted slot never silently represents a different duty.
         await db.query('UPDATE schedule_entries SET active = false WHERE assignment_id = $1 AND active', [id])
@@ -677,14 +808,14 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
             UPDATE duty_assignments SET cancelled_at = now(), revision = revision + 1, updated_at = now()
             WHERE id = $1 RETURNING id, officer_id, revision
           `, [id])
-          return record(db, assignment, actor.id, 'cancelled')
+          return record(db, assignment, actor.id, 'cancelled', null, details)
         }
         const bookingChanged = current.officer_id !== input.officerId || current.type !== input.type
           || current.start_at?.toISOString() !== input.startAt || current.end_at?.toISOString() !== input.endAt
           || current.requires_outlook !== input.requiresOutlook
           // The travel a fixed visit needs depends on these, so the whole replacement is checked again.
           || saved.field_visit !== input.fieldVisit || saved.travel_minutes !== input.travelMinutes || saved.location !== input.location
-        if (bookingChanged) await verifyBooking(db, input, id)
+        if (bookingChanged) await verifyBooking(db, input, id, kept)
         await db.query(`
           UPDATE duties SET title = $1, description = $2, category = $3, duration_minutes = $4, deadline = $5,
             location = $6, share_location = $7, priority_factors = $8, remarks = $9,
@@ -697,7 +828,7 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
             appointment_window = ${windowSql(6, 7)}, requires_outlook = $8, revision = revision + 1, updated_at = now()
           WHERE id = $1 RETURNING id, officer_id, revision
         `, [id, input.officerId, input.type, input.startAt, input.endAt, input.windowStart, input.windowEnd, input.requiresOutlook])
-        return record(db, assignment, actor.id, 'updated', current.officer_id)
+        return record(db, assignment, actor.id, 'updated', current.officer_id, details)
       })
     },
   }

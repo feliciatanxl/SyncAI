@@ -24,15 +24,15 @@ The [Phase 3D.1 final audit](SMART_PLANNING_FINAL_AUDIT.md) re-assessed these st
 | ID | Audit classification | Main reason |
 | --- | --- | --- |
 | B011 | Fully implemented (from Phase 3D.2 Batch 2; verified locally, GitHub Actions pending) | F-01 is fixed: recorded work keeps consuming the daily limit. Greedy first-fit placement and the time-dependent draft fingerprint (F-33) remain as limitations, not requirement gaps |
-| B012 | Partially implemented | No per-day capacity or overload view in the weekly plan (F-07). The daily-limit defect it shared with B011 (F-01) is fixed |
+| B012 | **Fully implemented** (verified locally; approved on 27 Dec 2026 after Sub-batch 4D) | Sub-batch 4D: each day's committed, proposed, limit and remaining or excess, for drafts and accepted weeks, counted by the planner's own rules and shown in the Work Week and Day headers and the schedule review. Over-limit days are named and never offset by weekly totals, and recorded time, actual effort and travel are separated (F-07, F-47 resolved locally). The daily-limit defect it shared with B011 (F-01) is fixed |
 | B013 | Fully implemented | Hard constraints held across randomised plans and edits |
-| B014 | Partially implemented | From Sub-batch 4B (verified locally): a meeting added after acceptance is named on the block; officers can return eligible blocks (F-06); `unknown` Outlook status is not treated as free (F-53); and the always-failing manager option is replaced by the appointment-window workflow (F-51). Still partial: Outlook overlaps are found only for the period loaded in My Plan, and this has not been verified against live Outlook data. Cross-mailbox checks stay unavailable by policy (Q2) |
-| B015 | Partially implemented; **proposed after Sub-batch 4B: Fully implemented (verified locally), awaiting approval** | Sub-batch 4B names post-booking conflicts for the officer and the manager (F-52, F-54) and replaces the Outlook option with the appointment-window workflow (F-51). Earlier: from Batch 4A (verified locally), every fixed-appointment write is checked against the officer's availability, workload, travel and deadline (F-04, F-48 and F-49 resolved). Still partial: the officer's plan does not name an appointment that conflicts with their availability after booking (F-52, F-54), and Outlook cannot be checked for manager bookings (Q2) |
-| B016 | Partially implemented | From Batch 4A (verified locally), fixed visits need their travel gap at booking (F-50), and the buffer is reserved before the first or only visit, an assumption pending EMS (Q3, F-27). Still partial: a recorded visit loses its travel leg after edit, cancellation or reassignment (F-46, Sub-batch 4C) |
+| B014 | Partially implemented | From Sub-batch 4B (verified locally): a meeting added after acceptance is named on the block; officers can return eligible blocks (F-06); `unknown` Outlook status is not treated as free (F-53); and the always-failing manager option is replaced by the appointment-window workflow (F-51). Still partial: Outlook overlaps are found only for the period loaded in My Plan, and this has not been verified against live Outlook data. Cross-mailbox checks stay unavailable by policy (Q2). Sub-batch 4E (verified locally): the browser and the server read Outlook in the same way. Every own accepted block and its travel in the loaded period is checked, whatever the filters show, and Refresh Outlook also reloads the server figures. SyncAI checks Outlook only while My Plan is open. 4E approved on 28 Dec 2026 (still Partial). Sub-batch 4E.1 (verified locally): the travel before accepted bookings is drawn and checked against Outlook outside a draft too, with the manager as the remedy. Still partial: live evidence, and finding F-56 (a meeting that overlaps a booking's travel releases the rest of that travel for planning) |
+| B015 | Fully implemented (from Sub-batch 4B, approved 27 Dec 2026; verified locally, GitHub Actions pending) | Sub-batch 4B names post-booking conflicts for the officer and the manager (F-52, F-54) and replaces the Outlook option with the appointment-window workflow (F-51). From Batch 4A, every fixed-appointment write is checked against the officer's availability, workload, travel and deadline (F-04, F-48 and F-49 resolved). Outlook cannot be checked for manager bookings: a documented policy (Q2), not a gap |
+| B016 | Fully implemented (from Sub-batch 4C.1, approved 27 Dec 2026; verified locally, GitHub Actions pending; migration 10 approved for local development only) | Sub-batch 4C.1: progress on a field visit captures the travel reserved before it in the same transaction (migration 10, `duty_progress.travel`, applied only to disposable local PostgreSQL), so a recorded appointment still in the plan keeps exactly that travel whatever later changes to neighbouring visits, working hours, exceptions or lunch (L1 resolved locally for progress recorded from migration 10 on; older progress keeps 4C's behaviour, a documented legacy limitation). Sub-batch 4C: a recorded field visit keeps the travel reserved before it, for the officer who recorded it, after the visit is edited, cancelled or reassigned (F-46 resolved locally). A recorded flexible visit also keeps its stored travel when an earlier visit changes. From Batch 4A (verified locally), fixed visits need their travel gap at booking (F-50), and the buffer is reserved before the first or only visit, an assumption pending EMS (Q3, F-27) |
 | B017 | Fully implemented | |
 | B018 | Fully implemented | |
 | B019 | Fully implemented | Carry-over regression tests pass after the F-01 fix, and the remainder returns to the backlog exactly once. Progress can still be recorded before a block occurs (F-35) |
-| B020 | Partially implemented; **proposed after Sub-batch 4B: Fully implemented (verified locally), awaiting approval** | Sub-batch 4B checks later preference and availability changes against existing commitments with the planner's rules and names the conflicts without changing anything (F-54). Officers can return eligible blocks (F-06), and generation tests cover the changed preferences (F-11). Earlier: the planner honours the daily limit, including recorded work (F-01 fixed). From Batch 4A (verified locally), manager fixed bookings also follow working days and hours, temporary hours, lunch, unavailable periods and the daily limit (F-04, F-45, F-48 resolved). Still partial: a later preference or unavailable-period change is not checked against existing bookings and blocks (F-54, F-06; Sub-batch 4B), and generation tests for temporary hours and per-weekday lunch are missing (F-11) |
+| B020 | Fully implemented (from Sub-batch 4B, approved 27 Dec 2026; verified locally, GitHub Actions pending) | Sub-batch 4B checks later preference and availability changes against existing commitments with the planner's rules and names the conflicts without changing anything (F-54). Officers can return eligible blocks (F-06), and generation tests cover the changed preferences (F-11). The planner honours the daily limit, including recorded work (F-01), and from Batch 4A manager fixed bookings follow working days and hours, temporary hours, lunch, unavailable periods and the daily limit (F-04, F-45, F-48) |
 
 **Test evidence (Phase 3D.2, Batch 1).** All three PostgreSQL suites (duties, email planning, email intake) are now protected by a fail-closed disposable-database guard and are configured to run in CI. The email-planning suite no longer depends on today's date. Local CI-equivalent run: 152/152 pass, 0 skipped. GitHub Actions has not yet run these changes.
 
@@ -68,7 +68,118 @@ Evidence:
 - 6 new PostgreSQL subtests (release rules, travel, defensive fixtures, post-booking conflicts, a stale draft after a preference change, and concurrency of releases with progress, edits, cancellation, acceptance and reassignment);
 - 9 new frontend tests.
 
-All 34 server and 11 client mutations were caught. Local CI-equivalent run: 199/199 pass, 0 skipped. GitHub Actions has not yet run these changes, and no live Microsoft sign-in or Outlook data was used. **Proposed, awaiting approval:** B015 and B020 become Fully implemented. B014 stays partial (loaded-period Outlook check, no live verification). B016 (4C) and B012 (4D) stay partial. Details: [audit §14](SMART_PLANNING_FINAL_AUDIT.md#14-phase-3d2-remediation-log).
+All 34 server and 11 client mutations were caught. Local CI-equivalent run: 199/199 pass, 0 skipped. GitHub Actions has not yet run these changes, and no live Microsoft sign-in or Outlook data was used. **Approved on 27 Dec 2026:** B015 and B020 are Fully implemented. B014 stays partial (loaded-period Outlook check, no live verification). B016 (4C) and B012 (4D) stay partial. Category B coverage after 4B: 7 Fully and 3 Partial. Details: [audit §14](SMART_PLANNING_FINAL_AUDIT.md#14-phase-3d2-remediation-log).
+
+**Historical field-visit travel (Phase 3D.2, Sub-batch 4C).** A field visit with recorded progress now keeps the travel reserved before it, for the officer who recorded it, when a manager later cancels, edits or reassigns it (F-46).
+- **How.** The visit and its travel are kept in that change's existing history row, with the location and buffer it was planned with. No migration was needed.
+- **Where it counts.** Every planning path counts and protects the kept travel: generation, manual edits, acceptance, manager bookings, availability, post-booking conflicts, release and the daily limit. Each counts it once.
+- **Recorded flexible visits.** One still in the plan keeps the travel stored with it when an earlier visit changes, and is never given travel it did not have.
+- **Lock.** Field-visit setting, buffer and location are locked only for a booking that stays at the same time with the same officer after work there is recorded. Remaining work can still be rebooked elsewhere.
+- **My Plan.** Recorded travel is shown with a dashed edge and a short note, and cannot be moved or returned.
+- **Ended travel.** The planner now also counts travel that already ended earlier in the day.
+
+Evidence:
+- 5 new pure tests, 11 new PostgreSQL subtests (including concurrency) and 3 new frontend tests.
+- Of 32 server mutations, 30 were caught and 2 are equivalent. All 10 client mutations were caught.
+- Local CI-equivalent run: 215/215 pass, 0 skipped. GitHub Actions has not yet run these changes, and no live Microsoft sign-in was used.
+
+Limitation: a recorded booking still in the plan followed the live travel rules until a manager changed it (L1). **Approved on 27 Dec 2026**, with B016 kept Partial for L1, which Sub-batch 4C.1 addresses. Details: [audit §14](SMART_PLANNING_FINAL_AUDIT.md#14-phase-3d2-remediation-log).
+
+**Fixed-appointment historical travel (Phase 3D.2, Sub-batch 4C.1).** Recording progress on a field visit now captures the travel reserved before it, so a recorded appointment keeps that travel from the moment work is recorded, not only once a manager changes it.
+- **Migration 10** (approved in principle): one nullable `duty_progress.travel` JSONB column with a shape check. NULL means not captured (progress recorded before migration 10); an empty list means no travel was reserved. Nothing is backfilled. Applied only to guarded, disposable local PostgreSQL, never to Railway. Version 9 is left unused because a teammate branch uses it.
+- **Capture.** Written with the progress record, in the same transaction and under the officer planning lock, and never changed afterwards. A failed transaction leaves nothing.
+- **One source.** Captured travel comes first, then 4C's history copy for older progress, then 4C's behaviour. Each visit's travel is counted once.
+- **My Plan.** Unchanged: travel captured before a recorded appointment is shown as Recorded, exactly like a recorded flexible visit's.
+
+Evidence:
+- 2 new pure tests, 10 new PostgreSQL subtests (including concurrency, failed transactions and the migration itself) and 1 new frontend test. The remaining limitation was reproduced before the fix.
+- Of 36 server mutations, 28 were caught and 8 are equivalent (results identical by construction, or states the progress rules make impossible).
+- Local CI-equivalent run: 227/227 pass, 0 skipped. GitHub Actions has not yet run these changes, and no live Microsoft sign-in was used.
+
+Legacy limitation: progress recorded before migration 10 keeps 4C's behaviour. **Approved on 27 Dec 2026**, with migration 10 approved for local development only: B016 is Fully implemented, giving 8 Fully and 2 Partial (B012, B014). The legacy limitations are retained, and no historical travel is fabricated for older progress records. Details: [audit §14](SMART_PLANNING_FINAL_AUDIT.md#14-phase-3d2-remediation-log).
+
+**Mandatory pre-merge and deployment blocker: migration numbering.**
+- This branch's migrations 7 and 8 have the same numbers as different migrations on `origin/feature/whatsapp-webhook`. The migrator refuses a database whose recorded version has another name.
+- Migration 10 does not resolve this.
+- No teammate migration has been renumbered, modified or reconciled, and the shared Railway database has not been accessed or migrated.
+- The team must agree migration ordering and the applied migration history before merging or deploying. Details: audit F-55.
+
+**Weekly workload visibility (Phase 3D.2, Sub-batch 4D).** Each day's workload is now visible for accepted weeks as well as drafts.
+- **Headers.** The Work Week, Week and Day headers of the officer's own plan show a compact line and a thin meter:
+  - "5h 30m / 6h 30m", using the configured daily limit;
+  - "2h + 4h 20m / 6h 30m" with a draft, the proposed part striped;
+  - a warning icon and red when over the limit, amber when approaching it;
+  - "Non-working" on days off;
+  - a "?" marker when Outlook could not be verified.
+
+  The words carry every state, and the full description is read out and shown on hover. Narrow columns use a short form. Team Calendar, Month and Agenda are unchanged.
+- **Schedule review.**
+  - A compact daily table: committed, proposed, limit, remaining or excess, and a total.
+  - Over-limit days are named, and the weekly remaining capacity never offsets them.
+  - Inside the existing collapsed "Capacity and workload": confirmed free time, which can be less than the remaining capacity, and each day by kind.
+- **Recorded work (F-47).** Recorded work keeps its whole calendar reservation, while actual effort decides how much of the duty remains. Travel also uses the limit. This is explained once in the review, in a day's description, and in the progress dialog when less than the block is recorded.
+- **One count.** The server counts every figure with the planner's own rules, so the number shown is the number enforced. The existing `GET /planning/availability` route returns them for accepted weeks, with the open draft overlaid as proposed. Outlook is the officer's own, read as the planner reads it, and unknown Outlook is never shown as free time. 4B's named warnings are reused unchanged. No migration and no new permission.
+
+Evidence:
+- 12 new pure tests, 3 new PostgreSQL subtests and 11 new frontend tests.
+- All 16 server and 13 client mutations were caught, after four tests were added for mutations that first survived.
+- The screenshot harness found a first-render crash in My Plan before this report. It was fixed and is covered by a new mount test.
+- Local CI-equivalent run: 242/242 pass, 0 skipped. GitHub Actions has not yet run these changes, and no live Microsoft sign-in was used.
+
+**Approved on 27 Dec 2026:** B012 is Fully implemented, giving 9 Fully and 1 Partial (B014). The 85% approaching-limit threshold is a UI convention only, not an EMS business rule. Details: [audit §14](SMART_PLANNING_FINAL_AUDIT.md#14-phase-3d2-remediation-log).
+
+**Outlook meeting protection (Phase 3D.2, Sub-batch 4E).** My Plan and the planner now read Outlook in the same way, and a meeting that overlaps accepted work is always found while My Plan is open.
+- **One reading of Outlook.** The officer's browser and the server treat every Graph availability state the same way:
+  - Busy, tentative, out of office, working elsewhere, and a missing or unknown status all hold time.
+  - Free and cancelled events hold none, including private free events.
+  - A reminder with no length no longer blocks a whole period.
+  - A response that can't be read in full is never treated as free time.
+- **Every accepted block is checked.** That covers every unrecorded accepted block, the travel before an accepted field visit, and every own booking without progress, whatever the category filter shows. A travel overlap is named, for example "Travel before Lift visit (Tue 29 Dec, 09:30–10:00) overlaps an Outlook meeting at 09:40–09:50."
+- **Refresh Outlook** also reloads the calendar, workload and conflicts. A removed meeting clears its warning.
+- **Reads stay current.** A slower, older read never replaces a newer one, and an account change never shows the previous account's events.
+- **Mobile.** The "Outlook data is incomplete" message now wraps at 390 px.
+- **Scope.** SyncAI checks Outlook only while My Plan is open, for the period shown. It does not monitor Outlook in the background.
+
+Evidence:
+- A shared fixture of 25 synthetic Graph cases is checked by both server and browser tests.
+- 29 new Outlook reader tests and 4 new PostgreSQL subtests cover meetings added, moved or removed before acceptance, unavailable Outlook, edits into meetings, release and replanning, and the appointment-window workflow.
+- 39 new frontend tests.
+- All 12 server and 13 client mutations were caught.
+- Local CI-equivalent run: 275/275 pass, 0 skipped. GitHub Actions has not yet run these changes.
+
+**Live Microsoft verification is outstanding.** `server/.env` points at the shared Railway database, so an API started normally from `server/` would use Railway. The live check must therefore run through a separate local API on the disposable database. (The test server then on port 3000 used a local database.) A guarded runbook is ready. **Proposed:** B014 stays Partial until that live evidence is collected, giving 9 Fully and 1 Partial. Details: [audit §14](SMART_PLANNING_FINAL_AUDIT.md#14-phase-3d2-remediation-log).
+
+**Approved on 28 Dec 2026:** Sub-batch 4E's local results. B014 stays Partial, and Category B stays at 9 Fully and 1 Partial. Also approved:
+- checking Outlook while My Plan is open, for the loaded period;
+- no background monitoring, persistent tokens, new permissions or cross-mailbox access;
+- keeping the tentative and working-elsewhere policies.
+
+**Travel before accepted bookings (Phase 3D.2, Sub-batch 4E.1).** The travel SyncAI reserves before an accepted field-visit booking now appears in My Plan when no draft is open.
+- **Drawing.** It is drawn as the usual travel card, beside its booking.
+- **Checking.** It is checked against the officer's Outlook, whatever the category filter shows. A meeting during it is named, for example "Travel before Lift lobby inspection, Block 118 (Tue 29 Dec, 08:30–09:00) overlaps an Outlook meeting at 08:40–08:50. Ask your manager to move or reassign …". The officer cannot release or drag the booking or its travel.
+- **One source.** The server lays the travel out with its existing rules and lists it with the calendar, so nothing is counted twice. An open draft shows its own travel on the days it covers. Recorded and historical travel stays recorded travel.
+
+Evidence:
+- Local CI-equivalent run: 277/277, 0 skipped.
+- Full frontend: 282/282.
+- All 4 server and 10 client mutations caught.
+- Screenshots at 1280 px and 390 px.
+
+**New finding F-56 (pre-existing, not fixed):** when an Outlook meeting overlaps part of the travel before a booking, the planner treats the rest of that travel as free: it can schedule work there, and the workload stops counting it. The draft does warn. Fixing it changes the scheduling engine, so it needs approval.
+
+**Proposed:** B014 stays Partial pending live evidence (E1–E14) and the F-56 decision. Details: [audit §14](SMART_PLANNING_FINAL_AUDIT.md#14-phase-3d2-remediation-log).
+
+**Live Microsoft check (29 Dec 2026, completed).**
+- **Account.** The school tenant requires administrator approval for calendar access, so the check uses the user's own personal Microsoft account (Calendars.Read only), with synthetic meetings and the local `syncai_live` database. The AI, email-intake and WhatsApp services stayed off.
+- **Passed:** E1–E12 and E14. These cover live Outlook meetings in My Plan, scheduling around them, a new meeting blocking acceptance, a named conflict after refresh, return and replan, workload, persistence, the appointment window, the booking travel with no draft open, and the filter.
+- **E13.** Passed. The marking and the conflict summary are shown, F-56 was confirmed live (Thursday read 1h 10m), and after the fix the "+1" pill sits whole inside the card. The user reported the expanded wording and the dark theme as good, without screenshots.
+- **Proposed, awaiting approval:** B014 Fully implemented, giving Category B ten Fully. Caveats: an EMS tenant may need administrator consent for Calendars.Read; the manager side is verified locally only; F-56 is documented.
+
+**My Plan UI fixes (29 Dec 2026, local).**
+- **The "+1 more" overlap pill.** It was squeezed to the hidden meeting's 15 px and cut in half, FullCalendar's sticky rule let it shift, and it ended past the card's edge. It now keeps its full height and stays inside the card.
+- **Dark theme (F-26, My Plan part).** There is now a dark value from Fluent tokens for every fixed colour in `planning.css`. The light theme is pixel-identical apart from the pills.
+- **Dark theme, My tasks part.** The two remaining F-26 colours on My tasks (the To Do duplicates panel) now have dark values. The duplicate-AI label goes from 2.62:1 to 7.44:1. F-26 is resolved locally.
+- **Evidence.** A new stylesheet test (5/5, 8/8 mutations caught); full frontend 287/287; lint exit 0; build passes.
 
 ## Phase 2D AI-assisted review
 

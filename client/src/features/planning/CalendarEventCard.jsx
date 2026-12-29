@@ -71,7 +71,7 @@ export default function CalendarEventCard({ event, data, viewType, officer, form
     <Tooltip content={description} relationship="inaccessible" visible={tooltipOpen}
       onVisibleChange={(_, { visible }) => setTooltipOpen(visible)} positioning="above">
       <span ref={card} className="planning-event" data-source={source} data-timed={timed} data-short={short} data-overlapping={overlapping}
-        data-conflict={conflicts.length > 0 || undefined}>
+        data-conflict={conflicts.length > 0 || undefined} data-recorded={(travel && data.status === 'Recorded') || undefined}>
         <span className="visually-hidden">{description}</span>
         <span className="planning-event-content" aria-hidden="true">
           <span className="planning-event-main">

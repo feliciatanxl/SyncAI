@@ -20,6 +20,7 @@ import AssignDutyDialog from './AssignDutyDialog.jsx'
 import AvailabilityExceptionsDialog from './AvailabilityExceptionsDialog.jsx'
 import CalendarEventCard, { CalendarEventLegend, CalendarOverlapPopover } from './CalendarEventCard.jsx'
 import CalendarToolbar from './CalendarToolbar.jsx'
+import { DayLoad } from './DailyWorkload.jsx'
 import DutyDetails from './DutyDetails.jsx'
 import DutyProgressDialog from './DutyProgress.jsx'
 import OutlookEventDetails from './OutlookEventDetails.jsx'
@@ -28,7 +29,7 @@ import SchedulePreferencesDialog from './SchedulePreferencesDialog.jsx'
 import ScheduleDraftDialog, { ProposedDutyDialog, TravelDetailsDialog } from './ScheduleDraftDialog.jsx'
 import { scheduleError, scheduleRequest } from './scheduleApi.js'
 import UnscheduledTasks from './UnscheduledTasks.jsx'
-import { blockConflicts, calendarEventMap, conflictEventId, EVENT_SOURCE, outlookCheck, outlookMessage, overlappingEventIds,
+import { blockConflicts, calendarEventMap, conflictEventId, EVENT_SOURCE, fixedTravelShown, outlookCheck, outlookMessage, overlappingEventIds, ownCommitments,
   overflowEventIds } from './calendarEvents.js'
 import { ConflictSummary } from './PlanningConflicts.jsx'
 import { countEventsOnHiddenDays, DEFAULT_PLANNING_VIEW, PLANNING_ZONE, toPlanningInput, visibleDuties,
@@ -43,6 +44,7 @@ const VIEW_OPTIONS = {
   [DEFAULT_PLANNING_VIEW]: { displayEventEnd: false, navLinks: true, navLinkDayClick: 'timeGridDay', eventMaxStack: 1 },
   timeGridDay: { eventMaxStack: 2 },
 }
+const OUTLOOK_STATUSES = ['busy', 'tentative', 'oof', 'free', 'workingElsewhere', 'unknown']
 const isWeekView = (view) => view === DEFAULT_PLANNING_VIEW || view === WORKING_WEEK_VIEW
 const isWeekend = (day) => day === 0 || day === 6
 const dayTone = ({ isToday, dow }) => isToday ? 'planning-lane-today' : isWeekend(dow) ? 'planning-lane-weekend' : ''
@@ -182,6 +184,24 @@ export default function TeamCalendar({ me, getToken, deepLink }) {
     return () => controller.abort()
   }, [query, refresh, getToken, deepLink, me.id])
 
+  // Phase 3D.2 Sub-batch 4D (B012, Q6): each visible day's workload from the server, for accepted weeks and drafts alike, in
+  // the officer's own time-grid views. It reloads whenever the period, the draft or anything the calendar reloads for
+  // changes (progress, a returned block, acceptance, preferences, exceptions or a booking change).
+  const showLoad = mine && me.status === 'active' && view.startsWith('timeGrid')
+  const loadKey = showLoad && query ? [query, refresh, draft?.id ?? '', draft?.revision ?? ''].join('|') : null
+  const [workload, setWorkload] = useState(null)
+  useEffect(() => {
+    if (!loadKey) return undefined
+    const controller = new AbortController()
+    apiRequest('/planning/availability?' + query, { getToken, signal: controller.signal }).then(
+      (data) => { if (!controller.signal.aborted) setWorkload({ key: loadKey, query, ...data.workload }) },
+      () => { if (!controller.signal.aborted) setWorkload({ key: loadKey, query, error: true }) },
+    )
+    return () => controller.abort()
+  }, [loadKey, query, getToken])
+  // While a reload for the same period is pending, the last figures stay rather than flicker.
+  const shownWorkload = showLoad && query && workload?.query === query && !workload.error ? workload : null
+  const loadByDate = new Map((shownWorkload?.days ?? []).map((day) => [day.date, day]))
   const current = result?.query === query && result?.refresh === refresh ? result : null
   const loading = !current
   const { assignments } = current?.data ?? EMPTY
@@ -214,20 +234,26 @@ export default function TeamCalendar({ me, getToken, deepLink }) {
     visibleIds.has(assignmentId) || (progress && !category)) : []
   const dutyById = new Map(shown.map((duty) => [duty.id, duty]))
   const proposed = mine ? (draft?.entries ?? []).filter(({ assignmentId }) => !category || visibleIds.has(assignmentId)) : []
-  const fixedTravel = mine ? (draft?.summary.fixedTravel ?? []).filter(({ destinationId }) => !category || visibleIds.has(destinationId)) : []
-  const eventMap = calendarEventMap({ duties: fixed, accepted, proposed, fixedTravel, exceptions: mine ? current?.data?.exceptions ?? [] : [],
+  // Phase 3D.2 Sub-batch 4E.1: the travel the server reserves before the officer's accepted bookings, drawn outside a draft
+  // too, and checked against Outlook below whatever is filtered. It is drawn with its booking.
+  const bookingTravel = mine ? current?.data?.bookingTravel ?? [] : []
+  const fixedTravel = mine ? fixedTravelShown({ bookingTravel, draft }).filter(({ destinationId }) => !category || visibleIds.has(destinationId)) : []
+  // Phase 3D.2 Sub-batch 4C: travel kept with the officer's recorded field visits, shown like their recorded blocks.
+  const recordedTravel = mine ? (current?.data?.recordedTravel ?? []).filter(({ destinationId }) => !category || visibleIds.has(destinationId)) : []
+  const eventMap = calendarEventMap({ duties: fixed, accepted, proposed, fixedTravel, recordedTravel, exceptions: mine ? current?.data?.exceptions ?? [] : [],
     outlook: mine ? outlook.events ?? [] : [], outlookLabels: {
     busy: t('cal.show.busy'), untitled: t('cal.untitled'),
+    status: Object.fromEntries(OUTLOOK_STATUSES.map((status) => [status, t('cal.show.' + status)])),
   } })
   const events = [...eventMap.values()].map(({ input }) => input)
   // Phase 3D.2 Sub-batch 4B: commitments that later changes left invalid. In My Calendar, the officer's own (all upcoming
   // ones from the server, and Outlook overlaps for the blocks loaded here); in the team view, the bookings a manager
   // manages. They are marked and explained; nothing is moved.
-  const releasable = (data) => !data.progress && Date.parse(data.startAt) > +now && !dutyById.get(data.assignmentId)?.progress?.reviewRequired
-  const ownBlocks = mine ? [...eventMap.values()].filter(({ input, data }) => input.extendedProps.source === EVENT_SOURCE.accepted
-    ? !data.progress : input.extendedProps.source === EVENT_SOURCE.duty && data.officerId === me.id && data.status === 'protected' && !data.blockProgress)
-    .map(({ input, data }) => ({ eventId: input.id, title: data.title, startAt: data.startAt, endAt: data.endAt,
-      releasable: input.extendedProps.source === EVENT_SOURCE.accepted && releasable(data) })) : []
+  // Phase 3D.2 Sub-batch 4E: Outlook is checked for all of the officer's own blocks loaded for the period, with the travel
+  // before them, whatever the category filter shows, as the server's own conflicts already are.
+  const allDuties = new Map(assignments.map((duty) => [duty.id, duty]))
+  const releasable = (data) => !data.progress && Date.parse(data.startAt) > +now && !allDuties.get(data.assignmentId)?.progress?.reviewRequired
+  const ownBlocks = mine ? ownCommitments({ accepted: current?.data?.accepted ?? [], duties: assignments, officerId: me.id, releasable, bookingTravel }) : []
   const relevantConflicts = (current?.data?.conflicts ?? []).filter(({ officerId, refs }) => mine ? officerId === me.id
     : officerId !== me.id && (refs.length ? refs.some((ref) => eventMap.has(conflictEventId(ref))) : !selections.length || selections.includes(officerId)))
   const { all: conflicts, byEvent: conflictsByEvent } = blockConflicts({ conflicts: relevantConflicts, blocks: ownBlocks, outlook, now: +now })
@@ -246,6 +272,12 @@ export default function TeamCalendar({ me, getToken, deepLink }) {
     error: 'Outlook availability unknown', ready: outlook.truncated ? 'Outlook incomplete' : 'Outlook loaded',
   }[outlook.phase]
   const showConnect = mine && outlook.phase === 'disconnected' && !outlook.error
+  // Phase 3D.2 Sub-batch 4E: reading Outlook again also reloads what the server derives from it (the day workload, which
+  // reads the same calendar on the server) and the commitments it is checked against, so they never disagree.
+  const outlookControls = outlook.refresh ? { ...outlook, refresh: (interactive = false) => {
+    outlook.refresh(interactive)
+    setRefresh((value) => value + 1)
+  } } : outlook
   const outlookComplete = !mine || (outlook.phase === 'ready' && !outlook.truncated)
   const emptyMessage = !current?.data || events.length || !outlookComplete ? ''
     : !mine && hasTeam === false ? (manager ? 'You don’t manage a team yet.' : 'You haven’t been assigned to a team.')
@@ -424,7 +456,7 @@ export default function TeamCalendar({ me, getToken, deepLink }) {
           {showConnect && (
             <div className="planning-connect">
               <span>Connect Outlook to check availability and see meetings in your calendar.</span>
-              <Button size="small" appearance="subtle" onClick={() => outlook.refresh(true)}>Connect Outlook</Button>
+              <Button size="small" appearance="subtle" onClick={() => outlookControls.refresh(true)}>Connect Outlook</Button>
             </div>
           )}
           {current?.error && (
@@ -443,7 +475,7 @@ export default function TeamCalendar({ me, getToken, deepLink }) {
           <CalendarToolbar calendar={calendar} period={displayPeriod} mine={mine} onScope={selectScope}
             filters={{ officers, selections, onOfficers: setSelectedOfficers, categories, category, onCategory: setCategory }}
             hours={{ fullDay, required: needsAllHours, toggle: () => setAllHours((show) => !show) }}
-            outlook={outlook} outlookStatus={outlookStatus}
+            outlook={outlookControls} outlookStatus={outlookStatus}
             focusMode={focusMode} onFocus={toggleFocus}
             offDayEvents={offDayEvents} preferencesError={view === WORKING_WEEK_VIEW && preferencesError} />
           <div className="planning-calendar-grid" data-view={view}>
@@ -499,9 +531,12 @@ export default function TeamCalendar({ me, getToken, deepLink }) {
               dayMaxEvents={3}
               dayLaneClass={(info) => 'planning-day-lane ' + dayTone(info)}
               dayCellClass={dayTone}
+              dayHeaderClass="planning-day-header"
               dayHeaderContent={({ date, dow, isToday, view: calendarView, text }) => calendarView.type === 'dayGridMonth' ? text : (
                 <span className="planning-day" data-today={isToday} data-weekend={isWeekend(dow)}>
                   <span>{weekdays.format(date)}</span><strong>{days.format(date)}</strong>
+                  {calendarView.type.startsWith('timeGrid') && loadByDate.has(toPlanningInput(date).slice(0, 10))
+                    && <DayLoad day={loadByDate.get(toPlanningInput(date).slice(0, 10))} />}
                 </span>
               )}
               datesSet={datesSet}
@@ -577,7 +612,7 @@ export default function TeamCalendar({ me, getToken, deepLink }) {
           onEdit={(duty) => { setDetails(null); setEdit({ duty }); setNotice('') }} />
       )}
       {draftOpen && (
-        <ScheduleDraftDialog draft={draft} now={now} getToken={getToken} onClose={() => setDraftOpen(false)}
+        <ScheduleDraftDialog draft={draft} now={now} getToken={getToken} workload={shownWorkload} onClose={() => setDraftOpen(false)}
           onGenerated={(next) => {
             setDraft(next)
             setUndo(null)

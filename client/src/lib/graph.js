@@ -127,6 +127,7 @@ const EVENT_FIELDS = 'id,subject,start,end,isAllDay,showAs,isCancelled,location,
 const SHOW_AS = new Set(['free', 'tentative', 'busy', 'oof', 'workingElsewhere', 'unknown'])
 const SINGAPORE_OUTLOOK_ZONE = 'Singapore Standard Time'
 const EXPLICIT_OFFSET = /(Z|[+-]\d\d:\d\d)$/
+const ALL_DAY_BOUNDARY = /^\d{4}-\d\d-\d\dT00:00:00(?:\.0+)?(?:Z|[+-]\d\d:\d\d)?$/
 
 function parseDateTime(dateTime, defaultOffset = 'Z') {
   if (typeof dateTime !== 'string') return null
@@ -137,14 +138,17 @@ function parseDateTime(dateTime, defaultOffset = 'Z') {
 function eventDate(stamp, allDay) {
   if (typeof stamp?.dateTime !== 'string') return null
   const { dateTime, timeZone } = stamp
-  // All-day boundaries are dates, with an exclusive end. Keep the date returned by Outlook.
+  // All-day boundaries are dates, with an exclusive end. Keep the date returned by Outlook. Like the server's planning
+  // read (planningOutlook.js), an all-day boundary that is not midnight cannot be read.
   const isSingapore = timeZone === SINGAPORE_OUTLOOK_ZONE || timeZone === 'Asia/Singapore'
-  if (allDay) return parseDateTime(`${dateTime.slice(0, 10)}T00:00:00Z`)
+  if (allDay) return ALL_DAY_BOUNDARY.test(dateTime) ? parseDateTime(`${dateTime.slice(0, 10)}T00:00:00Z`) : null
   if (!EXPLICIT_OFFSET.test(dateTime) && timeZone && timeZone !== 'UTC' && !isSingapore) return null
   return parseDateTime(dateTime, isSingapore ? '+08:00' : 'Z')
 }
 
-// One Graph event as the UI needs it, or null if it is cancelled or has no usable times.
+// One Graph event as the UI needs it, or null if it is cancelled or has no usable times. A private event's subject and
+// location are hidden, but its availability is the officer's own and is kept, so the calendar and the planner, which
+// reads the same calendar on the server, agree on what is busy (Phase 3D.2 Sub-batch 4E).
 export function toEvent(raw) {
   if (!raw?.id || raw.isCancelled) return null
   const allDay = Boolean(raw.isAllDay)
@@ -160,7 +164,7 @@ export function toEvent(raw) {
     allDay,
     restricted,
     minutes: Math.max(0, Math.round((end - start) / 60_000)),
-    showAs: restricted ? 'busy' : SHOW_AS.has(raw.showAs) ? raw.showAs : 'unknown',
+    showAs: SHOW_AS.has(raw.showAs) ? raw.showAs : 'unknown',
     location: restricted ? null : raw.location?.displayName?.trim() || null,
   }
 }

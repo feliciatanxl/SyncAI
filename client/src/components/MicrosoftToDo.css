@@ -145,3 +145,8 @@
 .todo-duplicate-ai { color: #7955b5; font-size: 12px; }
 .todo-duplicate-details { border-top: 1px solid var(--colorNeutralStroke2); padding-top: 10px; }
 .todo-duplicate-details .planning-details { margin: 8px 0 0; }
+
+/* Dark theme (F-26): the light colours above are unchanged. As in planning.css, these key on the root element's
+   color-scheme, which lib/preferences.jsx sets from the chosen appearance, and use Fluent's dark tokens. */
+:root[style*="color-scheme: dark"] .todo-duplicates h3 svg { color: var(--colorPaletteMarigoldForeground1); }
+:root[style*="color-scheme: dark"] .todo-duplicate-ai { color: var(--colorPalettePurpleForeground2); }

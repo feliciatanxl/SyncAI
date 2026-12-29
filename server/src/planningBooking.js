@@ -145,10 +145,13 @@ export function commitmentConflicts({ availability, now = Date.now(), own = true
     if (own && meetings.length) {
       add('outlook_busy', [block], `${when(block)} overlaps ${meetings.length > 1 ? 'Outlook meetings at' : 'an Outlook meeting at'} ${listed(meetings.map(span))}.`, date)
     }
-    // Recorded work: blocks kept from progress history, and a visit still in the plan with its progress recorded.
-    const recorded = clashes.find(({ kind }) => kind === 'completed')
+    // Recorded work: blocks kept from progress history, travel kept with a recorded visit (Sub-batch 4C), and a visit
+    // still in the plan with its progress recorded.
+    const recorded = clashes.find(({ kind, recorded: kept }) => kind === 'completed' || (kind === 'travel' && kept))
       ?? (availability.bookings ?? []).find((item) => item.recorded && overlaps(item, block))
-    if (recorded) add('protected_overlap', [block], `${when(block)} overlaps recorded work (${span(recorded)}).`, date)
+    if (recorded) {
+      add('protected_overlap', [block], `${when(block)} overlaps recorded ${recorded.kind === 'travel' ? 'field-visit travel' : 'work'} (${span(recorded)}).`, date)
+    }
     for (const other of subjects.filter((item) => item !== block && overlaps(item, block))) {
       // A booking is named first: it is the fixed side of the overlap.
       const pair = [block, other].sort((a, b) => (a.kind === 'fixed' ? 0 : 1) - (b.kind === 'fixed' ? 0 : 1) || a.start - b.start)
@@ -161,10 +164,12 @@ export function commitmentConflicts({ availability, now = Date.now(), own = true
   // A visit that is itself outside the officer's time is reported for that, not again for its travel.
   const misplaced = new Set(conflicts.filter(({ code }) => ['non_working_day', 'outside_hours', 'unavailable', 'lunch'].includes(code))
     .map(({ refs }) => refs[0]))
-  const subjectFor = (id) => subjects.find((block) => block.assignmentId === id && !misplaced.has(blockRef(block)))
+  // A leg belongs to the visit it ends at. Matching the start as well keeps a recorded visit's travel (Sub-batch 4C) from
+  // being reported against a later booking of the same duty.
+  const subjectFor = (id, start) => subjects.find((block) => block.assignmentId === id && block.start === start && !misplaced.has(blockRef(block)))
   for (const leg of availability.travel ?? []) {
     const block = { start: Date.parse(leg.startAt), end: Date.parse(leg.endAt) }
-    const visit = subjectFor(leg.destinationId)
+    const visit = subjectFor(leg.destinationId, block.end)
     if (!visit || block.end <= now) continue
     const day = days.get(singaporeDate(block.start))
     // A leg ends as its visit starts and begins after the previous one ends, so any other overlap is a conflict.
@@ -179,8 +184,8 @@ export function commitmentConflicts({ availability, now = Date.now(), own = true
     const free = availability.outlookStatus === 'confirmed' ? day.confirmedFree : day.unverifiedWindows
     const layout = travelLayout({ ...day, confirmedFree: free, availableMinutes: Infinity }, [], availability.visits ?? [], availability.travel ?? [], -Infinity)
     layouts.set(day.date, layout)
-    for (const { destinationId, durationMinutes } of layout.protectedConflicts ?? []) {
-      const visit = subjectFor(destinationId)
+    for (const { destinationId, durationMinutes, start } of layout.protectedConflicts ?? []) {
+      const visit = subjectFor(destinationId, start)
       if (visit) add('travel_gap', [visit], `There isn’t enough free working time for the ${durationMinutes}-minute travel buffer before ${when(visit)}.`, day.date)
     }
   }

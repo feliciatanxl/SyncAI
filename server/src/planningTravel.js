@@ -20,7 +20,8 @@ function covered(block, intervals) {
 // One leg is reserved immediately before each field visit on the day. Between visits it lasts the larger of the two
 // configured buffers, and none is needed after a visit at the same location. The day's first or only visit reserves
 // its own buffer (Phase 3D.2 Batch 4A: an implementation assumption pending EM Services confirmation). A zero-minute
-// buffer reserves nothing.
+// buffer reserves nothing. A recorded visit that a change took out of the plan (Sub-batch 4C) keeps the travel recorded
+// with it, which is reserved travel: nothing is laid out before it again, but the next visit still needs travel from it.
 export function travelLayout(day, entries, visits, reserved, now) {
   const work = entries.map((entry) => ({
     ...entry, id: entry.assignmentId, start: Date.parse(entry.startAt), end: Date.parse(entry.endAt), proposed: true,
@@ -34,6 +35,7 @@ export function travelLayout(day, entries, visits, reserved, now) {
   for (let i = 0; i < fieldVisits.length; i++) {
     const previous = fieldVisits[i - 1]
     const next = fieldVisits[i]
+    if (next.historical) continue
     const previousLocation = locationKey(previous?.location)
     if (previousLocation && previousLocation === locationKey(next.location)) continue
     const durationMinutes = previous ? Math.max(previous.travelMinutes, next.travelMinutes) : next.travelMinutes
@@ -58,7 +60,7 @@ export function travelLayout(day, entries, visits, reserved, now) {
     const fits = after <= start && (!anchor || now <= start) && covered(block, [...day.confirmedFree, ...into])
     if (!fits) {
       if (anchor) return failure
-      protectedConflicts.push({ destinationId: next.id, durationMinutes })
+      protectedConflicts.push({ destinationId: next.id, durationMinutes, start: next.start })
       continue
     }
     if (work.some((item) => overlaps(item, block)) || blocks.some((item) => overlaps(item, block))) return failure
@@ -75,4 +77,23 @@ export function travelLayout(day, entries, visits, reserved, now) {
     return { error: 'This change exceeds the daily workload limit once field-visit travel is included.' }
   }
   return { blocks, minutes, protectedConflict: protectedConflicts.length > 0, protectedConflicts }
+}
+
+// The travel reserved before one visit (Phase 3D.2 Sub-batch 4C): the legs stored into it and the leg the rules lay out
+// for it, joined into one block that ends as the visit starts, or null when it has none. A recorded visit keeps exactly
+// this when a change takes it out of the plan, so travel is never invented for it, moved, shortened or dropped later.
+// Laid out in the day's free working time from SyncAI data, as the booking check and conflict detection lay it out.
+export function travelBefore(availability, destinationId, startAt) {
+  const start = Date.parse(startAt)
+  const legs = (availability.travel ?? []).filter((leg) => leg.destinationId === destinationId && Date.parse(leg.endAt) === start)
+    .map(interval)
+  const day = availability.days.find(({ date }) => date === singaporeDate(start))
+  if (day) {
+    const free = availability.outlookStatus === 'confirmed' ? day.confirmedFree : day.unverifiedWindows
+    const layout = travelLayout({ ...day, confirmedFree: free, availableMinutes: Infinity }, [], availability.visits ?? [], availability.travel ?? [], -Infinity)
+    legs.push(...(layout.blocks ?? []).filter((block) => block.destinationId === destinationId && block.end === start))
+  }
+  if (!legs.length) return null
+  const first = Math.min(...legs.map((leg) => leg.start))
+  return { startAt: new Date(first).toISOString(), endAt: new Date(start).toISOString(), durationMinutes: (start - first) / MINUTE }
 }

@@ -99,6 +99,14 @@ export const MIGRATIONS = [
   { version: 8, name: 'planning_email_duplicate_review', sql: `
     ALTER TABLE planning_email_imports ADD COLUMN IF NOT EXISTS duplicate_review JSONB NOT NULL DEFAULT '{}'::jsonb;
   ` },
+  // Phase 3D.2 Sub-batch 4C.1: the travel reserved before a visit, captured with its progress when it is recorded (see
+  // dutyProgress.js). NULL means none was captured: progress recorded before this migration. Otherwise it is an object whose
+  // `reserved` list holds the intervals, so a confirmed absence of travel is an empty list, never NULL. Nothing is backfilled.
+  // Version 9 is left unused because another branch already uses it (see the Smart Planning audit’s deployment notes).
+  { version: 10, name: 'planning_progress_travel_snapshot', sql: `
+    ALTER TABLE duty_progress ADD COLUMN IF NOT EXISTS travel JSONB CONSTRAINT duty_progress_travel_snapshot
+      CHECK (travel IS NULL OR (jsonb_typeof(travel) = 'object' AND COALESCE(jsonb_typeof(travel->'reserved') = 'array', false)));
+  ` },
 ]
 
 async function readMigrationLedger(db) {
@@ -165,6 +173,7 @@ const REQUIRED_COLUMNS = [
   ['users', 'last_active_at'],
   ['duties', 'case_id'],
   ['planning_email_imports', 'duplicate_review'],
+  ['duty_progress', 'travel'],
   ['cases', 'follow_up_due'],
   ['cases', 'version'],
   ['cases', 'created_by'],

@@ -1,6 +1,7 @@
 import { committedMinutes, freeIntervals, overlaps } from './planningAvailability.js'
 import { commitmentConflicts } from './planningBooking.js'
 import { outlookAvailabilityMessage } from './planningOutlook.js'
+import { dailyWorkload, workloadTotals } from './planningWorkload.js'
 import { travelLayout } from './planningTravel.js'
 import { allocateSegments } from './scheduleSegments.js'
 import { RuleError } from './teams.js'
@@ -38,6 +39,14 @@ function onDay(day, entries) {
 function layout(day, entries, availability, now) {
   if (availability.outlookStatus !== 'confirmed') return { blocks: [], minutes: 0 }
   return travelLayout(day, entries, availability.visits ?? [], availability.travel ?? [], now)
+}
+
+// Travel laid out for existing visits that has already ended still counts toward the day's limit, as recorded work does
+// (time-based accounting), though it needs no free slot; travel still to come is counted where it is laid out. The
+// booking check and conflict detection count the whole day the same way (Phase 3D.2 Sub-batch 4C).
+function dayCommitments(day, availability, now) {
+  const ended = (layout(day, [], availability, -Infinity).blocks ?? []).filter(({ end }) => end <= now)
+  return [...availability.commitments, ...ended.map(({ start, end }) => ({ start, end, kind: 'travel' }))]
 }
 
 function fit(day, bounds, task, entries, availability, now, travelBlocked) {
@@ -112,7 +121,7 @@ function splitSlots(task, days, entries, availability, now, focusOnly) {
 export function generateSchedule({ tasks, availability, range, now = Date.now() }) {
   const earliestStart = Math.ceil(now / MINUTE) * MINUTE
   const ordered = orderTasks(tasks)
-  const days = availability.days.map((day) => capacity(day, availability.commitments, earliestStart))
+  const days = availability.days.map((day) => capacity(day, dayCommitments(day, availability, earliestStart), earliestStart))
   const entries = []
   const travelBlocked = new Set()
   for (const task of ordered) {
@@ -183,6 +192,9 @@ function summarize(ordered, entries, days, availability, range, now, edited = fa
                 : 'No continuous slot fits the remaining working capacity.',
   }))
   const total = (field) => days.reduce((sum, day) => sum + day[field], 0)
+  // Each day’s workload, counted as the limit is enforced, with the draft kept apart from what is committed (Phase 3D.2
+  // Sub-batch 4D, B012). It is stored with the draft, so the review shows what acceptance checks.
+  const workload = dailyWorkload({ availability, range, entries, actual: availability.actual, now })
   return {
     entries: entries.map((entry) => {
       const { travel: priorTravel, ...fields } = entry
@@ -199,6 +211,7 @@ function summarize(ordered, entries, days, availability, range, now, edited = fa
       protectedMinutes: total('protectedMinutes'),
       ...(travelMinutes > 0 && { travelMinutes, fixedTravel: allTravel.filter(({ assignmentId }) => assignmentId === null) }),
       outlookStatus: availability.outlookStatus, warnings, conflicts, unscheduled,
+      days: workload, period: workloadTotals(workload),
     },
   }
 }
@@ -208,7 +221,7 @@ function summarize(ordered, entries, days, availability, range, now, edited = fa
 function validateProposal(entries, tasks, availability, now) {
   const byId = new Map(tasks.map((task) => [task.id, task]))
   const groups = new Map()
-  const days = availability.days.map((day) => capacity(day, availability.commitments, now))
+  const days = availability.days.map((day) => capacity(day, dayCommitments(day, availability, now), now))
   for (const entry of entries) {
     const task = byId.get(entry.assignmentId)
     if (!task) return { error: 'This duty is no longer available for this draft.' }

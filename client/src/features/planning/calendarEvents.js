@@ -64,18 +64,27 @@ export function protectedOverlap(entry, entries, mine) {
     Date.parse(allDay ? end + 'T00:00:00+08:00' : end),
   ]
   const [start, end] = time(entry.input)
+  // An event that starts and ends at the same instant holds no time (Phase 3D.2 Sub-batch 4E).
+  if (end <= start) return false
   return entries.some((other) => {
     if (other.input.id === entry.input.id) return false
     if (!mine && (!entry.data.officerId || entry.data.officerId !== other.data.officerId)) return false
     if (!protectedTime(other) && !(protectedEntry && other.input.extendedProps.source === EVENT_SOURCE.proposed)) return false
     const [otherStart, otherEnd] = time(other.input)
-    return start < otherEnd && end > otherStart
+    return otherEnd > otherStart && start < otherEnd && end > otherStart
   })
 }
 
 // FullCalendar consumes a shared shape. Instance IDs from Outlook keep recurring occurrences distinct.
-export function calendarEventMap({ duties, outlook, outlookLabels, accepted = [], proposed = [], exceptions = [], fixedTravel = [] }) {
+export function calendarEventMap({ duties, outlook, outlookLabels, accepted = [], proposed = [], exceptions = [], fixedTravel = [], recordedTravel = [] }) {
   const entries = new Map()
+  // Phase 3D.2 Sub-batch 4C: travel before a field visit with recorded progress is history. It is shown as recorded
+  // travel, whether the server kept it after a change or a block in the plan still holds it, and never moves or returns.
+  const recordedVisits = new Set([
+    ...accepted.filter(({ progress }) => progress).map(({ assignmentId, startAt }) => assignmentId + '|' + Date.parse(startAt)),
+    ...duties.filter(({ blockProgress }) => blockProgress).map(({ id, startAt }) => id + '|' + Date.parse(startAt)),
+  ])
+  const statusOf = (travel, status) => recordedVisits.has(travel.destinationId + '|' + Date.parse(travel.endAt)) ? 'Recorded' : status
 
   function add(source, data, input) {
     const id = source + ':' + data.id
@@ -95,10 +104,11 @@ export function calendarEventMap({ duties, outlook, outlookLabels, accepted = []
   for (const [source, entriesForSource] of [[EVENT_SOURCE.accepted, accepted], [EVENT_SOURCE.proposed, proposed]]) {
     for (const entry of entriesForSource) {
       add(source, entry, { title: entry.title, start: entry.startAt, end: entry.endAt, allDay: false })
-      for (const travel of entry.travel ?? []) addTravel(travel, source === EVENT_SOURCE.accepted ? 'Accepted' : 'Proposed')
+      for (const travel of entry.travel ?? []) addTravel(travel, source === EVENT_SOURCE.accepted ? statusOf(travel, 'Accepted') : 'Proposed')
     }
   }
-  for (const travel of fixedTravel) addTravel(travel, 'Protected')
+  for (const travel of recordedTravel) addTravel(travel, 'Recorded')
+  for (const travel of fixedTravel) addTravel(travel, statusOf(travel, 'Protected'))
   function addTravel(travel, status) {
     add(EVENT_SOURCE.travel, { ...travel, status }, {
       title: travel.durationMinutes + ' min · ' + travel.title, start: travel.startAt, end: travel.endAt, allDay: false,
@@ -116,7 +126,7 @@ export function calendarEventMap({ duties, outlook, outlookLabels, accepted = []
   for (const event of outlook) {
     const boundary = (date) => event.allDay ? date.toISOString().slice(0, 10) : date.toISOString()
     add(EVENT_SOURCE.outlook, event, {
-      title: event.restricted ? outlookLabels.busy : event.subject || outlookLabels.untitled,
+      title: event.restricted ? outlookLabels.status?.[event.showAs] ?? outlookLabels.busy : event.subject || outlookLabels.untitled,
       start: boundary(event.start), end: boundary(event.end), allDay: event.allDay,
     })
   }
@@ -146,7 +156,7 @@ export function outlookCheck({ startAt, endAt }, outlook) {
   }
   const [start, end] = [Date.parse(startAt), Date.parse(endAt)]
   const overlapping = (outlook.events ?? []).map((event) => ({ event, range: eventRange(event) }))
-    .filter(({ range }) => range[0] < end && range[1] > start)
+    .filter(({ range }) => range[1] > range[0] && range[0] < end && range[1] > start)
   const busy = overlapping.filter(({ event }) => conflictingOutlook.has(event.showAs))
   if (busy.length) return { state: 'conflict', meetings: busy.map(({ range }) => range) }
   const unknown = overlapping.filter(({ event }) => event.showAs === 'unknown')
@@ -162,17 +172,53 @@ export function outlookMessage(check) {
   return check.reason === 'disconnected' ? 'Not checked: connect Outlook to check this time.' : 'Not checked: your Outlook calendar couldn’t be read in full.'
 }
 
+// Phase 3D.2 Sub-batch 4E: every one of the signed-in officer's own unrecorded blocks loaded for the period, whatever the
+// calendar's filters show: accepted blocks with the travel reserved before them, and their protected bookings with the
+// travel the server reserves before them (`bookingTravel`, Sub-batch 4E.1), matched by booking and start time.
+export function ownCommitments({ accepted = [], duties = [], officerId, releasable = () => false, bookingTravel = [] }) {
+  return [
+    ...accepted.filter(({ progress }) => !progress).map((entry) => ({
+      eventId: EVENT_SOURCE.accepted + ':' + entry.id, title: entry.title, startAt: entry.startAt, endAt: entry.endAt,
+      travel: entry.travel ?? [], releasable: releasable(entry),
+    })),
+    ...duties.filter((duty) => duty.officerId === officerId && duty.status === 'protected' && !duty.blockProgress).map((duty) => ({
+      eventId: EVENT_SOURCE.duty + ':' + duty.id, title: duty.title, startAt: duty.startAt, endAt: duty.endAt, releasable: false,
+      travel: bookingTravel.filter((leg) => leg.destinationId === duty.id && Date.parse(leg.endAt) === Date.parse(duty.startAt)),
+    })),
+  ]
+}
+
+// Phase 3D.2 Sub-batch 4E.1: the travel before the officer's own bookings to draw as protected travel. Outside a draft it is
+// the travel the server reserves before their accepted bookings. An open draft lays out its own days, with its proposals,
+// so there the draft's travel is drawn instead and the accepted layout only on the days the draft does not cover: a leg is
+// never drawn twice. A draft covers its day, or Monday to Sunday of its week, as the server's scheduleRange sets it.
+export function fixedTravelShown({ bookingTravel = [], draft = null }) {
+  if (!draft) return bookingTravel
+  const day = Date.parse(draft.date + 'T00:00:00Z')
+  const first = draft.mode === 'week' ? day - ((new Date(day).getUTCDay() || 7) - 1) * 86_400_000 : day
+  const covered = new Set(Array.from({ length: draft.mode === 'week' ? 7 : 1 },
+    (_, index) => new Date(first + index * 86_400_000).toISOString().slice(0, 10)))
+  return [...draft.summary?.fixedTravel ?? [], ...bookingTravel.filter((leg) => !covered.has(toPlanningInput(leg.endAt).slice(0, 10)))]
+}
+
 // Server conflicts plus Outlook overlaps for the officer's own blocks, keyed by calendar event. A block whose Outlook
-// time cannot be confirmed is not marked as a conflict; its details say it could not be verified.
+// time cannot be confirmed is not marked as a conflict; its details say it could not be verified. Travel reserved before
+// a visit is SyncAI's commitment too, so a meeting during it is named (Phase 3D.2 Sub-batch 4E).
 export function blockConflicts({ conflicts = [], blocks = [], outlook, now }) {
   const all = conflicts.map((conflict) => ({ ...conflict, eventIds: conflict.refs.map(conflictEventId) }))
-  for (const { eventId, title, startAt, endAt, releasable } of blocks) {
+  const span = ({ startAt, endAt }) => dayLabel.format(new Date(startAt)) + ', ' + timeSpan([Date.parse(startAt), Date.parse(endAt)])
+  for (const { eventId, title, startAt, endAt, travel = [], releasable } of blocks) {
+    if (Date.parse(endAt) <= now) continue
     const check = outlookCheck({ startAt, endAt }, outlook)
-    if (check.state !== 'conflict' || Date.parse(endAt) <= now) continue
-    const when = dayLabel.format(new Date(startAt)) + ', ' + timeSpan([Date.parse(startAt), Date.parse(endAt)])
+    const leg = check.state === 'conflict' ? null : travel.map((item) => ({ item, check: outlookCheck(item, outlook) }))
+      .find(({ item, check: legCheck }) => legCheck.state === 'conflict' && Date.parse(item.endAt) > now)
+    if (check.state !== 'conflict' && !leg) continue
+    const overlaps = outlookMessage(leg?.check ?? check).replace('Overlaps', 'overlaps')
     all.push({
-      code: 'outlook_busy', refs: [], eventIds: [eventId], date: toPlanningInput(startAt).slice(0, 10),
-      message: `${title} (${when}) ${outlookMessage(check).replace('Overlaps', 'overlaps')}`,
+      code: 'outlook_busy', refs: [], date: toPlanningInput(startAt).slice(0, 10),
+      eventIds: leg ? [eventId, EVENT_SOURCE.travel + ':' + leg.item.id] : [eventId],
+      // A leg is named by the visit it leads to, which for travel an accepted block holds into a later booking is the booking.
+      message: leg ? `Travel before ${leg.item.title || title} (${span(leg.item)}) ${overlaps}` : `${title} (${span({ startAt, endAt })}) ${overlaps}`,
       resolution: releasable ? `Return ${title} to Unscheduled Tasks to plan it again.` : `Ask your manager to move or reassign ${title}.`,
       action: releasable ? 'release' : 'manager', actionRef: eventId,
     })
