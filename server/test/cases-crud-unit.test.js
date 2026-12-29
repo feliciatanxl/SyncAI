@@ -297,10 +297,13 @@ test('MIGRATIONS preserves V5 planning, V6 email intake, and moves V3 complete C
     { version: 7, name: 'case_action_centre_v3_complete_crud' },
     { version: 8, name: 'whatsapp_persistent_conversation_routing' },
     { version: 9, name: 'whatsapp_shared_collaboration_v9' },
+    { version: 10, name: 'planning_duty_case_link_repair' },
+    { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
   ])
   assert.equal(MIGRATIONS[6].sql, CASE_SCHEMA_V7)
   assert.equal(MIGRATIONS[7].sql, CASE_SCHEMA_V8)
   assert.equal(MIGRATIONS[8].sql, CASE_SCHEMA_V9)
+  assert.equal(MIGRATIONS[9].sql, PLANNING_DUTY_CASE_LINK_SQL)
   for (const needle of ['whatsapp_conversation_routes', 'notify_whatsapp_sync', 'business_phone_number_id']) {
     assert.ok(CASE_SCHEMA_V8.includes(needle), `CASE_SCHEMA_V8 must include ${needle}`)
   }
@@ -379,7 +382,7 @@ test('migration validation detects duplicate registry definitions and version-na
       async connect() { return client },
       async query(sql) {
         const s = String(sql)
-        if (s.includes("to_regclass('public.schema_migrations')")) return { rows: [{ exists: true }] }
+        if (s.includes('schema_migrations') && s.includes('to_regclass')) return { rows: [{ exists: true }] }
         if (s.includes('FROM schema_migrations')) return { rows: recorded }
         return { rows: [] }
       },
@@ -404,6 +407,8 @@ test('migration validation detects duplicate registry definitions and version-na
     { version: 7, name: 'case_action_centre_v3_complete_crud' },
     { version: 8, name: 'whatsapp_persistent_conversation_routing' },
     { version: 9, name: 'whatsapp_shared_collaboration_v9' },
+    { version: 10, name: 'planning_duty_case_link_repair' },
+    { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
   ])
 
   // Upgrading a V1..V6 database with reconciled MIGRATIONS skips V1..V6 and applies V7 + V8 + V9 cleanly
@@ -430,6 +435,8 @@ test('migration validation detects duplicate registry definitions and version-na
     { version: 7, name: 'case_action_centre_v3_complete_crud' },
     { version: 8, name: 'whatsapp_persistent_conversation_routing' },
     { version: 9, name: 'whatsapp_shared_collaboration_v9' },
+    { version: 10, name: 'planning_duty_case_link_repair' },
+    { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
   ])
   assert.equal(res.skipped.length, 6)
   assert.ok(executedSql.some((s) => s.includes('case_evidence_revisions')))

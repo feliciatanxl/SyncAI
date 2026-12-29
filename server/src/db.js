@@ -2,7 +2,7 @@ import pg from 'pg'
 import { eventsForChange } from './activity.js'
 import { DUTY_SCHEMA } from './dutySchema.js'
 import { RuleError, checkPlacement, staleKinds } from './teams.js'
-import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4, CASE_SCHEMA_V7, CASE_SCHEMA_V8, CASE_SCHEMA_V9 } from './cases.js'
+import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4, CASE_SCHEMA_V7, CASE_SCHEMA_V8, CASE_SCHEMA_V9, CASE_SCHEMA_V11 } from './cases.js'
 import { EMAIL_INTAKE_SCHEMA } from './emailIntake.js'
 export { DEFAULT_DB_RETRY, isTransientConnectionError, retryTransientDbOperation, runTransactionBeforeBeginRetry } from './dbRetry.js'
 
@@ -80,11 +80,20 @@ export function createPool(connectionString) {
 
 export const PLANNING_DUTY_CASE_LINK_SQL = `
 DO $$
+DECLARE
+  target_schema TEXT := current_schema();
 BEGIN
-  IF to_regclass('public.duties') IS NOT NULL THEN
-    ALTER TABLE duties ADD COLUMN IF NOT EXISTS case_id UUID REFERENCES cases (id) ON DELETE SET NULL;
-    CREATE INDEX IF NOT EXISTS duties_case_id ON duties (case_id) WHERE case_id IS NOT NULL;
+  IF target_schema IS NULL THEN
+    RAISE EXCEPTION 'Cannot apply planning_duty_case_link: no active schema in search_path';
   END IF;
+  IF to_regclass(format('%I.duties', target_schema)) IS NULL THEN
+    RAISE EXCEPTION 'Cannot apply planning_duty_case_link: duties table is missing in schema %', target_schema;
+  END IF;
+  IF to_regclass(format('%I.cases', target_schema)) IS NULL THEN
+    RAISE EXCEPTION 'Cannot apply planning_duty_case_link: cases table is missing in schema %', target_schema;
+  END IF;
+  EXECUTE format('ALTER TABLE %I.duties ADD COLUMN IF NOT EXISTS case_id UUID REFERENCES %I.cases (id) ON DELETE SET NULL', target_schema, target_schema);
+  EXECUTE format('CREATE INDEX IF NOT EXISTS duties_case_id ON %I.duties (case_id) WHERE case_id IS NOT NULL', target_schema);
 END $$;
 `
 
@@ -130,6 +139,8 @@ export const MIGRATIONS = [
   { version: 7, name: 'case_action_centre_v3_complete_crud', sql: CASE_SCHEMA_V7 },
   { version: 8, name: 'whatsapp_persistent_conversation_routing', sql: CASE_SCHEMA_V8 },
   { version: 9, name: 'whatsapp_shared_collaboration_v9', sql: CASE_SCHEMA_V9 },
+  { version: 10, name: 'planning_duty_case_link_repair', sql: PLANNING_DUTY_CASE_LINK_SQL },
+  { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11', sql: CASE_SCHEMA_V11 },
 ]
 
 /** Ensures a migration registry contains unique integer versions and unique names. */
@@ -196,7 +207,7 @@ const formatMigrationList = (items) => (items.length ? items.map((m) => `${m.ver
  */
 export async function getMigrationStatus(pool, registry = MIGRATIONS) {
   validateMigrationRegistry(registry)
-  const existsRes = await pool.query(`SELECT to_regclass('public.schema_migrations') IS NOT NULL AS exists`)
+  const existsRes = await pool.query(`SELECT current_schema() IS NOT NULL AND to_regclass(format('%I.schema_migrations', current_schema())) IS NOT NULL AS exists`)
   const hasLedger = Boolean(existsRes.rows[0]?.exists)
   const recordedRows = hasLedger
     ? (await pool.query('SELECT version, name FROM schema_migrations ORDER BY version')).rows
@@ -316,6 +327,7 @@ const REQUIRED_COLUMNS = [
   ['case_whatsapp_messages', 'business_phone_e164'],
   ['case_whatsapp_messages', 'sender_role'],
   ['case_whatsapp_messages', 'send_method'],
+  ['case_whatsapp_messages', 'event_seq'],
 ]
 
 // Read-only start-up check for a database this server doesn't migrate: only SELECTs, no locks, no writes.
@@ -323,12 +335,12 @@ const REQUIRED_COLUMNS = [
 export async function verifySchema(pool, registry = MIGRATIONS) {
   validateMigrationRegistry(registry)
   const tables = (await pool.query(
-    `SELECT t FROM unnest($1::text[]) AS t WHERE to_regclass('public.' || t) IS NULL`, [REQUIRED_TABLES],
+    `SELECT t FROM unnest($1::text[]) AS t WHERE current_schema() IS NULL OR to_regclass(format('%I.%I', current_schema(), t)) IS NULL`, [REQUIRED_TABLES],
   )).rows.map((r) => r.t)
   const columns = (await pool.query(
     `SELECT r.t || '.' || r.c AS col FROM unnest($1::text[], $2::text[]) AS r(t, c)
      WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns
-                       WHERE table_schema = 'public' AND table_name = r.t AND column_name = r.c)`,
+                       WHERE table_schema = current_schema() AND table_name = r.t AND column_name = r.c)`,
     [REQUIRED_COLUMNS.map((x) => x[0]), REQUIRED_COLUMNS.map((x) => x[1])],
   )).rows.map((r) => r.col)
   const recordedRows = !tables.includes('schema_migrations')

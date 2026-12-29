@@ -141,7 +141,7 @@ describe('Case API (PostgreSQL)', { skip }, () => {
   test('migrations are recorded once and re-running them changes nothing', async () => {
     const res = await migrate(pool)
     assert.deepEqual(res.applied, [])
-    assert.equal(res.skipped.length, 9)
+    assert.equal(res.skipped.length, 11)
     assert.deepEqual(await q('SELECT version, name FROM schema_migrations ORDER BY version'), MIGRATIONS.map(({ version, name }) => ({ version, name })))
     assert.deepEqual(MIGRATIONS.map(({ version, name }) => ({ version, name })), [
       { version: 1, name: 'case_action_centre_v1' },
@@ -153,6 +153,8 @@ describe('Case API (PostgreSQL)', { skip }, () => {
       { version: 7, name: 'case_action_centre_v3_complete_crud' },
       { version: 8, name: 'whatsapp_persistent_conversation_routing' },
       { version: 9, name: 'whatsapp_shared_collaboration_v9' },
+      { version: 10, name: 'planning_duty_case_link_repair' },
+      { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
     ])
     assert.equal((await q('SELECT count(*)::int AS n FROM users'))[0].n, 9)
 
@@ -1072,16 +1074,20 @@ describe('Case API (PostgreSQL)', { skip }, () => {
       { version: 7, name: 'case_action_centre_v3_complete_crud' },
       { version: 8, name: 'whatsapp_persistent_conversation_routing' },
       { version: 9, name: 'whatsapp_shared_collaboration_v9' },
+      { version: 10, name: 'planning_duty_case_link_repair' },
+      { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
     ])
-    await assert.rejects(verifySchema(pool), /Pending migrations: 7 case_action_centre_v3_complete_crud, 8 whatsapp_persistent_conversation_routing, 9 whatsapp_shared_collaboration_v9/)
+    await assert.rejects(verifySchema(pool), /Pending migrations: 7 case_action_centre_v3_complete_crud, 8 whatsapp_persistent_conversation_routing, 9 whatsapp_shared_collaboration_v9, 10 planning_duty_case_link_repair, 11 whatsapp_message_ordering_and_attribution_v11/)
 
-    // Apply upgrade: skips V1..V6, applies V7 + V8 + V9 cleanly
+    // Apply upgrade: skips V1..V6, applies V7..V11 cleanly
     const res = await migrate(pool, { maxRetries: 1 })
     assert.equal(res.skipped.length, 6)
     assert.deepEqual(res.applied, [
       { version: 7, name: 'case_action_centre_v3_complete_crud' },
       { version: 8, name: 'whatsapp_persistent_conversation_routing' },
       { version: 9, name: 'whatsapp_shared_collaboration_v9' },
+      { version: 10, name: 'planning_duty_case_link_repair' },
+      { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
     ])
     await verifySchema(pool)
 
@@ -1201,18 +1207,22 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     assert.deepEqual(preStatus.pending, [
       { version: 8, name: 'whatsapp_persistent_conversation_routing' },
       { version: 9, name: 'whatsapp_shared_collaboration_v9' },
+      { version: 10, name: 'planning_duty_case_link_repair' },
+      { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
     ])
     await assert.rejects(
       verifySchema(pool),
-      /Pending migrations: 8 whatsapp_persistent_conversation_routing, 9 whatsapp_shared_collaboration_v9/,
+      /Pending migrations: 8 whatsapp_persistent_conversation_routing, 9 whatsapp_shared_collaboration_v9, 10 planning_duty_case_link_repair, 11 whatsapp_message_ordering_and_attribution_v11/,
     )
 
-    // Upgrade V7 -> V9
+    // Upgrade V7 -> V11
     const firstRun = await migrate(pool, { maxRetries: 1 })
     assert.equal(firstRun.skipped.length, 7)
     assert.deepEqual(firstRun.applied, [
       { version: 8, name: 'whatsapp_persistent_conversation_routing' },
       { version: 9, name: 'whatsapp_shared_collaboration_v9' },
+      { version: 10, name: 'planning_duty_case_link_repair' },
+      { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
     ])
     await verifySchema(pool)
 
@@ -1254,7 +1264,7 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     // Verify subsequent runs are strictly idempotent (zero re-applied migrations, direct V8/V9 SQL re-runnable, zero data mutation)
     const secondRun = await migrate(pool, { maxRetries: 1 })
     assert.deepEqual(secondRun.applied, [])
-    assert.equal(secondRun.skipped.length, 9)
+    assert.equal(secondRun.skipped.length, 11)
     await pool.query(CASE_SCHEMA_V8)
     await pool.query(CASE_SCHEMA_V9)
     await verifySchema(pool)
@@ -1338,16 +1348,24 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     const preStatus = await getMigrationStatus(pool)
     assert.deepEqual(preStatus.conflicts, [])
     assert.equal(preStatus.applied.length, 8)
-    assert.deepEqual(preStatus.pending, [{ version: 9, name: 'whatsapp_shared_collaboration_v9' }])
+    assert.deepEqual(preStatus.pending, [
+      { version: 9, name: 'whatsapp_shared_collaboration_v9' },
+      { version: 10, name: 'planning_duty_case_link_repair' },
+      { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
+    ])
     await assert.rejects(
       verifySchema(pool),
-      /Missing: case_whatsapp_message_reads, whatsapp_org_settings, case_whatsapp_messages\.sender_role, case_whatsapp_messages\.send_method\. Pending migrations: 9 whatsapp_shared_collaboration_v9/,
+      /Missing: case_whatsapp_message_reads, whatsapp_org_settings, case_whatsapp_messages\.sender_role, case_whatsapp_messages\.send_method, case_whatsapp_messages\.event_seq\. Pending migrations: 9 whatsapp_shared_collaboration_v9, 10 planning_duty_case_link_repair, 11 whatsapp_message_ordering_and_attribution_v11/,
     )
 
-    // Apply V8 -> V9 upgrade
+    // Apply V8 -> V11 upgrade
     const upRes = await migrate(pool, { maxRetries: 1 })
     assert.equal(upRes.skipped.length, 8)
-    assert.deepEqual(upRes.applied, [{ version: 9, name: 'whatsapp_shared_collaboration_v9' }])
+    assert.deepEqual(upRes.applied, [
+      { version: 9, name: 'whatsapp_shared_collaboration_v9' },
+      { version: 10, name: 'planning_duty_case_link_repair' },
+      { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
+    ])
     await verifySchema(pool)
 
     // Data preserved + legacy read backfilled ONLY for Manager V8 (not Officer V8!) + sender_role/send_method backfilled accurately
@@ -1364,9 +1382,66 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     // Subsequent runs strictly idempotent
     const secondRun = await migrate(pool, { maxRetries: 1 })
     assert.deepEqual(secondRun.applied, [])
-    assert.equal(secondRun.skipped.length, 9)
+    assert.equal(secondRun.skipped.length, 11)
     await pool.query(CASE_SCHEMA_V9)
     await verifySchema(pool)
+  })
+
+  test('V5/V10 schema-aware duties migration respects search_path, repairs missing case_id, and never records success when duties is missing', async (t) => {
+    const schemaA = 'mig_a_' + randomUUID().replaceAll('-', '')
+    const schemaB = 'mig_b_' + randomUUID().replaceAll('-', '')
+    await pool.query(`CREATE SCHEMA ${schemaA}; CREATE SCHEMA ${schemaB}`)
+    t.after(async () => {
+      await pool.query(`DROP SCHEMA IF EXISTS ${schemaA} CASCADE; DROP SCHEMA IF EXISTS ${schemaB} CASCADE`)
+    })
+
+    const urlA = new URL(url)
+    urlA.searchParams.set('options', `-c search_path=${schemaA}`)
+    const poolA = createPool(urlA.href)
+    const urlB = new URL(url)
+    urlB.searchParams.set('options', `-c search_path=${schemaB},${schemaA}`)
+    const poolB = createPool(urlB.href)
+    t.after(async () => {
+      await poolA.end()
+      await poolB.end()
+    })
+
+    // 1. Fresh non-public schemaA: V1..V10 apply cleanly and duties.case_id + index exist
+    await migrate(poolA, { maxRetries: 1 })
+    await verifySchema(poolA)
+    const { rows: colA } = await poolA.query(
+      `SELECT 1 FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'duties' AND column_name = 'case_id'`,
+      [schemaA],
+    )
+    assert.equal(colA.length, 1)
+
+    // 2. If schemaB has cases & schema_migrations (at V4) WITHOUT duties, even with schemaA on search_path,
+    // V5 must NOT touch schemaA.duties and must NOT record V5 as applied in schemaB.
+    await poolB.query(`
+      CREATE TABLE ${schemaB}.users (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id TEXT NOT NULL, object_id TEXT NOT NULL, email TEXT, display_name TEXT, role TEXT NOT NULL DEFAULT 'member', status TEXT NOT NULL DEFAULT 'pending', created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_active_at TIMESTAMPTZ);
+      CREATE TABLE ${schemaB}.teams (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), name TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), created_by UUID);
+      CREATE TABLE ${schemaB}.activity (id BIGSERIAL PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT now(), actor_id UUID, action TEXT NOT NULL, target_id UUID, details JSONB NOT NULL DEFAULT '{}');
+      CREATE TABLE ${schemaB}.schema_migrations (version INT PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());
+    `)
+    await poolB.query(CASE_SCHEMA)
+    await assert.rejects(
+      poolB.query(PLANNING_DUTY_CASE_LINK_SQL),
+      new RegExp(`duties table is missing in schema ${schemaB}`),
+    )
+
+    // 3. Simulate a legacy DB in schemaB where V5 was previously recorded without duties.case_id, upgrading to V11 repairs it.
+    await poolB.query(`CREATE TABLE ${schemaB}.duties (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title TEXT NOT NULL, duration_minutes INTEGER NOT NULL DEFAULT 30, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`)
+    await poolB.query('ALTER TABLE activity ADD COLUMN IF NOT EXISTS event_id UUID; CREATE UNIQUE INDEX IF NOT EXISTS activity_event_once ON activity (actor_id, action, event_id)')
+    await poolB.query(CASE_SCHEMA_V2)
+    await poolB.query(CASE_SCHEMA_V4)
+    await poolB.query(`INSERT INTO ${schemaB}.schema_migrations (version, name) VALUES (1, 'case_action_centre_v1'), (2, 'activity_event_idempotency'), (3, 'case_action_centre_v2_crud'), (4, 'whatsapp_communication_intelligence'), (5, 'planning_duty_case_link')`)
+    await migrate(poolB, { maxRetries: 1 })
+    await verifySchema(poolB)
+    const { rows: colB } = await poolB.query(
+      `SELECT 1 FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'duties' AND column_name = 'case_id'`,
+      [schemaB],
+    )
+    assert.equal(colB.length, 1)
   })
 })
 
