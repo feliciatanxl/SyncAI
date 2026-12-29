@@ -539,7 +539,8 @@ erDiagram
 | `provider_message_id` | `TEXT` | UK | Yes | `NULL` | Meta WhatsApp message ID (`wamid...`), unique where not null. |
 | `sender_user_id` / `sender_label` | `UUID` / `TEXT` | FK | Yes / No | `NULL` / `''` | Employee sending outbound message (`-> users(id)`). |
 | `sender_role` | `TEXT` | — | Yes | `NULL` | Employee role (`'manager'`, `'member'`, or `'admin'`) at time of send (V9). |
-| `send_method` | `TEXT` | — | No | `'manual'` | `'manual'`, `'ai_assisted'`, `'retry'`, `'template'`, or `'inbound'` (V9). |
+| `send_method` | `TEXT` | — | No | `'manual'` | `'manual'`, `'ai_assisted'`, `'retry'`, `'template'`, or `'inbound'` (V9; inbound unmatched fixed in V11). |
+| `event_seq` | `BIGINT` | — | No | `nextval(...)` | Monotonic insertion sequence for deterministic same-second message ordering (V11). |
 | `from_phone_e164` / `to_phone_e164` | `TEXT` | — | Yes | `NULL` | Canonical E.164 sender and recipient phones. |
 | `business_phone_number_id` | `TEXT` | — | No | `'default'` | Receiving Meta Cloud API phone number ID for conversation grouping (V8). |
 | `business_phone_e164` | `TEXT` | — | Yes | `NULL` | Canonical E.164 business display line from webhook metadata (V8). |
@@ -600,7 +601,7 @@ erDiagram
 
 ---
 
-## 5. Complete Shared Database Migration History (V1–V9)
+## 5. Complete Shared Database Migration History (V1–V11)
 
 | Version | Migration Name | Owner / Module | Objects Introduced / Modified | Code & Deployment Verification Status |
 | :--- | :--- | :--- | :--- | :--- |
@@ -613,3 +614,5 @@ erDiagram
 | `7` | `case_action_centre_v3_complete_crud` | Category C (`CASE_SCHEMA_V7`) | `cases.cancelled_*`, `case_evidence_revisions`, `case_event_revisions`, `case_whatsapp_drafts`, `case_contacts.active`/channels, `retry_of_message_id` | Registered in `db.js`; verified on isolated Postgres 16/18 and confirmed applied on Railway. |
 | `8` | `whatsapp_persistent_conversation_routing` | Category C (`CASE_SCHEMA_V8`) | `business_phone_number_id`, `business_phone_e164`, `whatsapp_conversation_routes`, `notify_whatsapp_sync()` trigger | Registered in `db.js` on `feature/whatsapp-webhook`; verified on isolated local PostgreSQL 18 (V7->V8 upgrade, `'default'` -> concrete line ID promotion, preservation, and idempotency tests) and **applied/verified on Railway PostgreSQL (`2026-12-22T04:04:47Z`).** |
 | `9` | `whatsapp_shared_collaboration_v9` | Category C (`CASE_SCHEMA_V9`) | `case_whatsapp_messages.sender_role` & `send_method`, `case_whatsapp_message_reads` (backfilled from `staff_read_*`), `whatsapp_org_settings` (`'default'`), `notify_whatsapp_sync()` trigger update | Registered in `db.js` on `feature/whatsapp-webhook`; verified on isolated local PostgreSQL 18 (V6->V9, V7->V9, V8->V9 upgrades, data preservation & idempotency tests) and **applied/verified on Railway PostgreSQL (`2026-12-22T08:07:34Z`).** |
+| `10` | `planning_duty_case_link_repair` | Team / Category B & C (`PLANNING_DUTY_CASE_LINK_SQL`) | Idempotent repair of `duties.case_id` and `duties_case_id` index in `current_schema()` | Registered in `db.js` on `feature/whatsapp-webhook`; verified on isolated PostgreSQL 18; pending Railway deployment. |
+| `11` | `whatsapp_message_ordering_and_attribution_v11` | Category C (`CASE_SCHEMA_V11`) | `case_whatsapp_messages.event_seq`, `case_whatsapp_messages_thread_order` index, and scoped `send_method = 'inbound'` repair for Meta inbound rows | Registered in `db.js` on `feature/whatsapp-webhook`; verified on isolated PostgreSQL 18; pending Railway deployment. |

@@ -862,18 +862,38 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
         existingDraft: ds.draft,
         instruction: ds.instruction,
       })
-      updateContactDraft(targetContactId, {
-        draft: res?.draft || ds.draft,
-        aiGenerated: true,
-        aiModeUsed: mode,
-        aiSource: res?.aiSource ?? null,
-        model: res?.model ?? null,
-        fallbackReason: res?.fallbackReason ?? null,
-        cautions: res?.cautions ?? [],
-        detectedLanguage: res?.detectedLanguage ?? ds.detectedLanguage,
-        privacyPreview: res?.preview ?? ds.privacyPreview,
-        ...(ds.sendMode === 'template' && selectedContact.windowOpen ? { sendMode: 'freeform' } : {}),
-      })
+      const suggestedText = res?.draft || ''
+      const hasExistingDraft = Boolean(ds.draft && ds.draft.trim())
+      const isAdditiveSuggest = mode === 'generate' || mode === 'progress_update'
+      if (hasExistingDraft && isAdditiveSuggest && suggestedText) {
+        updateContactDraft(targetContactId, {
+          pendingSuggestion: {
+            text: suggestedText,
+            mode,
+            aiSource: res?.aiSource ?? null,
+            model: res?.model ?? null,
+            fallbackReason: res?.fallbackReason ?? null,
+            cautions: res?.cautions ?? [],
+            detectedLanguage: res?.detectedLanguage ?? ds.detectedLanguage,
+            privacyPreview: res?.preview ?? ds.privacyPreview,
+          },
+        })
+      } else {
+        updateContactDraft(targetContactId, {
+          previousDraft: hasExistingDraft && suggestedText && suggestedText !== ds.draft ? ds.draft : null,
+          draft: suggestedText || ds.draft,
+          pendingSuggestion: null,
+          aiGenerated: true,
+          aiModeUsed: mode,
+          aiSource: res?.aiSource ?? null,
+          model: res?.model ?? null,
+          fallbackReason: res?.fallbackReason ?? null,
+          cautions: res?.cautions ?? [],
+          detectedLanguage: res?.detectedLanguage ?? ds.detectedLanguage,
+          privacyPreview: res?.preview ?? ds.privacyPreview,
+          ...(ds.sendMode === 'template' && selectedContact.windowOpen ? { sendMode: 'freeform' } : {}),
+        })
+      }
     } catch (err) {
       setDraftError(err.message)
     } finally {
@@ -2010,6 +2030,89 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                       {sendError && <MessageBar intent="error"><MessageBarBody>{sendError}</MessageBarBody></MessageBar>}
                       {routeNotice && <MessageBar intent="success"><MessageBarBody>{routeNotice}</MessageBarBody></MessageBar>}
                       {sendNotice && <MessageBar intent="success"><MessageBarBody>{sendNotice}</MessageBarBody></MessageBar>}
+
+                      {currentDraftState.pendingSuggestion?.text && (
+                        <MessageBar intent="info" className="comm-suggestion-preview">
+                          <MessageBarBody>
+                            <div className="comm-suggestion-preview-box">
+                              <div className="comm-colleague-row">
+                                <strong>{t('cases.comm.suggestionPreviewTitle')}</strong>
+                                <span className="comm-colleague-actions">
+                                  <button
+                                    type="button"
+                                    className="comm-mini-btn"
+                                    onClick={() => {
+                                      const ps = currentDraftState.pendingSuggestion
+                                      updateContactDraft(selectedContact.id, {
+                                        previousDraft: currentDraftState.draft,
+                                        draft: ps.text,
+                                        pendingSuggestion: null,
+                                        aiGenerated: true,
+                                        aiModeUsed: ps.mode,
+                                        aiSource: ps.aiSource,
+                                        model: ps.model,
+                                        fallbackReason: ps.fallbackReason,
+                                        cautions: ps.cautions ?? [],
+                                        detectedLanguage: ps.detectedLanguage ?? currentDraftState.detectedLanguage,
+                                        privacyPreview: ps.privacyPreview ?? currentDraftState.privacyPreview,
+                                      })
+                                    }}
+                                  >
+                                    {t('cases.comm.replaceDraft')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="comm-mini-btn"
+                                    onClick={() => {
+                                      const ps = currentDraftState.pendingSuggestion
+                                      const sep = currentDraftState.draft.endsWith('\n') ? '' : '\n\n'
+                                      updateContactDraft(selectedContact.id, {
+                                        previousDraft: currentDraftState.draft,
+                                        draft: `${currentDraftState.draft}${sep}${ps.text}`,
+                                        pendingSuggestion: null,
+                                        aiGenerated: true,
+                                        aiModeUsed: ps.mode,
+                                        aiSource: ps.aiSource,
+                                        model: ps.model,
+                                        fallbackReason: ps.fallbackReason,
+                                        cautions: ps.cautions ?? [],
+                                        detectedLanguage: ps.detectedLanguage ?? currentDraftState.detectedLanguage,
+                                        privacyPreview: ps.privacyPreview ?? currentDraftState.privacyPreview,
+                                      })
+                                    }}
+                                  >
+                                    {t('cases.comm.insertSuggestion')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="comm-mini-btn"
+                                    onClick={() => updateContactDraft(selectedContact.id, { pendingSuggestion: null })}
+                                  >
+                                    {t('cases.comm.keepCurrentDraft')}
+                                  </button>
+                                </span>
+                              </div>
+                              <div className="muted small">{currentDraftState.pendingSuggestion.text}</div>
+                            </div>
+                          </MessageBarBody>
+                        </MessageBar>
+                      )}
+
+                      {typeof currentDraftState.previousDraft === 'string' && !currentDraftState.pendingSuggestion && (
+                        <div className="pt-row">
+                          <span className="muted small">{t('cases.comm.draftUpdatedUndo')}</span>
+                          <button
+                            type="button"
+                            className="comm-mini-btn"
+                            onClick={() => updateContactDraft(selectedContact.id, {
+                              draft: currentDraftState.previousDraft,
+                              previousDraft: null,
+                            })}
+                          >
+                            {t('cases.comm.undoDraftChange')}
+                          </button>
+                        </div>
+                      )}
 
                       {SHOW_WHATSAPP_TEMPLATES && currentDraftState.sendMode === 'template' && activeTemplate && (
                         <div className="pt-row">

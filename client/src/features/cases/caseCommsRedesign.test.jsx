@@ -230,6 +230,8 @@ describe('Communications workspace layout & direct in-app MVP WhatsApp workflow'
     await setInput(composer(), 'Manual closed-window draft')
     expect(composer().value).toBe('Manual closed-window draft')
     await act(async () => byText('.comm-ai-bar button', en['cases.comm.suggestReply']).click())
+    expect(composer().value).toBe('Manual closed-window draft')
+    await act(async () => byText('.comm-suggestion-preview button', en['cases.comm.replaceDraft']).click())
     expect(composer().value).toBe('Hello, we are checking the corridor lighting status for CAS-2026-401.')
     expect(byText('.comm-composer button', en['cases.wa.reviewSend']).disabled).toBe(true)
   }, 15_000)
@@ -585,5 +587,52 @@ describe('Communications workspace layout & direct in-app MVP WhatsApp workflow'
     })
     expect(document.body.textContent).toContain('Queued SSE message #2')
     expect(composer().value).toBe('Draft kept across reconnect')
+  }, 15000)
+
+  it('preserves existing draft on Suggest reply, previews suggestion with Replace/Insert/Keep, and supports Undo', async () => {
+    const kase = seedCase()
+    const contacts = [
+      {
+        id: 'ct-1', caseId: 'c1', name: 'Mrs Tan', contactType: 'resident', hasPhone: true, maskedPhone: '+65 •••• 1122',
+        whatsappEligible: true, consentStatus: 'granted', windowOpen: true, active: true, unreadCount: 0,
+        repliedStatus: 'awaiting_response',
+      },
+    ]
+    const actions = {
+      listContacts: vi.fn(async () => ({
+        contacts,
+        whatsappStatus: { outboundConfigured: true, webhookConfigured: true, webhookReceiving: true, displayPhoneNumber: '+6565550199', aiDraftingEnabled: true },
+      })),
+      listWhatsAppDrafts: vi.fn(async () => ({ drafts: [] })),
+      listWhatsAppMessages: vi.fn(async () => ({
+        messages: [{ id: 'wa-1', caseId: 'c1', contactId: 'ct-1', direction: 'inbound', messageMode: 'inbound', body: 'When is the technician arriving?', status: 'received', createdAt: pastMin(5) }],
+        hasMore: false,
+        contacts,
+      })),
+      draftWhatsAppReply: vi.fn(async () => ({ draft: 'Technician will arrive at 2pm today.', aiSource: 'groq' })),
+    }
+
+    await renderNode(<CaseCommsWorkspace kase={kase} me={manager} teams={teams} actions={actions} />)
+    const composer = () => document.querySelector(`textarea[aria-label="${en['cases.wa.draftLabel']}"]`)
+
+    await setInput(composer(), 'My custom notes: ')
+    await act(async () => byText('.comm-ai-bar button', en['cases.comm.suggestReply']).click())
+
+    // Existing draft is preserved and preview appears
+    expect(composer().value).toBe('My custom notes: ')
+    expect(document.body.textContent).toContain(en['cases.comm.suggestionPreviewTitle'])
+    expect(document.body.textContent).toContain('Technician will arrive at 2pm today.')
+
+    // Keep current draft dismisses preview without changing composer
+    await act(async () => byText('.comm-suggestion-preview button', en['cases.comm.keepCurrentDraft']).click())
+    expect(composer().value).toBe('My custom notes: ')
+    expect(document.querySelector('.comm-suggestion-preview')).toBeNull()
+
+    // Suggest again and Replace draft -> replaces and offers Undo
+    await act(async () => byText('.comm-ai-bar button', en['cases.comm.suggestReply']).click())
+    await act(async () => byText('.comm-suggestion-preview button', en['cases.comm.replaceDraft']).click())
+    expect(composer().value).toBe('Technician will arrive at 2pm today.')
+    await act(async () => byText('button', en['cases.comm.undoDraftChange']).click())
+    expect(composer().value).toBe('My custom notes: ')
   }, 15000)
 })

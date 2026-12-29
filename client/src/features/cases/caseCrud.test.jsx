@@ -588,6 +588,8 @@ describe('Category C full-stack CRUD UI workflows', () => {
 
     await act(async () => byText('.case-details-workspace button', new RegExp(en['cases.comm.suggestReply'])).click())
     expect(svc.draftWhatsAppReply).toHaveBeenCalledWith('c1', expect.objectContaining({ contactId: 'ct-1' }))
+    expect(composerBox.value).toBe('Failed outbound draft text for retry check.')
+    await act(async () => byText('.comm-suggestion-preview button', new RegExp(`^${en['cases.comm.replaceDraft']}$`)).click())
     expect(document.body.textContent).toContain('Confirm slot time manually before committing.')
     await act(async () => byText('.case-details-workspace button', new RegExp(en['cases.wa.showPreview'])).click())
     expect(document.body.textContent).toContain('Case CAS-2026-101')
