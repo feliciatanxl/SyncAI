@@ -54,7 +54,7 @@ jobs:
           npm ci
           set -o pipefail
           npm test | tee test-output.log
-          grep -qE '^ℹ skipped 0$' test-output.log || { echo "ERROR: Required database integration tests were skipped!"; exit 1; }
+          grep -qE '^(ℹ|#) skipped 0$' test-output.log || { echo "ERROR: Required database integration tests were skipped!"; exit 1; }
 
   client:
     name: Client Lint, Test & Build
