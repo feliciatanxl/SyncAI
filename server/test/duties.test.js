@@ -1791,7 +1791,7 @@ test('PostgreSQL duties persist, enforce team scope and protect against stale wr
     assert.deepEqual([await keptBy(x6), await recordedTravelOf('x7', kTue)], [[], []])
   })
   // Phase 3D.2 Sub-batch 4C.1: the travel reserved before a field visit is captured when its progress is first recorded
-  // (migration 10, duty_progress.travel), so a recorded appointment still in the plan keeps exactly that travel, whatever
+  // (migration 14, duty_progress.travel), so a recorded appointment still in the plan keeps exactly that travel, whatever
   // later changes around it. Each scenario uses its own officers in the weeks of Monday 18 and 25 January and 1 February
   // 2100. Times are UTC (Singapore minus 8 hours): 08:30 is 00:30, 11:00 is 03:00, lunch is 04:30-05:30.
   const [mMon, mTue, mWed, mThu, mFri] = ['2100-01-18', '2100-01-19', '2100-01-20', '2100-01-21', '2100-01-22']
@@ -2005,7 +2005,7 @@ test('PostgreSQL duties persist, enforce team scope and protect against stale wr
   })
 
   await t.test('4C.1: progress without captured travel falls back to 4C, nothing is fabricated, and captured travel wins over a history copy', async () => {
-    // A record from before migration 10 has no captured travel: the appointment gets its travel from the rules until a change
+    // A record from before migration 14 has no captured travel: the appointment gets its travel from the rules until a change
     // keeps it (4C), and neither reading it nor confirming the same progress again invents a capture.
     const legacy = await tripAfter('q16', mMon)
     await pool.query('UPDATE duty_progress SET travel = NULL WHERE assignment_id = $1', [legacy.r])
@@ -2111,10 +2111,10 @@ test('PostgreSQL duties persist, enforce team scope and protect against stale wr
     assert.deepEqual([deskTravel, await capturedOf(desk)], [[[utcAt(mMon, '00:30'), 45, tank]], [{ fieldVisit: false, reserved: [] }]])
   })
 
-  await t.test('4C.1: a flexible block recorded before migration 10 keeps the legs stored with it (4C), uncaptured', async () => {
+  await t.test('4C.1: a flexible block recorded before migration 14 keeps the legs stored with it (4C), uncaptured', async () => {
     // Pump room visit A at 09:15 (45-minute buffer), then lift lobby visit C at 11:00 (15-minute buffer), planned together:
     // C's block stores its 45-minute leg from A, 10:15-11:00. C is recorded, its capture taken away as for progress recorded
-    // before migration 10, and A is cancelled: C keeps the stored leg, rather than 15 minutes as the day's first visit.
+    // before migration 14, and A is cancelled: C keeps the stored leg, rather than 15 minutes as the day's first visit.
     await workloadOfficer('q27', 480)
     const a = await assignTo('q27', fieldVisitAt('Pump room visit', 'Block 2301', 45, mTue, '01:15', '02:00'))
     const c = await assignTo('q27', fieldVisitAt('Lift lobby visit', 'Block 2302', 15, mTue, '03:00', '04:00'))
@@ -2237,7 +2237,7 @@ test('PostgreSQL duties persist, enforce team scope and protect against stale wr
     week = await workloadOf('d1')
     assert.deepEqual(figures(dayIn(week, pMon), 'recordedMinutes', 'bookedMinutes', 'travelMinutes', 'recordedTravelMinutes', 'actualMinutes', 'committedMinutes', 'remainingMinutes'),
       [60, 0, 30, 30, 30, 90, 210])
-    // Before migration 10 nothing was captured: the record falls back to 4C's travel, which here is the same leg.
+    // Before migration 14 nothing was captured: the record falls back to 4C's travel, which here is the same leg.
     await pool.query('UPDATE duty_progress SET travel = NULL WHERE assignment_id = $1', [visit])
     assert.deepEqual(figures(dayIn(await workloadOf('d1'), pMon), 'recordedMinutes', 'travelMinutes', 'recordedTravelMinutes', 'committedMinutes'), [60, 30, 30, 90])
     // A manager's booking appears on its day for the officer, and goes when it is cancelled.
@@ -2487,7 +2487,7 @@ test('PostgreSQL duties persist, enforce team scope and protect against stale wr
     assert.deepEqual((await calendarFor('g1', gTue)).bookingTravel, [])
     assert.deepEqual(legs((await request('g1', 'calendar' + weekOf(gMon))).data.bookingTravel).map((leg) => leg[3]), [first, other])
     for (const name of ['manager', 'colleague']) assert.deepEqual((await calendarFor(name, gMon)).bookingTravel, [])
-    // Recording the work makes the leg recorded travel, captured with the progress (migration 10), and never lists it twice.
+    // Recording the work makes the leg recorded travel, captured with the progress (migration 14), and never lists it twice.
     assert.equal((await recordFor('g1', other, { completedMinutes: 60, assignmentRevision: 1 })).status, 200)
     calendar = await calendarFor('g1', gMon)
     assert.deepEqual(legs(calendar.bookingTravel), [[utcAt(gMon, '01:30'), utcAt(gMon, '02:00'), 30, first]])
@@ -2495,7 +2495,7 @@ test('PostgreSQL duties persist, enforce team scope and protect against stale wr
     const { rows: [progress] } = await pool.query('SELECT travel FROM duty_progress WHERE assignment_id = $1', [other])
     assert.deepEqual(progress.travel.reserved.map(({ startAt, endAt }) => [startAt, endAt]), [[utcAt(gMon, '05:30'), utcAt(gMon, '06:00')]])
     assert.deepEqual(figures(dayIn(await workloadOf('g1', gMon), gMon), 'travelMinutes', 'committedMinutes'), [60, 240])
-    // Progress recorded before migration 10 captured nothing: its travel is laid out again, and still listed only as recorded.
+    // Progress recorded before migration 14 captured nothing: its travel is laid out again, and still listed only as recorded.
     await pool.query('UPDATE duty_progress SET travel = NULL WHERE assignment_id = $1', [other])
     calendar = await calendarFor('g1', gMon)
     assert.deepEqual([legs(calendar.bookingTravel), legs(calendar.recordedTravel)],
@@ -2556,8 +2556,8 @@ test('PostgreSQL duties persist, enforce team scope and protect against stale wr
     })
   })
 
-  // Last, because it takes every captured travel record back to a version-8 database (migration 10 is this checkout's next).
-  await t.test('4C.1: migration 10 upgrades an existing database without rewriting records, and a failure leaves no trace', async () => {
+  // Last, because it takes every captured travel record back to a version-13 database (migration 14 is this checkout's last).
+  await t.test('4C.1: migration 14 upgrades an existing database without rewriting records, and a failure leaves no trace', async () => {
     const tables = ['duties', 'duty_assignments', 'schedule_entries', 'duty_assignment_history', 'duty_progress']
     const rowsOf = async () => Object.fromEntries(await Promise.all(tables.map(async (table) =>
       [table, (await pool.query('SELECT * FROM ' + table + ' ORDER BY id')).rows])))
@@ -2567,11 +2567,11 @@ test('PostgreSQL duties persist, enforce team scope and protect against stale wr
     const ledger = async () => (await pool.query('SELECT version FROM schema_migrations ORDER BY version')).rows.map(({ version }) => version)
     const before = await rowsOf()
     assert.ok(before.duty_progress.some(({ travel }) => travel) && before.duty_progress.length > 20)
-    // Reproduce the version-8 database inside this disposable schema.
-    await pool.query('ALTER TABLE duty_progress DROP COLUMN travel; DELETE FROM schema_migrations WHERE version = 10')
-    await assert.rejects(verifySchema(pool), /Pending migrations: (?:.*, )?10 planning_progress_travel_snapshot/)
-    // A failure inside migration 10 rolls it back completely: no column, no ledger entry.
-    const migration = MIGRATIONS.find(({ version }) => version === 10)
+    // Reproduce the version-13 database inside this disposable schema.
+    await pool.query('ALTER TABLE duty_progress DROP COLUMN travel; DELETE FROM schema_migrations WHERE version = 14')
+    await assert.rejects(verifySchema(pool), /Pending migrations: (?:.*, )?14 planning_progress_travel_snapshot/)
+    // A failure inside migration 14 rolls it back completely: no column, no ledger entry.
+    const migration = MIGRATIONS.find(({ version }) => version === 14)
     const sql = migration.sql
     migration.sql = sql + '; SELECT 1 / 0'
     try {
@@ -2579,10 +2579,10 @@ test('PostgreSQL duties persist, enforce team scope and protect against stale wr
     } finally {
       migration.sql = sql
     }
-    assert.deepEqual([await column(), (await ledger()).includes(10)], [[], false])
+    assert.deepEqual([await column(), (await ledger()).includes(14)], [[], false])
     await migrate(pool)
     await migrate(pool)
-    assert.deepEqual([await column(), (await ledger()).includes(10)], [['jsonb'], true])
+    assert.deepEqual([await column(), (await ledger()).includes(14)], [['jsonb'], true])
     // Every record is kept as it was; existing progress stays uncaptured, because nothing is backfilled.
     const after = await rowsOf()
     const withoutTravel = (rows) => rows.map(({ travel: _travel, ...row }) => row)
@@ -2590,7 +2590,7 @@ test('PostgreSQL duties persist, enforce team scope and protect against stale wr
     assert.ok(after.duty_progress.every(({ travel }) => travel === null))
     for (const table of tables.slice(0, -1)) assert.deepEqual(after[table], before[table], table)
     // Existing records stay readable. Uncaptured now, q1’s recorded appointment falls back to 4C: its travel comes from the
-    // rules until a change keeps it, the documented limitation for progress recorded before migration 10. New progress is captured.
+    // rules until a change keeps it, the documented limitation for progress recorded before migration 14. New progress is captured.
     assert.deepEqual(await recordedTravelOf('q1', mMon), trips.q1.live)
     const fresh = await tripAfter('q21', mThu)
     assert.deepEqual(await capturedOf(fresh.r), [fresh.snapshot])

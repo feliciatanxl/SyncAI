@@ -103,6 +103,12 @@ Legacy limitation: progress recorded before migration 10 keeps 4C's behaviour. *
 - Migration 10 does not resolve this.
 - No teammate migration has been renumbered, modified or reconciled, and the shared Railway database has not been accessed or migrated.
 - The team must agree migration ordering and the applied migration history before merging or deploying. Details: audit F-55.
+- **Update, 31 Dec 2026: merge of `main` resolved and staged, not committed** ([audit §16](SMART_PLANNING_FINAL_AUDIT.md#16-merge-of-main-into-featuresmart-planning-31-dec-2026)).
+  - **Renumbered.** With the user's approval, this branch's 7, 8 and 10 are now 12, 13 and 14, after `main`'s teammate migrations 1–11. Names, SQL and order are unchanged; 1–11 are untouched.
+  - **Verified locally on PostgreSQL 16 (21/21).** A fresh database, and upgrades from `main` and from #35, each with a rerun. A database migrated under the old numbers is refused.
+  - **Results (local CI-equivalent).** Backend 319/319, 0 skipped, after one approved change to a teammate test's expected message. Frontend 320/320, 0 skipped. Lint has no errors and adds no warnings beyond the two parents. The build passes.
+  - **Railway's recorded migration history is unverified.** It was not accessed. A read-only check of it is a prerequisite for any future deployment. F-55 and F-30 stay open as deployment safeguards until it is verified and the team approves.
+  - **Not done.** Not committed or pushed. GitHub Actions, including PostgreSQL 18, has not run.
 
 **Weekly workload visibility (Phase 3D.2, Sub-batch 4D).** Each day's workload is now visible for accepted weeks as well as drafts.
 - **Headers.** The Work Week, Week and Day headers of the officer's own plan show a compact line and a thin meter:

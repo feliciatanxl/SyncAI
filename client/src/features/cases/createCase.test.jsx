@@ -75,7 +75,7 @@ describe('Create Case', () => {
   it('goes from an empty dashboard to a saved case in the list, counts and Next Up', async () => {
     const api = fakeApi()
     await render(<CaseActionCentre me={manager} service={api} />)
-    expect(counts()).toEqual(['0', '0', '0', '0'])
+    expect(counts()).toEqual(['0', '0', '0', '0', '0'])
     expect(el.textContent).toContain(en['cases.next.clear'])
 
     await act(async () => button(en['cases.create.button']).click())

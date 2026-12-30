@@ -410,7 +410,7 @@ test('4C.1: a booking in the plan keeps exactly the travel its progress captured
     exceptions: [{ kind: 'unavailable', start: at('02:00'), end: at('02:45') }] })
   assert.deepEqual([laidOut(later), travelOf(later), committedMinutes(monday, later.commitments)], [[], [[at('02:15'), at('03:00'), true]], 105])
   assert.deepEqual(commitmentConflicts({ availability: later, now: before }).filter(({ refs }) => refs.includes('fixed:r')), [])
-  // An empty capture is a confirmed absence of travel. Progress that captured nothing (before migration 10) falls back to the rules.
+  // An empty capture is a confirmed absence of travel. Progress that captured nothing (before migration 14) falls back to the rules.
   const none = context(at('00:00'), at('09:30'), { fixed: [recordedR(captureOf('Block 1001', 30))] })
   const uncaptured = context(at('00:00'), at('09:30'), { fixed: [recordedR(null)] })
   assert.deepEqual([laidOut(none), travelOf(none), committedMinutes(monday, none.commitments)], [[], [], 60])

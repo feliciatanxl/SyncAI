@@ -151,7 +151,7 @@ async function getPreferences(db, officerId) {
 // `recorded`: work at the booking's current time was recorded by its current officer, as the calendar matches a block's
 // progress, so an edit that keeps the time (a new title, say) does not make it unrecorded (Phase 3D.2 Sub-batch 4C).
 // `progressTravel`: the travel that progress captured when it was recorded (Sub-batch 4C.1), or null when it captured
-// none (recorded before migration 10) or nothing is recorded. A captured record is preferred to one that is not.
+// none (recorded before migration 14) or nothing is recorded. A captured record is preferred to one that is not.
 async function fixedCommitments(db, officerId, { start, end }, exclude = null) {
   const { rows } = await db.query(`
     SELECT a.id, a.revision AS "assignmentRevision", a.start_at AS start, a.end_at AS "end", d.title, d.field_visit AS "fieldVisit",
@@ -349,7 +349,7 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
   // the recording transaction, after the officer's planning lock, which every change to the officer's commitments,
   // preferences and exceptions also takes, so it is the travel committed at that moment. Every record captures something:
   // a visit with no travel reserved, or work that is not a field visit, captures an empty list, so only progress recorded
-  // before migration 10 has none. Like the booking check and 4C, it reads SyncAI data only, not Outlook.
+  // before migration 14 has none. Like the booking check and 4C, it reads SyncAI data only, not Outlook.
   async function travelSnapshot(db, officerId, { assignmentId, start, end, fieldVisit, travelMinutes, location }) {
     if (!fieldVisit) return { fieldVisit: false, reserved: [] }
     const leg = await reservedBefore(db, officerId, assignmentId, new Date(start).toISOString(), new Date(end).toISOString())
@@ -361,7 +361,7 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
   // after progress, so a recorded visit leaves it only here: every edit or cancellation returns a duty's planned blocks,
   // and a booking leaves when it is cancelled, reassigned, moved or made flexible (`bookingLeaves`). Progress that captured
   // its travel (Sub-batch 4C.1) is copied exactly, so the history row and the progress record never disagree. Progress
-  // recorded before migration 10 keeps the travel reserved just before the change (travelBefore) and the location and
+  // recorded before migration 14 keeps the travel reserved just before the change (travelBefore) and the location and
   // buffer it was planned with: an accepted block's own copy, or the booking's. Only SyncAI data is read, as in the
   // booking check: a manager cannot read Outlook.
   async function keptVisits(db, assignmentId, bookingLeaves) {

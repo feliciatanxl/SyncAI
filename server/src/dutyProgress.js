@@ -172,8 +172,8 @@ export function capturedVisit(visit) {
 // They stay in the day's visit sequence for the officer who recorded the work, so a later visit elsewhere still needs travel
 // from their site. Their own time is kept by completedBlocks; like it, a visit that is again one of the officer's current
 // commitments is left out. Each visit's travel has one source, in this order:
-//   1. the travel its progress captured when it was recorded (since migration 10), which is never recomputed;
-//   2. for progress recorded before migration 10, the copy a manager's change kept in its history row (Sub-batch 4C).
+//   1. the travel its progress captured when it was recorded (since migration 14), which is never recomputed;
+//   2. for progress recorded before migration 14, the copy a manager's change kept in its history row (Sub-batch 4C).
 // A history copy of a visit whose progress captured its travel is the same travel, taken from it, so it is not counted again.
 export async function historicalVisits(db, officerId, { start, end }, { fixed = [], accepted = [] } = {}) {
   const { rows: captured } = await db.query(`

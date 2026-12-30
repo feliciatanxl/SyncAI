@@ -23,7 +23,7 @@ export default function AccountMenu({ name, email, photo, tenantId, onSwitchAcco
             <span>{email}</span>
           </span>
           <Avatar name={name} image={image} size={32} color="colorful" />
-          <ChevronDown16Regular className="account-chevron" />
+          <ChevronDown16Regular className="account-chevron" aria-hidden="true" />
         </button>
       </PopoverTrigger>
       <PopoverSurface className="account-card" aria-label={t('account.label')}>
@@ -37,12 +37,13 @@ export default function AccountMenu({ name, email, photo, tenantId, onSwitchAcco
             <strong>{name}</strong>
             <span className="muted">{email}</span>
             <a href={manageUrl} target="_blank" rel="noreferrer">
-              {t('account.manage')} <Open16Regular />
+              {t('account.manage')} <Open16Regular aria-hidden="true" />
+              <span className="visually-hidden"> ({t('account.opensNewTab')})</span>
             </a>
           </div>
         </div>
         <button type="button" className="account-card-switch" onClick={closeThen(onSwitchAccount)}>
-          <PersonSwap20Regular />
+          <PersonSwap20Regular aria-hidden="true" />
           {t('account.switch')}
         </button>
       </PopoverSurface>

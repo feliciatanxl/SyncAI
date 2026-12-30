@@ -35,6 +35,8 @@
 - Migration 10 does not resolve this.
 - No teammate migration has been renumbered, modified or reconciled, and the shared Railway database has not been accessed or migrated.
 - The team must agree migration ordering and the applied migration history before merging or deploying.
+- **Update, 31 Dec 2026 (§16).** `main` now holds the teammate migrations 1–11 (PR #39). While merging it, this branch's 7, 8 and 10 were renumbered 12, 13 and 14, with the user's approval. Their names, SQL and order are unchanged, and teammate migrations 1–11 are untouched. The numbering collision is resolved in the merged code, subject to the user's review and GitHub Actions.
+- **Still a deployment blocker: Railway's recorded migration history is unverified.** Railway was not accessed. Verifying its `schema_migrations` against the merged registry is a **prerequisite for any future deployment** (§16.5), and F-30 still needs a backup and a team decision after that. **F-55 and F-30 both stay open as deployment safeguards** until Railway's history is verified and the team approves.
 
 **Corrections to the handover baseline:**
 
@@ -265,8 +267,8 @@ The **Live** column records only what the repository documents as live-verified 
 
 | ID | Severity | Risk | Recommendation |
 |---|---|---|---|
-| F-30 | Medium | **Railway is not migrated** for versions 7 and 8. `verifySchema` lists `planning_email_imports` and `duplicate_review` as required, so a deployed API against the unmigrated shared database will refuse to start. *(Sub-batch 4C.1 adds version 10 and `duty_progress.travel` to the same checks.)* | Back up Railway first, then run `MIGRATE_REMOTE_DATABASE=true node --env-file=.env scripts/migrate.js --yes` **with team agreement**. Coordinate with the Case Action Centre owner (migration 6 is theirs). Not done in this audit |
-| F-55 | **High: mandatory pre-merge and deployment blocker** | **Migration numbers collide across branches.** This branch's 7 (`planning_email_imports`) and 8 (`planning_email_duplicate_review`) have the same numbers as `origin/feature/whatsapp-webhook`'s 7 (`case_action_centre_v3_complete_crud`) and 8 (`whatsapp_persistent_conversation_routing`). The migrator refuses to start when a recorded version has a different name, so a database migrated from one branch cannot run the other. Migration 10 avoids a further collision but does not resolve this one | Before merging or deploying, the team agrees the migration order and the applied migration history (including what Railway has recorded). Then one side is renumbered by agreement. Not done: as instructed, no teammate migration was changed and Railway was not accessed |
+| F-30 | Medium | **Railway is not migrated** for versions 7 and 8. `verifySchema` lists `planning_email_imports` and `duplicate_review` as required, so a deployed API against the unmigrated shared database will refuse to start. *(Sub-batch 4C.1 adds version 10 and `duty_progress.travel` to the same checks.)* *(31 Dec 2026: these are now versions 12, 13 and 14, after `main`'s 7–11 (§16). Railway's recorded history is unverified. Stays open as a deployment safeguard.)* | **First verify Railway's recorded history, read-only (§16.5): a prerequisite for any deployment.** Then back up Railway, and run `MIGRATE_REMOTE_DATABASE=true node --env-file=.env scripts/migrate.js --yes` **with team agreement**. Coordinate with the teammates who own migrations 1–11 on `main`. Not done in this audit |
+| F-55 | **High: mandatory pre-merge and deployment blocker** | **Migration numbers collide across branches.** This branch's 7 (`planning_email_imports`) and 8 (`planning_email_duplicate_review`) have the same numbers as `origin/feature/whatsapp-webhook`'s 7 (`case_action_centre_v3_complete_crud`) and 8 (`whatsapp_persistent_conversation_routing`). The migrator refuses to start when a recorded version has a different name, so a database migrated from one branch cannot run the other. Migration 10 avoids a further collision but does not resolve this one | Before merging or deploying, the team agrees the migration order and the applied migration history (including what Railway has recorded). Then one side is renumbered by agreement. Not done: as instructed, no teammate migration was changed and Railway was not accessed. **31 Dec 2026: numbering resolved in the merge of `main` (§16).** This branch's 7, 8 and 10 became 12, 13 and 14, with the user's approval; teammate migrations 1–11 are unchanged. **Still open, as a deployment safeguard:** Railway's recorded history is unverified, and verifying it, with team approval, is a prerequisite for any deployment (§16.5). Any database migrated under the old numbers is refused by the merged code (§16.3) |
 | F-31 | Low | The planning tables (`DUTY_SCHEMA`) are re-applied on every boot outside the versioned ledger, and `verifySchema` does not check them | Leave as is for the proof of concept. Document it in `server/README.md` |
 | F-17 | Medium | A pending import whose officer changes team (or whose team is deleted) is **orphaned**: no manager queue shows it, approval and rejection return 404, and the officer cannot resubmit | Re-home pending imports when read or when membership changes, or mark them withdrawn so the officer can resubmit |
 | — | Low | The email-import queue query has no `LIMIT`. Duplicate scans are capped at 120 duties and 80 requests per team without saying so | Paginate, and log or show the truncation |
@@ -336,7 +338,7 @@ Each item needs your approval before implementation (Phase 3D.2). Effort estimat
 | **P3** | Per-day weekly capacity view; release an accepted block | F-07, F-06 | M | Medium |
 | **P3** | Documentation pass; update tracker statuses and add a Category A section | F-10, §3, §4 | S | None |
 | **P4** | Dark-theme tokens; UI component tests; Low polish items; code-splitting | F-26, F-29, Low items | M | Low |
-| **Team decision** | Migrate Railway to versions 7 and 8 (after a backup, coordinated with teammates) | F-30 | S | Shared database: needs explicit approval |
+| **Team decision** | Migrate Railway to versions 7 and 8 (after a backup, coordinated with teammates). *31 Dec 2026: now versions 12–14, after first verifying Railway's recorded history read-only (§16.5)* | F-30 | S | Shared database: needs explicit approval |
 | **EMS decision** | Out-of-hours capacity policy; office travel legs | F-05, F-27 | — | — |
 
 ---
@@ -2941,3 +2943,105 @@ Where the database can show a result, my read-only check matched it.
 - **A010:** stays Partially implemented.
 - **The conservative ownership policy** remains an approved implementation decision, not a confirmed EMS requirement.
 - **Category B:** stays frozen.
+
+## 16. Merge of `main` into `feature/smart-planning`, 31 Dec 2026
+
+**Status: merge resolved and staged, not committed, for the user's review. GitHub Actions has not run.**
+
+### 16.1 What is merged
+
+- **`main` at `ae8abf6`.** Since the merge base (`a1f8d60`), three pull requests:
+  - #35 (`b726d4e`, 16 Dec): this branch, squash-merged;
+  - #36 (`add4542`, 20 Dec): ripple and attendance;
+  - #39 (`ae8abf6`): Case Action Centre, WhatsApp and assessment documentation, 70 files.
+- **31 add/add conflicts** were in files that #35 had put on `main` and `main` had not changed since. This branch's version was kept: on `main` each is byte-identical to the #35 version.
+- **3 files** changed on `main` but not on this branch since #35 take `main`'s version: `AdminPortal.jsx`, `server/src/index.js` and `server/test/cases.test.js`.
+- **Merged by hand:**
+  - `server/src/app.js`: `main`'s `database_unavailable` handling, plus this branch's `req.identity` (the email source reader needs it);
+  - `.github/workflows/ci.yml`: `main`'s workflow, plus `SYNCAI_DB_TESTS_DISPOSABLE` and `SYNCAI_REQUIRE_DB_TESTS`, which this branch's database suites need;
+  - `server/src/db.js`: see §16.2.
+- **Clean three-way merges:** `MemberPortal.jsx` and `strings.js`.
+
+### 16.2 Migration renumbering (F-55), approved by the user
+
+| Version | Name | Origin |
+|---|---|---|
+| 1–11 | unchanged | `main` (teammates) |
+| 12 | `planning_email_imports` | this branch, was 7 |
+| 13 | `planning_email_duplicate_review` | this branch, was 8 |
+| 14 | `planning_progress_travel_snapshot` | this branch, was 10 |
+
+- **Only the numbers changed.** The names, SQL and order are identical to the old 7, 8 and 10. Versions, names and SQL of `main`'s 1–11 are identical to `main` (checked in code, §16.3).
+- **The required-schema check** is `main`'s list, plus this branch's two tables and two columns.
+- **This branch's tests** (`duties`, `emailPlanning`, `planningBooking`) now refer to 12–14. Four source files had comments updated; no code changed.
+- **Teammate tests, changed with the user's approval:**
+  - `cases-crud-unit.test.js`: 12–14 appended to its three pinned migration lists;
+  - `cases.test.js`: 12–14 appended to its seven pinned lists, and three full-rerun counts changed from 11 to 14;
+  - `cases.test.js`, the V8 upgrade test's expected message (approved after the first run, §16.4): the four planning items and 12–14 added. It still checks every missing item, in order, and every pending migration.
+
+### 16.3 Migration verification (throwaway PostgreSQL 16, 21/21)
+
+- **Where.** A throwaway container, `syncai-merge-pg` (`postgres:16-alpine`, loopback port 55433). One new database per scenario, each dropped afterwards. With the user's approval, the container was removed with its volume after the final verification.
+- **Evidence.** `.cache/merge-2026-12-31/logs/migration-check.log`.
+
+| Scenario | Result |
+|---|---|
+| Registry | Versions 1–14 in order, unique; `main`'s 1–11 identical; the old 7, 8 and 10 are now 12–14 with identical names and SQL |
+| Fresh database | Applies 1–14 in order; the ledger matches; `verifySchema` passes; a rerun applies nothing and skips 14 |
+| Upgrade from `main` (1–11, with rows) | `verifySchema` first reports 12–14 as pending; the upgrade applies exactly 12–14 and skips 11; existing rows unchanged; a rerun is idempotent |
+| Upgrade from #35 (1–6) | Applies 7–14 and skips 6; `verifySchema` passes |
+| A database migrated by this branch before the merge (1–8 and 10) | Refused: "Migration version conflict detected", at exactly 7, 8 and 10. The ledger is unchanged and no column is added. The read-only start-up check also refuses it |
+
+- **PostgreSQL 18:** not run locally; deferred to the CI matrix.
+
+### 16.4 Tests, lint and build (local CI-equivalent)
+
+- **Backend, full suite, CI settings:**
+  - First run: 319 tests, **318 pass, 1 fail**, 0 skipped, 0 cancelled.
+  - Evidence: `.cache/merge-2026-12-31/logs/backend-run1.log`, kept as it was.
+  - **The failure.** `cases.test.js:1292`, *upgrades an existing V8 PostgreSQL database cleanly to V9…*. Its expected message hard-codes `main`'s full "Missing:" list. The merged check correctly adds this branch's four items in the middle of that list, so the pattern no longer matches.
+  - **Not a product defect.** The database state and the error are both correct, and no reordering of the list can satisfy the pattern.
+  - **Fix, approved by the user:** the four items, and 12–14, added to that one expected message. Tried first in a scratch copy, where `cases.test.js` passed 46/46 (`cases-proposed-regex.log`).
+  - **Full rerun after the fix: 319/319 pass, 0 fail, 0 skipped, 0 cancelled** (`backend-run2.log`). CI's own "skipped 0" check passes on that log, and it contains no connection string.
+- **Frontend:** 40 files, **320/320 pass**, 0 skipped.
+- **Lint:** 0 errors.
+  - Client: 32 warnings (19 before the merge; `main` has 32).
+  - Server: 11 warnings (8 before; `main` has 10).
+  - Every warning in the merged tree is already in one of the two parents.
+- **Build:** passes. The 500 kB chunk advisory was already there. Chunk sizes, compared with the A001 build:
+
+| Chunk | A001 build | Merged |
+|---|---|---|
+| TeamCalendar | 479.93 kB | 491.62 kB |
+| index | 773.40 kB | 852.95 kB |
+| planning | 1,081.06 kB | 1,161.06 kB |
+
+- **Other checks:**
+  - no conflict markers in any file;
+  - package and lock files unchanged;
+  - the only teammate files that differ from `main` are the two approved test files.
+
+### 16.5 Railway: the recorded migration history is unverified
+
+- **Not accessed,** as instructed. **What Railway has recorded in `schema_migrations` is unverified.**
+- **Why the old numbers are unlikely, but not ruled out:**
+  - Since 7 Dec 2026 (`97d3fe7`), the API only checks a remote database read-only at start-up, and the migrate script refuses a remote database unless `MIGRATE_REMOTE_DATABASE=true` is set. Starting this branch's API against Railway would have refused to start, not recorded anything.
+  - The old 7, 8 and 10 were never on `main`, and no deployment configuration for this branch exists.
+  - A teammate's test notes Railway's ledger as V1–V6.
+  - Railway would hold the old numbers only if someone deliberately ran the migrate script with `--yes` against it from this branch.
+- **Prerequisite for any future deployment.** Before deploying anything that uses this code, someone with approved access must check Railway's ledger read-only, for example with `node --env-file=.env scripts/migrate.js --check`. Every recorded version must match the merged registry by name, with no conflicts reported.
+  - **If the old numbers are recorded:** the merged API will refuse to start against Railway (as §16.3 shows). The team must decide the repair. Nothing here repairs a ledger.
+  - **After verification:** F-30 still applies. Back up Railway, then migrate with team agreement.
+- **Local databases.** Any database migrated by this branch before the merge is refused by the merged code: the email-import pilot database in `.cache/syncai-local/pg`, and any teammate's local database built from this branch. It was not touched. Recreating or repairing it needs the user's approval.
+
+### 16.6 Staging and what stays open
+
+- **Staged:** every merge resolution, `db.js`, the renumbering edits, the approved teammate test edits and these documentation updates. No path is unmerged, and the index has no conflict markers.
+- **Checked in the index:**
+  - the only teammate files that differ from `main` are the two approved test files;
+  - files changed only on `main` since #35 have `main`'s version;
+  - package files, `preferences.jsx` and the prototype match `main`;
+  - the three stashes are untouched.
+- **Not in the merge:** `MY_TASKS_PROPOSAL.md` stays untracked. The outdated Ask SyncAI description ("the full planning engine is coming", `server/src/assistant.js`) is left for a separate fix.
+- **Not committed or pushed:** the user commits after review. GitHub Actions, including PostgreSQL 18, has not run.
+- **Deployment safeguards:** F-55 and F-30 stay open until Railway's recorded history is verified (§16.5) and the team approves.

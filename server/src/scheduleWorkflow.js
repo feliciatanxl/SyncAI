@@ -46,7 +46,7 @@ export async function acceptedEntries(db, officerId, { start, end }, includeHist
           AND origin.revision = COALESCE((block->>'originRevision')::integer, origin.revision)
           AND COALESCE(origin.end_at, previous.end_at) = (block->>'originEndAt')::timestamptz)
           -- Or a recorded visit of this officer no longer in the plan, with its travel kept (Sub-batch 4C): the next visit
-          -- keeps the leg it holds from that site. Since migration 10 its progress record shows it (Sub-batch 4C.1); before
+          -- keeps the leg it holds from that site. Since migration 14 its progress record shows it (Sub-batch 4C.1); before
           -- that, the copy a change kept in its history row.
           OR EXISTS (
             SELECT 1 FROM duty_progress kept WHERE kept.assignment_id = (block->>'originId')::uuid AND kept.actor_id = a.officer_id

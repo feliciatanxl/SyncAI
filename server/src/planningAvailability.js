@@ -132,7 +132,7 @@ export function buildAvailability({ range, preferences, outlook, fixed = [], acc
   const outlookState = outlookCoverage(range, outlook)
   // The day's field visits. A recorded visit keeps its place in the sequence, so the next visit still needs travel from its
   // site, and keeps the travel reserved before it, which is never laid out again (Phase 3D.2 Sub-batch 4C): a visit no
-  // longer in the plan (historical, see historicalVisits); since migration 10, a booking or accepted block still in the plan
+  // longer in the plan (historical, see historicalVisits); since migration 14, a booking or accepted block still in the plan
   // whose progress captured its travel (Sub-batch 4C.1, every planning path reads it here); and a block recorded before
   // that, which keeps exactly the legs stored with it.
   const inPlan = (visit) => visit.progressTravel ? capturedVisit(visit) : visit

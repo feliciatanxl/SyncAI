@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { MsalProvider } from '@azure/msal-react'
 import { createMsalInstance } from './auth/msal.js'
 import App from './App.jsx'
+import './styles/tokens.css'
 import './styles/site.css'
 
 const msal = await createMsalInstance()

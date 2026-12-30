@@ -110,6 +110,9 @@ describe('closure and transitions', () => {
     expect(r.ready).toBe(false)
     expect(r.items).toEqual(['Resolve blocker: Wait', 'Verify evidence: Photo'])
     expect(closureReadiness(ready).ready).toBe(true)
+    const awaitingReply = closureReadiness({ ...ready, whatsappAwaitingReplyCount: 1 })
+    expect(awaitingReply.ready).toBe(false)
+    expect(awaitingReply.items).toContain('Reply to awaiting resident WhatsApp message')
   })
 
   it('blocks out-of-scope and admin changes', () => {
@@ -222,7 +225,7 @@ describe('v2 CRUD, archive, cycles, and drafting helpers', () => {
     const archived = { ...readyClosed, archivedAt: now.toISOString(), deadline: hours(-4) }
     expect(checkTransition(archived, 'open', manager, ['u1']).allowed).toBe(false)
     expect(detectFollowUps(archived, now)).toEqual([])
-    expect(caseSummary([archived], now)).toEqual({ open: 0, followUps: 0, blocked: 0, ready: 0 })
+    expect(caseSummary([archived], now)).toEqual({ open: 0, critical: 0, overdue: 0, followUps: 0, blocked: 0, ready: 0 })
     expect(shiftCounts([archived], now)).toEqual({ overdue: 0, dueSoon: 0 })
   })
 

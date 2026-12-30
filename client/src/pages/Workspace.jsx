@@ -81,21 +81,19 @@ export default function Workspace() {
   const switchAccount = () => startSignIn(instance, accountId).catch(setError)
   // The Ask SyncAI conversation lives here so it survives switching tabs and is gone after signing out.
   const chat = useState([])
-  const common = { me, photo, chat, tenantId: account?.tenantId, onSignOut: signOut, onSwitchAccount: switchAccount }
-
-  if (me) return (
-    <>
-      {error && (
-        <MessageBar intent="error">
-          <MessageBarBody>{t('ws.error')}</MessageBarBody>
-          <Button onClick={() => setError(null)}>{t('btn.dismiss')}</Button>
-        </MessageBar>
-      )}
-      {me.role === 'admin' && me.status === 'active'
-        ? <AdminPortal {...common} getToken={getToken} />
-        : <MemberPortal {...common} getToken={getToken} />}
-    </>
+  const topBanner = error && (
+    <MessageBar intent="error" className="portal-error">
+      <MessageBarBody>{t('ws.error')}</MessageBarBody>
+      <Button size="small" onClick={() => setError(null)}>{t('btn.dismiss')}</Button>
+    </MessageBar>
   )
+  const common = { me, photo, chat, tenantId: account?.tenantId, onSignOut: signOut, onSwitchAccount: switchAccount, topBanner }
+
+  if (me) {
+    return me.role === 'admin' && me.status === 'active'
+      ? <AdminPortal {...common} getToken={getToken} />
+      : <MemberPortal {...common} getToken={getToken} />
+  }
 
   return (
     <div className="workspace">

@@ -129,6 +129,7 @@ test('approving an option applies it once and records the decision', () => {
   assert.ok(changed > 0);
   assert.equal(s.tasks.length, tasksBefore + 1, 'the urgent incident joins the plan');
   assert.equal(lastDecision(s, 'lift').optionId, 'reassign');
+  assert.equal(lastDecision(s, 'lift').moves.length, 3, 'the decision remembers who got which task');
   assert.equal(applyDecision(s, 'lift', 'none', 'Jennifer Ong'), 0, 'no action changes nothing');
   assert.match(s.activity[0].text, /Ripple Intelligence: approved/);
 });
@@ -137,22 +138,94 @@ test('pages render for managers and members and show no broken values', () => {
   const s = fresh();
   replaceState(s);
   setCurrentUser(getState(), 'manager');
+  // One step is on screen at a time, so check each step shows its own heading.
+  const headings = { 1: 'What has happened?', 2: 'Affected tasks', 3: 'Downstream consequences', 4: 'Alternative plans', 5: 'Manager decision' };
   for (const sc of SCENARIOS) {
     rippleView.scenarioId = sc.id;
     rippleView.optionId = null;
-    const out = ripplePage.render(getState()).toString();
-    assert.doesNotMatch(out, /undefined|NaN|\[object/, `${sc.id} renders cleanly`);
-    for (const heading of ['What it knocks over', 'How the delay spreads', 'Three ways to respond', 'before and after', 'in plain words', 'Your decision']) {
-      assert.ok(out.includes(heading), `${sc.id} shows "${heading}"`);
+    rippleView.bar = null;
+    for (const [step, heading] of Object.entries(headings)) {
+      rippleView.step = Number(step);
+      const out = ripplePage.render(getState()).toString();
+      assert.doesNotMatch(out, /undefined|NaN|\[object/, `${sc.id} step ${step} renders cleanly`);
+      assert.ok(out.includes(heading), `${sc.id} step ${step} shows "${heading}"`);
+      assert.ok(out.includes('rp-stepper'), 'the progress bar is always shown');
+      assert.ok(out.includes('rp-banner'), 'the status banner is always shown');
     }
+    rippleView.step = 4;
+    const plans = ripplePage.render(getState()).toString();
+    assert.ok(plans.includes('Today\'s plan, before and after'), `${sc.id} shows the before / after timeline`);
+    assert.ok(plans.includes('17:00') && plans.includes('09:00'), 'the timeline has a time axis');
+    assert.ok(plans.includes('rp-legend'), 'the timeline has a legend');
+    rippleView.step = 5;
+    assert.ok(ripplePage.render(getState()).toString().includes('in plain words'));
   }
   const mgr = attendancePage.render(getState()).toString();
   assert.ok(mgr.includes('MC reshuffle') && mgr.includes('Mark MC'));
+  assert.doesNotMatch(mgr, /undefined|NaN|\[object/);
 
   setCurrentUser(getState(), 'member');
   const member = attendancePage.render(getState()).toString();
   assert.ok(!member.includes('MC reshuffle'), 'reshuffle is for managers');
   assert.ok(!member.includes('Mark MC'), 'members cannot mark others absent');
+  rippleView.step = 1;
+});
+
+test('Ripple banner shows the impact at a glance and links to the recommended option', () => {
+  const s = fresh();
+  replaceState(s);
+  setCurrentUser(getState(), 'manager');
+  rippleView.scenarioId = 'lift';
+  rippleView.optionId = null;
+  rippleView.step = 1;
+  const board = buildBoard(getState(), 'lift');
+  const out = ripplePage.render(getState()).toString();
+  assert.ok(out.includes('rp-banner-bad'), 'a safety incident is shown as red');
+  assert.ok(out.includes(`<strong>${board.cascade.direct.length}</strong>`), 'task count is in the banner');
+  const rec = board.options.find((o) => o.recommended && o.id !== 'none');
+  assert.ok(rec, 'the lift scenario has a recommendation');
+  assert.ok(out.includes(`data-action="rip-review-rec" data-option="${rec.id}"`), 'the banner button jumps to the recommended option');
+});
+
+test('the timeline gives every bar a full-name label and a detail panel', () => {
+  const s = fresh();
+  replaceState(s);
+  setCurrentUser(getState(), 'manager');
+  rippleView.scenarioId = 'lift';
+  rippleView.optionId = 'reassign';
+  rippleView.step = 4;
+  rippleView.ganttMode = 'compare';
+  const board = buildBoard(getState(), 'lift');
+  const first = board.plans.before[0].blocks[0];
+  rippleView.bar = 'before|' + board.plans.before[0].officer.id + '|0';
+  const out = ripplePage.render(getState()).toString();
+  assert.ok(out.includes(`aria-label="${first.title.replace(/&/g, '&amp;')} · ${first.start}–${first.end}`), 'bars carry the full task name');
+  assert.ok(out.includes('rp-detail is-open'), 'clicking a bar opens its detail');
+  assert.ok(out.includes('is-new'), 'moved or new work is outlined in the after lane');
+  for (const mode of ['before', 'after']) {
+    rippleView.ganttMode = mode;
+    assert.doesNotMatch(ripplePage.render(getState()).toString(), /undefined|NaN/);
+  }
+  rippleView.ganttMode = 'compare';
+  rippleView.bar = null;
+  rippleView.step = 1;
+});
+
+test('attendance shows a status strip, and an MC alert that links to Ripple for managers only', () => {
+  const s = fresh();
+  replaceState(s);
+  setCurrentUser(getState(), 'manager');
+  const mgr = attendancePage.render(getState()).toString();
+  assert.ok(mgr.includes('at-strip') && mgr.includes('at-tiles'), 'the status strip is shown');
+  assert.ok(mgr.includes('at-alert'), 'Ravi is on MC with open work, so the alert shows');
+  assert.ok(mgr.includes('data-section="ripple"'), 'the alert links to Ripple');
+  setCurrentUser(getState(), 'member');
+  assert.ok(!attendancePage.render(getState()).toString().includes('at-alert'), 'members do not see the alert');
+
+  setCurrentUser(getState(), 'manager');
+  for (const o of getState().officers) clearAbsence(getState(), o.id);
+  getState().rev += 1;
+  assert.ok(!attendancePage.render(getState()).toString().includes('at-alert'), 'nobody away means no alert');
 });
 
 test('script-like text in task names is escaped on the page', () => {
@@ -162,7 +235,9 @@ test('script-like text in task names is escaped on the page', () => {
   getTask(getState(), 't103').title = '<img src=x onerror=alert(1)>';
   getState().rev += 1;
   rippleView.scenarioId = 'lift';
+  rippleView.step = 3; // the dependency chains list task names
   const out = ripplePage.render(getState()).toString();
+  rippleView.step = 1;
   assert.ok(!out.includes('<img src=x'));
   assert.ok(out.includes('&lt;img src=x'));
 });

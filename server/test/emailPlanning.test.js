@@ -63,7 +63,7 @@ test('email imports upgrade safely, require manager approval, deduplicate, and u
     await admin.end()
   })
   await migrate(pool)
-  await pool.query('DROP TABLE planning_email_import_sources, planning_email_imports; DELETE FROM schema_migrations WHERE version IN (7,8)')
+  await pool.query('DROP TABLE planning_email_import_sources, planning_email_imports; DELETE FROM schema_migrations WHERE version IN (12,13)')
   const ids = {}
   for (const [name, role] of [['officer','member'],['manager','manager'],['outsider','manager'],['other','member']]) {
     const { rows: [row] } = await pool.query("INSERT INTO users(tenant_id,object_id,role,status) VALUES('test',$1,$2,'active') RETURNING id",[name,role])
@@ -103,8 +103,8 @@ test('email imports upgrade safely, require manager approval, deduplicate, and u
   assert.equal(first.status,201)
   assert.deepEqual(first.data,second.data)
   assert.deepEqual((await submit(data,{...source,taskId:'task-copy'})).data,first.data)
-  // Migration 8 upgrades an existing version-7 import without rewriting its source or reviewed duty.
-  await pool.query('ALTER TABLE planning_email_imports DROP COLUMN duplicate_review; DELETE FROM schema_migrations WHERE version=8')
+  // Migration 13 upgrades an existing version-12 import without rewriting its source or reviewed duty.
+  await pool.query('ALTER TABLE planning_email_imports DROP COLUMN duplicate_review; DELETE FROM schema_migrations WHERE version=13')
   await migrate(pool)
   const upgraded = (await pool.query('SELECT id, reviewed, duplicate_review FROM planning_email_imports')).rows[0]
   assert.equal(upgraded.id,first.data.id)
