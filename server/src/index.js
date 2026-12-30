@@ -8,6 +8,7 @@ import { createDutyStore } from './dutyStore.js'
 import { createEmailIntake, emailIntakeConfig } from './emailIntake.js'
 import { createPlanningOutlook } from './planningOutlook.js'
 import { createWhatsAppService } from './whatsapp.js'
+import { createWhatsAppSyncBus } from './whatsappStream.js'
 
 const env = process.env
 const list = (value) => (value || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
@@ -59,23 +60,33 @@ const whatsapp = createWhatsAppService({
   accessToken: env.WHATSAPP_ACCESS_TOKEN || '',
   phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID || '',
   businessAccountId: env.WHATSAPP_BUSINESS_ACCOUNT_ID || '',
+  displayPhoneNumber: env.WHATSAPP_DISPLAY_PHONE_NUMBER || '',
   verifyToken: env.WHATSAPP_VERIFY_TOKEN || '',
   appSecret: env.WHATSAPP_APP_SECRET || '',
   testAllowlist: env.WHATSAPP_TEST_RECIPIENT_ALLOWLIST || '',
   webhookPublicUrl: env.WHATSAPP_WEBHOOK_PUBLIC_URL || '',
   retentionDays: Number(env.WHATSAPP_RETENTION_DAYS) || 180,
 })
+const whatsappSync = createWhatsAppSyncBus({ connectionString: env.DATABASE_URL })
+const cases = createCaseStore(pool, {
+  whatsapp,
+  onWhatsAppSync: (ev) => whatsappSync.emitSync(ev),
+})
+whatsappSync.setCases(cases)
+void whatsappSync.startListening()
+
 const app = createApp({
   verifyToken: createTokenVerifier({ clientId: env.ENTRA_CLIENT_ID, allowedTenants }),
   users,
   duties: createDutyStore(pool, { readOutlook: createPlanningOutlook({
     clientId: env.ENTRA_CLIENT_ID, clientSecret: env.ENTRA_PLANNING_CLIENT_SECRET,
   }) }),
-  cases: createCaseStore(pool, { whatsapp }),
+  cases,
   emailIntake: intakeConfig && createEmailIntake(pool, intakeConfig),
   trustProxy: Number(env.TRUST_PROXY) || 0,
   assistant: createAssistant({ apiKey: env.GROQ_API_KEY }),
   whatsapp,
+  whatsappSync,
 })
 
 // Retention is applied deliberately through scripts/purge-activity.js.

@@ -15,12 +15,18 @@ const CATEGORIES = {
   teams: ['team_created', 'team_renamed', 'team_deleted', 'team_member_added', 'team_member_removed'],
   cases: [
     'case_created', 'case_updated', 'case_assignee_changed', 'case_archived', 'case_restored',
-    'case_note_added', 'case_communication_logged', 'case_stage_changed',
-    'case_blocker_added', 'case_blocker_updated', 'case_blocker_resolved', 'case_blocker_withdrawn',
-    'case_checkpoint_added', 'case_checkpoint_updated', 'case_checkpoint_completed', 'case_checkpoint_reopened', 'case_checkpoint_withdrawn',
-    'case_evidence_added', 'case_evidence_updated', 'case_evidence_verified', 'case_evidence_rejected', 'case_evidence_withdrawn',
-    'case_contact_saved', 'case_whatsapp_submitted', 'case_whatsapp_failed', 'case_whatsapp_uncertain',
-    'case_whatsapp_reconciled', 'case_whatsapp_acknowledged', 'case_whatsapp_unmatched_assigned', 'case_communication_action_created',
+    'case_cancelled', 'case_reinstated',
+    'case_note_added', 'case_note_updated', 'case_note_withdrawn',
+    'case_communication_logged', 'case_communication_updated', 'case_communication_voided',
+    'case_stage_changed',
+    'case_blocker_added', 'case_blocker_updated', 'case_blocker_resolved', 'case_blocker_withdrawn', 'case_blocker_reopened', 'case_blocker_reinstated',
+    'case_checkpoint_added', 'case_checkpoint_updated', 'case_checkpoint_completed', 'case_checkpoint_reopened', 'case_checkpoint_withdrawn', 'case_checkpoint_reinstated',
+    'case_evidence_added', 'case_evidence_updated', 'case_evidence_verified', 'case_evidence_rejected', 'case_evidence_withdrawn', 'case_evidence_replaced', 'case_evidence_reinstated',
+    'case_contact_saved', 'case_contact_deactivated', 'case_contact_reactivated', 'case_contact_phone_revealed',
+    'case_whatsapp_submitted', 'case_whatsapp_retried', 'case_whatsapp_failed', 'case_whatsapp_uncertain',
+    'case_whatsapp_reconciled', 'case_whatsapp_acknowledged', 'case_whatsapp_unmatched_assigned', 'case_whatsapp_unmatched_dismissed',
+    'case_whatsapp_draft_saved', 'case_whatsapp_draft_discarded',
+    'case_communication_action_created',
   ],
   ai: ['assistant_helpful', 'assistant_not_helpful', 'assistant_blocked', 'assistant_masked'],
 }
@@ -35,30 +41,48 @@ const ICON = {
   case_assignee_changed: <PersonEdit20Regular />,
   case_archived: <LockClosed20Regular />,
   case_restored: <LockOpen20Regular />,
+  case_cancelled: <DismissCircle20Regular />,
+  case_reinstated: <ArrowClockwise20Regular />,
   case_note_added: <Document20Regular />,
+  case_note_updated: <Document20Regular />,
+  case_note_withdrawn: <DismissCircle20Regular />,
   case_communication_logged: <Chat20Regular />,
+  case_communication_updated: <Chat20Regular />,
+  case_communication_voided: <DismissCircle20Regular />,
   case_stage_changed: <Checkmark20Regular />,
   case_blocker_added: <ShieldTask20Regular />,
   case_blocker_updated: <Document20Regular />,
   case_blocker_resolved: <Checkmark20Regular />,
   case_blocker_withdrawn: <DismissCircle20Regular />,
+  case_blocker_reopened: <ArrowClockwise20Regular />,
+  case_blocker_reinstated: <ArrowClockwise20Regular />,
   case_checkpoint_added: <Add20Regular />,
   case_checkpoint_updated: <Document20Regular />,
   case_checkpoint_completed: <Checkmark20Regular />,
   case_checkpoint_reopened: <ArrowClockwise20Regular />,
   case_checkpoint_withdrawn: <DismissCircle20Regular />,
+  case_checkpoint_reinstated: <ArrowClockwise20Regular />,
   case_evidence_added: <Add20Regular />,
   case_evidence_updated: <Document20Regular />,
   case_evidence_verified: <Checkmark20Regular />,
   case_evidence_rejected: <DismissCircle20Regular />,
   case_evidence_withdrawn: <DismissCircle20Regular />,
+  case_evidence_replaced: <Document20Regular />,
+  case_evidence_reinstated: <ArrowClockwise20Regular />,
   case_contact_saved: <Chat20Regular />,
+  case_contact_deactivated: <PersonDelete20Regular />,
+  case_contact_reactivated: <PersonAdd20Regular />,
+  case_contact_phone_revealed: <ShieldTask20Regular />,
   case_whatsapp_submitted: <Chat20Regular />,
+  case_whatsapp_retried: <ArrowClockwise20Regular />,
   case_whatsapp_failed: <DismissCircle20Regular />,
   case_whatsapp_uncertain: <DismissCircle20Regular />,
   case_whatsapp_reconciled: <Checkmark20Regular />,
   case_whatsapp_acknowledged: <Checkmark20Regular />,
   case_whatsapp_unmatched_assigned: <Chat20Regular />,
+  case_whatsapp_unmatched_dismissed: <DismissCircle20Regular />,
+  case_whatsapp_draft_saved: <Document20Regular />,
+  case_whatsapp_draft_discarded: <DismissCircle20Regular />,
   case_communication_action_created: <Add20Regular />,
   approved: <Checkmark20Regular />,
   declined: <DismissCircle20Regular />,
@@ -81,10 +105,12 @@ const TONE = {
   role_changed: 'tone-info', status_changed: 'tone-info', team_created: 'tone-info',
   team_member_added: 'tone-good', team_member_removed: 'tone-bad', team_deleted: 'tone-bad',
   case_created: 'tone-info', case_updated: 'tone-info', case_assignee_changed: 'tone-info',
-  case_archived: 'tone-bad', case_restored: 'tone-good', case_stage_changed: 'tone-info',
+  case_archived: 'tone-bad', case_restored: 'tone-good', case_cancelled: 'tone-bad', case_reinstated: 'tone-good',
+  case_stage_changed: 'tone-info',
   case_blocker_resolved: 'tone-good', case_checkpoint_completed: 'tone-good',
   case_evidence_verified: 'tone-good', case_evidence_rejected: 'tone-bad',
-  case_contact_saved: 'tone-info', case_whatsapp_submitted: 'tone-good',
+  case_contact_saved: 'tone-info', case_contact_deactivated: 'tone-bad', case_contact_reactivated: 'tone-good',
+  case_whatsapp_submitted: 'tone-good', case_whatsapp_retried: 'tone-info',
   case_whatsapp_failed: 'tone-bad', case_whatsapp_uncertain: 'tone-bad',
   case_whatsapp_reconciled: 'tone-info', case_whatsapp_acknowledged: 'tone-good',
   case_whatsapp_unmatched_assigned: 'tone-info', case_communication_action_created: 'tone-info',
@@ -224,6 +250,7 @@ export default function ActivityLog({ getToken, people, nameOf }) {
       {(error || moreError?.key === key) && (
         <MessageBar intent="error" className="portal-error">
           <MessageBarBody><MessageBarTitle>{t('err.loadActivity')}</MessageBarTitle>{t('activity.retryError')}</MessageBarBody>
+          <Button size="small" onClick={() => setReload((n) => n + 1)}>{t('app.retry')}</Button>
         </MessageBar>
       )}
 
@@ -236,8 +263,8 @@ export default function ActivityLog({ getToken, people, nameOf }) {
         </div>
       ) : (
         groups.map((g) => (
-          <section key={g.key} className="activity-day" aria-label={g.label}>
-            <h2>{g.label}</h2>
+          <section key={g.key} className="activity-day" aria-labelledby={`day-${g.key}`}>
+            <h2 id={`day-${g.key}`}>{g.label}</h2>
             <ol className="activity-list panel">
               {g.entries.map((e) => {
                 const at = new Date(e.at)

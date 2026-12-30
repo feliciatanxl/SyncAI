@@ -18,16 +18,19 @@ import {
 import { apiRequest } from '../lib/api.js'
 import { useLocale, useT } from '../lib/i18n.js'
 import { SINGAPORE, singaporeDayKey, useNow } from '../lib/time.js'
+import { canUseCaseCentre, deadlineCountdown, isActiveWorkflowCase, visibleCases } from '../features/cases/caseLogic.js'
+import { caseDataMode, createCaseService } from '../features/cases/caseService.js'
 import PageHeader, { HeroStat } from './PageHeader.jsx'
 
 const STATUS_COLOR = { pending: 'warning', active: 'success', disabled: 'subtle' }
 
 // A manager's view of the teams they lead. The server only ever returns those teams.
-export default function MyTeam({ getToken }) {
+export default function MyTeam({ me, getToken }) {
   const t = useT()
   const locale = useLocale()
   const now = useNow()
   const [teams, setTeams] = useState(null)
+  const [workload, setWorkload] = useState({})
   const [error, setError] = useState(null)
   const [attempt, setAttempt] = useState(0)
   const [query, setQuery] = useState('')
@@ -48,6 +51,32 @@ export default function MyTeam({ getToken }) {
     )
     return () => controller.abort()
   }, [getToken, attempt])
+
+  useEffect(() => {
+    if (!me || !canUseCaseCentre(me)) {
+      setWorkload({})
+      return undefined
+    }
+    let live = true
+    const mode = caseDataMode()
+    createCaseService({ mode, me, getToken }).list().then(
+      (data) => {
+        if (!live) return
+        const byOfficer = {}
+        const refNow = new Date()
+        for (const c of visibleCases(data.cases ?? [], me, data.managedOfficerIds)) {
+          if (!isActiveWorkflowCase(c) || !c.ownerId) continue
+          const cur = byOfficer[c.ownerId] ?? { open: 0, overdue: 0 }
+          cur.open += 1
+          if (deadlineCountdown(c.deadline, refNow).tone === 'overdue') cur.overdue += 1
+          byOfficer[c.ownerId] = cur
+        }
+        setWorkload(byOfficer)
+      },
+      () => { if (live) setWorkload({}) },
+    )
+    return () => { live = false }
+  }, [me, getToken, attempt])
 
   const allMembers = (teams ?? []).flatMap((team) => team.members)
   const today = singaporeDayKey(now)
@@ -206,6 +235,11 @@ export default function MyTeam({ getToken }) {
                                 {m.role && <span className="muted small">{t(`role.${m.role}`)}</span>}
                               </div>
                               <div className="managed-team-person-meta">
+                                {workload[m.id]?.open > 0 && (
+                                  <Badge appearance="tint" color={workload[m.id].overdue > 0 ? 'warning' : 'informative'}>
+                                    {t('myteam.workloadSummary', workload[m.id])}
+                                  </Badge>
+                                )}
                                 <Badge appearance="tint" color={STATUS_COLOR[m.status]}>{t(`status.${m.status}`)}</Badge>
                                 <span className="muted small">
                                   {t('people.lastActive')}{' · '}

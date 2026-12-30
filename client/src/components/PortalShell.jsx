@@ -1,17 +1,66 @@
-import { Info20Regular } from '@fluentui/react-icons'
+import { useEffect, useState } from 'react'
+import { Button, Tooltip } from '@fluentui/react-components'
+import { Info20Regular, PanelLeftContract20Regular, PanelLeftExpand20Regular } from '@fluentui/react-icons'
 import AccountMenu from './AccountMenu.jsx'
 import NotificationBell from './NotificationBell.jsx'
 import { BrandLink } from './Brand.jsx'
 import { useT } from '../lib/i18n.js'
 
-// The frame every signed-in portal shares: header with role tag and account menu, sidebar (a tab strip on
-// small screens) and the main area. `badges` maps a section id to an element shown after its label.
-// `notifications` (optional): items for the header bell; clicking one opens its section.
-export default function PortalShell({ tag, sections, section, onSection, badges = {}, account, notifications, notificationProps, userId, children }) {
+const COLLAPSE_KEY = 'syncai.sidebarCollapsed'
+
+function readCollapsed() {
+  try {
+    return localStorage.getItem(COLLAPSE_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+// Shared authenticated enterprise shell: top command bar, collapsible left navigation rail
+// (scrollable strip on small screens), notification center, account card, and main workspace.
+export default function PortalShell({
+  tag,
+  sections,
+  section,
+  onSection,
+  badges = {},
+  account,
+  notifications,
+  notificationProps,
+  userId,
+  topBanner,
+  children,
+}) {
   const t = useT()
+  const [collapsed, setCollapsed] = useState(readCollapsed)
+
+  useEffect(() => {
+    try { localStorage.setItem(COLLAPSE_KEY, String(collapsed)) } catch { /* ignore blocked storage */ }
+  }, [collapsed])
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || !section) return
+    const label = t(`nav.${section}`)
+    if (label && label !== `nav.${section}`) {
+      document.title = `${label} · SyncAI`
+    }
+  }, [section, t])
+
   return (
-    <div className="portal">
+    <div className={`portal${collapsed ? ' is-nav-collapsed' : ''}`}>
+      <a className="skip-link" href="#main">{t('nav.skipToMain')}</a>
       <header className="portal-header">
+        <Button
+          appearance="subtle"
+          size="small"
+          className="portal-collapse-btn"
+          icon={collapsed ? <PanelLeftExpand20Regular /> : <PanelLeftContract20Regular />}
+          aria-expanded={!collapsed}
+          aria-controls="portal-sidebar-nav"
+          aria-label={collapsed ? t('nav.expandSidebar') : t('nav.collapseSidebar')}
+          title={collapsed ? t('nav.expandSidebar') : t('nav.collapseSidebar')}
+          onClick={() => setCollapsed((v) => !v)}
+        />
         <BrandLink />
         {tag && <span className="portal-tag">{tag}</span>}
         <div className="portal-account">
@@ -21,26 +70,43 @@ export default function PortalShell({ tag, sections, section, onSection, badges 
       </header>
 
       <div className="portal-body">
-        <nav className="portal-nav" aria-label={t('app.portal')}>
-          {sections.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              className="portal-nav-item"
-              aria-current={section === s.id ? 'page' : undefined}
-              onClick={() => onSection(s.id)}
-            >
-              {s.icon}
-              <span>{t(`nav.${s.id}`)}</span>
-              {badges[s.id]}
-            </button>
-          ))}
-          <p className="portal-nav-note small">
-            <Info20Regular /> {t('nav.note')}
-          </p>
+        <nav id="portal-sidebar-nav" className="portal-nav" aria-label={t('app.portal')}>
+          <div className="portal-nav-list">
+            {sections.map((s) => {
+              const label = t(`nav.${s.id}`)
+              const active = section === s.id
+              const item = (
+                <button
+                  key={s.id}
+                  type="button"
+                  className="portal-nav-item"
+                  aria-current={active ? 'page' : undefined}
+                  aria-label={collapsed ? label : undefined}
+                  onClick={() => onSection(s.id)}
+                >
+                  <span className="portal-nav-icon" aria-hidden="true">{s.icon}</span>
+                  <span className="portal-nav-label">{label}</span>
+                  {badges[s.id] && <span className="portal-nav-badge">{badges[s.id]}</span>}
+                </button>
+              )
+              return collapsed ? (
+                <Tooltip key={s.id} content={label} relationship="label" positioning="after">
+                  {item}
+                </Tooltip>
+              ) : item
+            })}
+          </div>
+          {!collapsed && (
+            <p className="portal-nav-note small">
+              <Info20Regular aria-hidden="true" /> <span>{t('nav.note')}</span>
+            </p>
+          )}
         </nav>
 
-        <main id="main" className="portal-main">{children}</main>
+        <main id="main" className="portal-main" tabIndex={-1}>
+          {topBanner}
+          {children}
+        </main>
       </div>
     </div>
   )

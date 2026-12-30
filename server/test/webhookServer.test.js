@@ -355,7 +355,7 @@ describe('Standalone Webhook Server PostgreSQL Integration Tests', { skip }, () 
   })
 
   beforeEach(async () => {
-    await pool.query('TRUNCATE user_notification_reads, whatsapp_webhook_events, case_whatsapp_messages, case_evidence_files, case_history, case_events, case_evidence, case_checkpoints, case_blockers, case_contacts, cases, team_memberships, teams, activity, users CASCADE')
+    await pool.query('TRUNCATE user_notification_reads, whatsapp_conversation_routes, whatsapp_webhook_events, case_whatsapp_messages, case_evidence_files, case_history, case_events, case_evidence, case_checkpoints, case_blockers, case_contacts, cases, team_memberships, teams, activity, users CASCADE')
     ids.offA = (await q(`INSERT INTO users (tenant_id, object_id, email, display_name, role, status) VALUES ('t', 'offA', 'offA@example.test', 'Officer A', 'member', 'active') RETURNING id`))[0].id
     ids.teamA = (await q(`INSERT INTO teams (name) VALUES ('Team A') RETURNING id`))[0].id
     await q(`INSERT INTO team_memberships (team_id, user_id, kind) VALUES ($1, $2, 'member')`, [ids.teamA, ids.offA])

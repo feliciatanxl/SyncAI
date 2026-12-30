@@ -355,45 +355,45 @@ function TeamCard({ team, people, nameOf, busy, isExpanded, onToggle, onAdd, onR
 
   return (
     <section className={`team-card ${isExpanded ? 'is-expanded' : ''}`} aria-labelledby={`team-${team.id}`}>
-      <div
-        className="team-card-header"
-        onClick={onToggle}
-        role="button"
-        tabIndex={0}
-        aria-expanded={isExpanded}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle() } }}
-      >
-        <div className="team-card-main">
-          <span className="team-card-icon" aria-hidden="true"><PeopleTeam20Regular /></span>
-          <div className="team-card-info">
-            <div className="team-card-title-row">
-              <h2 id={`team-${team.id}`}>{team.name}</h2>
-              <span className="muted small">
-                {team.people.length === 1 ? t('teams.countOne') : t('teams.count', { n: team.people.length })}
+      <div className="team-card-header">
+        <button
+          type="button"
+          className="team-card-toggle"
+          aria-expanded={isExpanded}
+          onClick={onToggle}
+        >
+          <span className="team-card-main">
+            <span className="team-card-icon" aria-hidden="true"><PeopleTeam20Regular /></span>
+            <span className="team-card-info">
+              <span className="team-card-title-row">
+                <h2 id={`team-${team.id}`}>{team.name}</h2>
+                <span className="muted small">
+                  {team.people.length === 1 ? t('teams.countOne') : t('teams.count', { n: team.people.length })}
+                </span>
               </span>
-            </div>
-            <div className="team-badges-row">
-              <span className="team-badge is-manager">
-                <ShieldPerson20Regular /> {managerCountLabel}
+              <span className="team-badges-row">
+                <span className="team-badge is-manager">
+                  <ShieldPerson20Regular /> {managerCountLabel}
+                </span>
+                <span className="team-badge">
+                  <Person20Regular /> {memberCountLabel}
+                </span>
+                {team.people.length > 0 && (
+                  <span className="team-avatar-stack" aria-hidden="true">
+                    {team.people.slice(0, 3).map((p) => (
+                      <Avatar key={p.id} name={nameOf(p)} size={24} color="colorful" />
+                    ))}
+                    {team.people.length > 3 && (
+                      <span className="team-avatar-more">+{team.people.length - 3}</span>
+                    )}
+                  </span>
+                )}
               </span>
-              <span className="team-badge">
-                <Person20Regular /> {memberCountLabel}
-              </span>
-              {team.people.length > 0 && (
-                <div className="team-avatar-stack" aria-hidden="true">
-                  {team.people.slice(0, 3).map((p) => (
-                    <Avatar key={p.id} name={nameOf(p)} size={24} color="colorful" />
-                  ))}
-                  {team.people.length > 3 && (
-                    <span className="team-avatar-more">+{team.people.length - 3}</span>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+            </span>
+          </span>
+        </button>
 
-        <div className="team-card-controls" onClick={(e) => e.stopPropagation()}>
+        <div className="team-card-controls">
           <Button
             appearance="subtle"
             size="small"

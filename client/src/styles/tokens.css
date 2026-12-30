@@ -1,0 +1,162 @@
+/* SyncAI Enterprise Design System Tokens
+ * Restrained operational palette inspired by Microsoft 365, Teams & Planner.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Core Enterprise Brand & Surface Palette (Light Default) */
+  --sync-primary: #0F6CBD;
+  --sync-primary-hover: #0B5AA1;
+  --sync-primary-pressed: #094985;
+  --sync-primary-tint: #EFF6FC;
+  --sync-primary-border: #B3D6F5;
+  --sync-navy: #17324D;
+  --sync-navy-soft: #1E4163;
+
+  --sync-bg: #F5F7FA;
+  --sync-surface: #FFFFFF;
+  --sync-surface-subtle: #F8FAFC;
+  --sync-surface-muted: #F1F5F9;
+
+  --sync-text: #1F2937;
+  --sync-text-secondary: #475569;
+  --sync-text-muted: #64748B;
+
+  --sync-border: #E2E8F0;
+  --sync-border-strong: #CBD5E1;
+
+  /* Semantic Status Palette (WCAG 2.2 AA contrast >= 4.5:1 on white/tint) */
+  --sync-success: #107C41;
+  --sync-success-bg: #EAF6EE;
+  --sync-success-border: #A7DFB9;
+
+  --sync-warning: #A15C00;
+  --sync-warning-bg: #FEF4E6;
+  --sync-warning-border: #F5D098;
+
+  --sync-critical: #C50F1F;
+  --sync-critical-bg: #FDECEE;
+  --sync-critical-border: #F5B7BD;
+
+  --sync-info: #0F6CBD;
+  --sync-info-bg: #EFF6FC;
+  --sync-info-border: #B3D6F5;
+
+  /* Typography */
+  --sync-font: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --sync-font-mono: "Cascadia Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+
+  /* Spacing Scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Shape & Elevation (restrained enterprise surfaces) */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-pill: 999px;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-raised: 0 4px 12px rgba(15, 23, 42, 0.08);
+  --shadow-overlay: 0 12px 32px rgba(15, 23, 42, 0.14);
+
+  /* Layout Shell Dimensions */
+  --shell-header-h: 56px;
+  --shell-nav-w: 240px;
+  --shell-nav-collapsed-w: 64px;
+  --gutter: 16px;
+  --radius: var(--radius-lg);
+
+  /* Legacy alias support */
+  --ms-blue: var(--sync-primary);
+  --ms-navy: var(--sync-navy);
+}
+
+:root[data-theme="dark"] {
+  --sync-primary: #4BA0E8;
+  --sync-primary-hover: #64B0EE;
+  --sync-primary-pressed: #318CE0;
+  --sync-primary-tint: #15293D;
+  --sync-primary-border: #254A6E;
+  --sync-navy: #0D1E30;
+  --sync-navy-soft: #17324D;
+
+  --sync-bg: #14181F;
+  --sync-surface: #1B212B;
+  --sync-surface-subtle: #202734;
+  --sync-surface-muted: #262E3D;
+
+  --sync-text: #F1F5F9;
+  --sync-text-secondary: #CBD5E1;
+  --sync-text-muted: #94A3B8;
+
+  --sync-border: #2D3748;
+  --sync-border-strong: #3E4C63;
+
+  --sync-success: #45B879;
+  --sync-success-bg: #132C1E;
+  --sync-success-border: #24573A;
+
+  --sync-warning: #E8A642;
+  --sync-warning-bg: #2E2210;
+  --sync-warning-border: #5E431B;
+
+  --sync-critical: #F26B78;
+  --sync-critical-bg: #36171B;
+  --sync-critical-border: #6B2A32;
+
+  --sync-info: #4BA0E8;
+  --sync-info-bg: #15293D;
+  --sync-info-border: #254A6E;
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-raised: 0 4px 12px rgba(0, 0, 0, 0.35);
+  --shadow-overlay: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+
+/* Harmonize Fluent v9 surface & text tokens with SyncAI enterprise tokens */
+:root[data-theme="light"] .app-root {
+  --colorNeutralBackground1: var(--sync-surface);
+  --colorNeutralBackground2: var(--sync-bg);
+  --colorNeutralBackground3: var(--sync-surface-muted);
+  --colorNeutralForeground1: var(--sync-text);
+  --colorNeutralForeground2: var(--sync-text-secondary);
+  --colorNeutralForeground3: var(--sync-text-muted);
+  --colorNeutralStroke1: var(--sync-border-strong);
+  --colorNeutralStroke2: var(--sync-border);
+  --colorBrandBackground: var(--sync-primary);
+  --colorBrandBackgroundHover: var(--sync-primary-hover);
+  --colorBrandBackgroundPressed: var(--sync-primary-pressed);
+  --colorBrandBackground2: var(--sync-primary-tint);
+  --colorBrandForeground1: var(--sync-primary);
+  --colorBrandForegroundLink: var(--sync-primary);
+  --colorPaletteGreenForeground1: var(--sync-success);
+  --colorPaletteGreenBackground1: var(--sync-success-bg);
+  --colorPaletteMarigoldForeground2: var(--sync-warning);
+  --colorPaletteMarigoldBackground1: var(--sync-warning-bg);
+  --colorPaletteRedForeground1: var(--sync-critical);
+  --colorPaletteRedBackground1: var(--sync-critical-bg);
+}
+
+:root[data-theme="dark"] .app-root {
+  --colorNeutralBackground1: var(--sync-surface);
+  --colorNeutralBackground2: var(--sync-bg);
+  --colorNeutralBackground3: var(--sync-surface-muted);
+  --colorNeutralForeground1: var(--sync-text);
+  --colorNeutralForeground2: var(--sync-text-secondary);
+  --colorNeutralForeground3: var(--sync-text-muted);
+  --colorNeutralStroke1: var(--sync-border-strong);
+  --colorNeutralStroke2: var(--sync-border);
+  --colorBrandBackground2: var(--sync-primary-tint);
+  --colorPaletteGreenForeground1: var(--sync-success);
+  --colorPaletteGreenBackground1: var(--sync-success-bg);
+  --colorPaletteMarigoldForeground2: var(--sync-warning);
+  --colorPaletteMarigoldBackground1: var(--sync-warning-bg);
+  --colorPaletteRedForeground1: var(--sync-critical);
+  --colorPaletteRedBackground1: var(--sync-critical-bg);
+}

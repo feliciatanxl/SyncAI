@@ -2,10 +2,10 @@ import { useState } from 'react'
 import { Avatar, Badge, Button, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Spinner, Tooltip } from '@fluentui/react-components'
 import { ArrowSort16Regular, ArrowTrending16Regular, Chat16Regular, MoreHorizontal16Regular, Open16Regular } from '@fluentui/react-icons'
 import { useLocale, useT } from '../../lib/i18n.js'
-import { caseStage, deadlineCountdown, formatDuration, STAGES } from './caseLogic.js'
+import { caseStage, deadlineCountdown, formatDuration, WORKFLOW_STAGES } from './caseLogic.js'
 
 const URGENCY_COLOR = { critical: 'danger', high: 'warning', medium: 'informative', low: 'subtle' }
-const STAGE_COLOR = { open: 'important', in_progress: 'brand', pending_external: 'warning', ready_for_closure: 'informative', closed: 'success' }
+const STAGE_COLOR = { open: 'important', in_progress: 'brand', pending_external: 'warning', ready_for_closure: 'informative', closed: 'success', cancelled: 'subtle' }
 
 export const UrgencyBadge = ({ urgency }) => {
   const t = useT()
@@ -168,7 +168,7 @@ export function CaseTable({ cases, followUpCount, officerName, now, onOpen, onMo
                         <MenuItem icon={<Chat16Regular />} onClick={() => onOpen(c.id, 'comms')}>
                           {t('cases.openComms')}
                         </MenuItem>
-                        {!c.archivedAt && stage !== 'closed' && onMove && (
+                        {!c.archivedAt && stage !== 'closed' && stage !== 'cancelled' && onMove && (
                           <MenuItem icon={<ArrowTrending16Regular />} onClick={() => onMove(c.id)}>
                             {t('cases.ws.move')}
                           </MenuItem>
@@ -186,7 +186,7 @@ export function CaseTable({ cases, followUpCount, officerName, now, onOpen, onMo
   )
 }
 
-// Kanban: five columns, each case in exactly one (caseStage).
+// Kanban: five workflow columns, each active case in exactly one (caseStage).
 // Cards can be dragged onto another column; onDrop(caseId, stage) runs the same checks as the Move button,
 // and every non-closed card also provides a keyboard- and mobile-accessible Move button.
 export function CaseBoard({ cases, followUpCount, officerName, now, movingId, onOpen, onMove, onDrop }) {
@@ -197,7 +197,7 @@ export function CaseBoard({ cases, followUpCount, officerName, now, movingId, on
   const end = () => { setDragId(null); setOver(null) }
   return (
     <div className="case-board" role="list" aria-label={t('cases.viewBoard')}>
-      {STAGES.map((stage) => {
+      {WORKFLOW_STAGES.map((stage) => {
         const column = cases.filter((c) => caseStage(c) === stage)
         return (
           <section

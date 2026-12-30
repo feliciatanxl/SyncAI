@@ -145,7 +145,7 @@ export default function AssistantChat({ me, name, photo, chat, goTo, available, 
         )}
       </header>
 
-      <ol className="assistant-messages" ref={listRef} aria-live="polite" aria-busy={busy}>
+      <ol className="assistant-messages" ref={listRef} aria-live={busy ? 'off' : 'polite'} aria-busy={busy}>
         {messages.length === 0 ? (
           <li className="assistant-welcome">
             <span className="assistant-welcome-icon" aria-hidden="true"><Logo size={40} /></span>

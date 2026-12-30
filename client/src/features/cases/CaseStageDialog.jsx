@@ -3,7 +3,7 @@ import {
   Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, MessageBar, MessageBarBody, Radio, RadioGroup, Spinner, Textarea,
 } from '@fluentui/react-components'
 import { useT } from '../../lib/i18n.js'
-import { caseStage, checkTransition, STAGES } from './caseLogic.js'
+import { caseStage, checkTransition, WORKFLOW_STAGES } from './caseLogic.js'
 
 // Move a case to another stage. Every option shows whether it's allowed and why, before anything is sent;
 // the server checks again, and approval-gated transitions are disabled with an explanation when Approvals & Audit is not connected.
@@ -55,7 +55,7 @@ export default function CaseStageDialog({ kase, me, managedOfficerIds, integrati
               <DialogContent>
                 <p className="muted small">{kase.title} · {t('cases.currentStage', { stage: t(`cases.stage.${current}`) })}</p>
                 <RadioGroup value={target} onChange={(_e, d) => { setTarget(d.value); setError(null) }} aria-label={t('cases.moveTarget')}>
-                  {STAGES.filter((s) => s !== current).map((s) => {
+                  {WORKFLOW_STAGES.filter((s) => s !== current).map((s) => {
                     const c = evalTransition(s)
                     return (
                       <Radio key={s} value={s} label={<span>{t(`cases.stage.${s}`)}{!c.allowed && <span className="muted small"> — {t('cases.notAllowed')}</span>}</span>} />
