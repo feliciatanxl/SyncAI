@@ -55,22 +55,33 @@ export function travelLayout(day, entries, visits, reserved, now) {
       if (anchor && (blocked || window.start < day.working.start || end > day.working.end)) return failure
       continue
     }
-    const block = { start, end }
     // A shorter reserved leg is part of the longer one now needed, so its time is usable and is counted only once.
-    const fits = after <= start && (!anchor || now <= start) && covered(block, [...day.confirmedFree, ...into])
+    const fits = after <= start && (!anchor || now <= start) && covered({ start, end }, [...day.confirmedFree, ...into])
+    if (!fits && anchor) return failure
+    // F-56 (29 Dec 2026): the leg before a booking or accepted visit stays reserved when something now overlaps it (an
+    // Outlook meeting, lunch, an absence or other work), and the conflict is named, so the rest of it is never released for
+    // other work or dropped from the workload. As before, nothing is reserved outside the officer's working hours, and a
+    // leg begins after the previous visit ends. A leg those limits shorten is named with the minutes it has and what
+    // limited it, so it is never taken as the full travel the visit needs.
+    const block = { start: fits ? start : Math.max(start, after, day.working.start), end }
     if (!fits) {
-      if (anchor) return failure
-      protectedConflicts.push({ destinationId: next.id, durationMinutes, start: next.start })
-      continue
+      protectedConflicts.push({
+        destinationId: next.id, durationMinutes, start: next.start,
+        reservedMinutes: end > day.working.end ? 0 : Math.max(0, (end - block.start) / MINUTE),
+        limitedBy: block.start === start ? null : after >= day.working.start ? 'previous_visit' : 'working_hours',
+      })
     }
+    if (block.start >= end || (!fits && end > day.working.end)) continue
     if (work.some((item) => overlaps(item, block)) || blocks.some((item) => overlaps(item, block))) return failure
     if (end <= now) continue
-    minutes += Math.floor(freeIntervals(block, into).reduce((sum, slot) => sum + slot.end - slot.start, 0) / MINUTE)
+    // Only the time no other commitment already holds is added, so a meeting during the leg is counted once.
+    const held = [...into, ...day.protected.filter(({ kind }) => kind !== 'exception' && kind !== 'lunch')]
+    minutes += Math.floor(freeIntervals(block, held).reduce((sum, slot) => sum + slot.end - slot.start, 0) / MINUTE)
     blocks.push({
       ...block, id: (previous?.id ?? 'start') + ':' + next.id, assignmentId: anchor?.id ?? null,
       ...(previous && { originId: previous.id, originEndAt: new Date(previous.end).toISOString(), originRevision: previous.assignmentRevision }),
-      destinationId: next.id, destinationRevision: next.assignmentRevision, title: next.title, durationMinutes,
-      startAt: new Date(start).toISOString(), endAt: new Date(end).toISOString(),
+      destinationId: next.id, destinationRevision: next.assignmentRevision, title: next.title, durationMinutes: (end - block.start) / MINUTE,
+      startAt: new Date(block.start).toISOString(), endAt: new Date(end).toISOString(),
     })
   }
   if (minutes + work.reduce((sum, entry) => sum + entry.durationMinutes, 0) > day.availableMinutes && work.length) {

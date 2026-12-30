@@ -118,6 +118,71 @@ export function dutyInput(body) {
   }
 }
 
+// Phase 5A (A001 Quick Task Capture): the fields an officer sets on a task they add for themselves. The rest is fixed here:
+// it is their own flexible work, so a request cannot name another officer, book a fixed time, verify Outlook, set an SLA,
+// EM Services priority factors or location sharing, approve rebooking or carry an AI example. Every value then goes
+// through dutyInput, the same rules a manager's duty follows.
+const OWN_TASK_FIELDS = ['title', 'description', 'category', 'durationMinutes', 'priority', 'deadline', 'windowStart', 'windowEnd',
+  'requiresFocus', 'splittable', 'minSegmentMinutes', 'fieldVisit', 'travelMinutes', 'location', 'remarks']
+export const OWN_TASK_LIMIT = 10
+
+function onlyFields(value, allowed, what) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid('Provide ' + what + ' as an object.')
+  const fields = Object.keys(value).filter((key) => !allowed.includes(key))
+  if (fields.length) {
+    throw new RuleError(400, 'task_field_not_allowed', 'A task you add is flexible work for you only. It can’t set the assigned officer, '
+      + 'a booked time, Outlook verification, an SLA deadline, EM Services priority factors, location sharing, rebooking approval '
+      + 'or an AI example.', { fields })
+  }
+}
+
+export function ownTaskInput(task, officerId) {
+  onlyFields(task, OWN_TASK_FIELDS, 'the task')
+  return dutyInput({
+    ...task, officerId, type: 'flexible', factors: {}, slaDue: null, requiresOutlook: false, shareLocation: false,
+    approveRebooking: false, aiFixture: null,
+  })
+}
+
+const caseIdOf = (caseId) => {
+  if (caseId != null && (typeof caseId !== 'string' || !UUID.test(caseId))) invalid('Choose a valid case.')
+  return caseId == null ? null : caseId.toLowerCase()
+}
+
+// A breakdown is saved together or not at all, so every task is checked first; a refusal names the task it concerns.
+export function ownTaskBatch(body, officerId) {
+  onlyFields(body, ['tasks', 'caseId'], 'the tasks')
+  const { tasks, caseId } = body
+  if (!Array.isArray(tasks) || tasks.length < 1 || tasks.length > OWN_TASK_LIMIT) invalid(`Add 1 to ${OWN_TASK_LIMIT} tasks at a time.`)
+  return {
+    caseId: caseIdOf(caseId),
+    tasks: tasks.map((task, index) => {
+      try {
+        return ownTaskInput(task, officerId)
+      } catch (error) {
+        if (error instanceof RuleError && tasks.length > 1) {
+          error.message = `Task ${index + 1}: ${error.message}`
+          error.extra = { ...error.extra, taskIndex: index }
+        }
+        throw error
+      }
+    }),
+  }
+}
+
+// An edit sends the whole task with its revision. `caseId` left out keeps the link as it is; null removes it. A
+// cancellation sends only the revision.
+export function ownTaskChange(body, officerId) {
+  const { revision, cancel, caseId, ...task } = body ?? {}
+  if (!Number.isInteger(revision) || revision < 1 || revision >= 2147483647) invalid('Provide the current task revision.')
+  if (cancel !== undefined && typeof cancel !== 'boolean') invalid('Cancel must be true or false.')
+  if (cancel) {
+    if (Object.keys(task).length || caseId !== undefined) invalid('Send only the revision to delete a task.')
+    return { revision, cancel: true, input: null }
+  }
+  return { revision, cancel: false, input: { ...ownTaskInput(task, officerId), caseId: caseId === undefined ? undefined : caseIdOf(caseId) } }
+}
+
 export function dutyChange(body) {
   const { revision, cancel } = body ?? {}
   if (!Number.isInteger(revision) || revision < 1 || revision >= 2147483647) invalid('Provide the current assignment revision.')

@@ -16,6 +16,7 @@ import PageHeader from '../../components/PageHeader.jsx'
 import { apiRequest } from '../../lib/api.js'
 import { useLocale, useT } from '../../lib/i18n.js'
 import { useNow } from '../../lib/time.js'
+import AddTaskDialog from './AddTaskDialog.jsx'
 import AssignDutyDialog from './AssignDutyDialog.jsx'
 import AvailabilityExceptionsDialog from './AvailabilityExceptionsDialog.jsx'
 import CalendarEventCard, { CalendarEventLegend, CalendarOverlapPopover } from './CalendarEventCard.jsx'
@@ -86,6 +87,8 @@ export default function TeamCalendar({ me, getToken, deepLink }) {
   const [refresh, setRefresh] = useState(0)
   const [result, setResult] = useState(null)
   const [edit, setEdit] = useState(null)
+  // Phase 5A (A001): the officer's own task being added or edited ({ task } to edit one).
+  const [taskEdit, setTaskEdit] = useState(null)
   const [preferencesOpen, setPreferencesOpen] = useState(false)
   const [exceptionsOpen, setExceptionsOpen] = useState(false)
   const [draftOpen, setDraftOpen] = useState(false)
@@ -403,6 +406,29 @@ export default function TeamCalendar({ me, getToken, deepLink }) {
       ? 'Protected duty assigned.' : 'Duty assigned to the officer’s Unscheduled Tasks.')
   }
 
+  // Phase 5A (A001 Quick Task Capture): an officer's own tasks go straight to their Unscheduled Tasks. Nothing is scheduled,
+  // and an open draft must be regenerated to include them.
+  async function saveTask(task, body) {
+    const result = await apiRequest('/planning/tasks' + (task ? '/' + task.id : ''), {
+      getToken, method: task ? 'PATCH' : 'POST', body: task ? { ...body, revision: task.taskRevision } : body,
+    })
+    const count = task ? 1 : result.tasks.length
+    setTaskEdit(null)
+    setUndo(null)
+    setRefresh((value) => value + 1)
+    if (!task) setBacklogOpen(true)
+    setNotice((task ? 'Task updated.' : (count === 1 ? 'Task' : count + ' tasks') + ' added to your Unscheduled Tasks.')
+      + (draft ? ' Regenerate your open draft to include ' + (count === 1 ? 'it.' : 'them.') : ''))
+  }
+
+  async function deleteTask(duty) {
+    await apiRequest('/planning/tasks/' + duty.id, { getToken, method: 'PATCH', body: { revision: duty.taskRevision, cancel: true } })
+    setDetails(null)
+    setUndo(null)
+    setRefresh((value) => value + 1)
+    setNotice('Task deleted.' + (draft ? ' Regenerate your open draft before accepting it.' : ''))
+  }
+
   async function cancel(duty) {
     await apiRequest('/planning/assignments/' + duty.id, {
       getToken, method: 'PATCH', body: { revision: duty.revision, cancel: true },
@@ -439,8 +465,15 @@ export default function TeamCalendar({ me, getToken, deepLink }) {
             Assign duty
           </Button>
         )}
+        {!manager && (
+          <Button appearance="secondary" icon={<Add20Regular />} onClick={() => { setNotice(''); setTaskEdit({}) }}
+            disabledFocusable={hasTeam === false} aria-describedby={hasTeam === false ? 'planning-task-hint' : undefined}>
+            Add task
+          </Button>
+        )}
       </PageHeader>
       {manager && !canAssign && <p id="planning-assignment-hint" className="planning-assignment-hint">{assignmentHint}</p>}
+      {!manager && hasTeam === false && <p id="planning-task-hint" className="planning-assignment-hint">You need to be on a team to add tasks to your plan.</p>}
 
       {(notice || proposalError || draftLoadError || current?.error || outlook.error || outlook.truncated || showConnect || conflicts.length > 0) && (
         <div className="planning-messages">
@@ -609,7 +642,8 @@ export default function TeamCalendar({ me, getToken, deepLink }) {
               title: details.title, maximum: details.progress.remainingMinutes, reviewRequired: true })
             setDetails(null)
           } : undefined}
-          onEdit={(duty) => { setDetails(null); setEdit({ duty }); setNotice('') }} />
+          onEdit={(duty) => { setDetails(null); setEdit({ duty }); setNotice('') }}
+          onEditTask={(duty) => { setDetails(null); setTaskEdit({ task: duty }); setNotice('') }} onDeleteTask={deleteTask} />
       )}
       {draftOpen && (
         <ScheduleDraftDialog draft={draft} now={now} getToken={getToken} workload={shownWorkload} onClose={() => setDraftOpen(false)}
@@ -662,6 +696,8 @@ export default function TeamCalendar({ me, getToken, deepLink }) {
       {mine && draft && proposalEdit && <ProposalTimeDialog {...proposalEdit} draftDate={draft.date}
         formatTime={formatTime} onClose={() => setProposalEdit(null)}
         onSave={(startAt) => changeProposal(proposalEdit.entry, startAt)} />}
+      {taskEdit && <AddTaskDialog task={taskEdit.task} prefill={taskEdit.prefill} categories={categories} getToken={getToken}
+        onClose={() => setTaskEdit(null)} onSave={(body) => saveTask(taskEdit.task, body)} />}
       {edit && (
         <AssignDutyDialog options={edit} officers={edit.duty ? eligible.filter(({ teamId }) => teamId === edit.duty.teamId) : eligible}
           categories={categories} priorityFactors={priorityFactors} getToken={getToken}

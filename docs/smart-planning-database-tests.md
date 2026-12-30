@@ -1,6 +1,6 @@
 # Smart Planning PostgreSQL tests
 
-Three backend suites exercise Smart Planning against a real PostgreSQL database:
+Four backend suites exercise Smart Planning against a real PostgreSQL database:
 
 | Suite | What it covers |
 |---|---|
@@ -8,6 +8,7 @@ Three backend suites exercise Smart Planning against a real PostgreSQL database:
 | `server/test/emailPlanning.test.js`, *email imports upgrade safely, require manager approval, deduplicate, and use existing scheduling* | Migrations 7 and 8 over existing data, email-import submission and idempotency, duplicate review, manager approval and rejection, backlog to draft to acceptance. From Sub-batch 4A: an approval over lunch is refused by the shared booking check and leaves the request pending, with no duty created |
 | `server/test/emailPlanning.test.js`, *managers can reject any pending email request with a reason; the first decision is final* (Phase 3D.2 Batch 3) | General rejection (F-03), in its own random schema with the planning dates from `planAt()`:<ul><li>payload and reason validation;</li><li>401, 403 and a cross-team 404 identical to an unknown ID;</li><li>stored fields and database time;</li><li>late approval;</li><li>identical and conflicting retries;</li><li>queue, candidate and duplicates-endpoint exclusion;</li><li>replay of the same and a copied task;</li><li>officer status;</li><li>approval and rejection racing in both orders, and two identical rejections racing;</li><li>a forced failure that leaves the request pending;</li><li>persistence after re-migration;</li><li>no Microsoft, Outlook or AI call during decisions.</li></ul>The race subtests hold the row lock in a test transaction and release it once `pg_stat_activity` shows both requests waiting. This needs no extra privilege, because every connection uses the same database user |
 | `server/test/emailIntake.test.js`, *synthetic Outlook intake preserves reported concerns and a pending receipt across API restart* | Email intake receipts across an API restart |
+| `server/test/quickTaskCapture.test.js`, *PostgreSQL: A001 officer tasks and case breakdowns* (Phase 5A) | Officer self-capture and case breakdowns (13 subtests; three added for F-57 on 30 Dec 2026):<ul><li>creation without Outlook or AI;</li><li>refused fields and roles, and the store's own account checks;</li><li>own-case linking, every unauthorised case, and access changing before submission;</li><li>atomic rollback;</li><li>manager visibility;</li><li>planner rules, drafts and acceptance;</li><li>weekly limits;</li><li>edit, delete and release;</li><li>team moves and manager changes ending officer rights;</li><li>linked progress, with the case unchanged and its deletion only unlinking;</li><li>concurrency through the officer lock;</li><li><b>F-57:</b> a manager linking, replacing or removing a case link, or changing it with other fields, is recorded and ends the officer's rights, with the creator kept; refused cases, another team's manager and stale revisions change nothing; rollback when the history row cannot be written; officer and manager changes queued in both orders; case deletion only unlinking; the plan, travel, conflicts, workload and progress unchanged by a case-only change; the residual once work is recorded; saves that change nothing record nothing and keep accepted blocks</li></ul> |
 
 They create and drop schemas and tables, so they may only run against a **disposable, local** database. A shared guard, `server/test-support/databaseGuard.js`, enforces this before any connection is made.
 
@@ -93,5 +94,27 @@ The email-planning suite schedules on a fixed far-future Wednesday (`PLAN_DAY = 
 | Phase 3D.2 Sub-batch 4E.1: before the fix, PostgreSQL duties suite | 49 pass, the 2 new subtests fail (`bookingTravel` missing): reproduction |
 | Phase 3D.2 Sub-batch 4E.1: local CI-equivalent run, a separate fresh disposable Docker PostgreSQL on port 55433 (removed afterwards; the live-check container was not touched) | 277 tests: **277 pass, 0 fail, 0 skipped** |
 | Phase 3D.2 Sub-batch 4E.1: 4 server mutations against the guarded database (recorded bookings listed, booking travel omitted, booking travel listed as recorded, every laid-out leg listed), each restored and byte-compared | All 4 caught. Two (recorded bookings listed; every laid-out leg listed) first survived and were caught after the legacy-progress assertion was added |
+
+| F-56 (29 Dec 2026): default run, no database variables | 189 tests: 185 pass, 0 fail, 4 skipped |
+| F-56: before the fix, PostgreSQL duties suite (the committed `planningTravel.js`, loaded through a module redirect) | 50/53. The new F-56 subtest fails with the live figures (committed 70), and so does the updated 4C.1 subtest: reproduction |
+| F-56: local CI-equivalent run, a separate fresh disposable Docker PostgreSQL on port 55433 (removed afterwards; the live-check container was not touched) | 285 tests: **285 pass, 0 fail, 0 skipped** |
+| F-56: 5 mutations of the travel layout, through the same redirect, without editing the source | All 5 caught by the new pure tests |
+| F-56 follow-up (shortened travel named as short): local CI-equivalent run, a new fresh disposable Docker PostgreSQL on port 55433, removed afterwards with its volume | 285 tests: **285 pass, 0 fail, 0 skipped** |
+| F-56 follow-up: default run, no database variables | 189 tests: 185 pass, 0 fail, 4 skipped |
+| F-56 follow-up: 4 mutations of the shortfall reporting, through the same redirect | All 4 caught |
+| Phase 5A (A001): the A001 suite on a disposable Docker PostgreSQL on port 55433 (`syncai-a001-pg`), after the final test change | 13 tests: **13 pass, 0 fail, 0 skipped** |
+| Phase 5A: local CI-equivalent run, the same container, before the final A001 test change | 298 tests: **298 pass, 0 fail, 0 skipped** |
+| Phase 5A: local CI-equivalent rerun after the final A001 test change | **Interrupted**: Docker Desktop stopped mid-run. *Rerun on 30 Dec 2026: passed (below)* |
+| Phase 5A: default run, no database variables | 192 tests: 187 pass, 0 fail, 5 skipped |
+| Phase 5A: 18 mutations of `dutyStore.js`, `duties.js` and `app.js`, through a module redirect | All 18 caught after the suite was strengthened (round 1 missed 3: store-level account checks, team moves and the route-level role refusal). Controls 13/13 |
+| Phase 5A follow-up (30 Dec 2026): the A001 suite with the `ownTask` assertions, same container | 13 tests: **13 pass, 0 fail, 0 skipped** |
+| Phase 5A follow-up: local CI-equivalent rerun with the final code and tests, same container (`syncai_test`) | 298 tests: **298 pass, 0 fail, 0 skipped**. Every database-gated suite ran, and the migration tests passed. No connection string in the log |
+| Phase 5A follow-up: mutation round 3 (21 mutants, including D16–D18 for `ownTask`) | All 21 caught. Controls 13/13 |
+| F-57 correction (30 Dec 2026): the A001 suite with three F-57 subtests, same container | 16 tests: **16 pass, 0 fail, 0 skipped**, in five consecutive runs. The travel fixture gives its visits deadlines: without them the planner orders equal tasks by random id, and one early run differed |
+| F-57 correction: the duties suite, with two tests updated for the approved behaviour (a save that changes nothing keeps its revision; a case-only unlink takes a new revision and a history row) | 53 tests: **53 pass, 0 fail, 0 skipped** |
+| F-57 correction: the first local CI-equivalent run after the change | 301 tests: 298 pass, **3 fail**: the two duties tests above, still asserting the previous behaviour, and their parent test. The log is kept (`ci-equivalent-run4.log`) |
+| F-57 correction: local CI-equivalent run after updating those tests, same container (`syncai_test`) | 301 tests: **301 pass, 0 fail, 0 skipped**. No connection string in the log |
+| F-57 correction: mutation round 4 (28 mutants, including D19–D25 for the case-only recording, travel re-stamping, the progress residual and the no-op) | All 28 caught. Controls 16/16 |
+| A001 live check (30 Dec 2026): the running app against `syncai_live`, a separate local database in the same container, with two personal Microsoft accounts. Not an automated test; the database was read with the read-only `verify-live.mjs` | Steps 1–13 with A12c (F-57) and A12d: **all passed**. The database confirmed each result it can show, and all four synthetic cases were unchanged. See [audit §15.8](../SMART_PLANNING_FINAL_AUDIT.md#158-a001-live-check-in-the-running-app-30-dec-2026) |
 
 The CI-equivalent runs were **local** runs. GitHub Actions has not run these changes.

@@ -46,7 +46,13 @@ const fields = `
   CASE WHEN a.officer_id = $1 AND a.type = 'fixed' THEN a.revision END AS "progressRevision",
   CASE WHEN access.can_manage THEN a.team_id END AS "teamId",
   CASE WHEN access.can_manage THEN a.revision END AS revision,
-  access.can_manage AS "canManage"
+  access.can_manage AS "canManage",
+  CASE WHEN access.full_details THEN EXISTS (
+    SELECT 1 FROM duty_assignment_history created WHERE created.assignment_id = a.id AND created.action = 'created'
+      AND created.actor_id = created.officer_id
+  ) END AS "addedByOfficer",
+  mine.task AS "ownTask",
+  CASE WHEN mine.task = 'own' THEN a.revision END AS "taskRevision"
 `
 
 function notFound() {
@@ -105,6 +111,28 @@ async function record(db, assignment, actorId, action, previousOfficerId = null,
     VALUES ($1, $2, $3, $4, $5, $6, $7)
   `, [assignment.id, actorId, assignment.officer_id, previousOfficerId, action, assignment.revision, details])
   return { id: assignment.id, revision: assignment.revision }
+}
+
+// F-57 (30 Dec 2026): a travel leg stored with an accepted block names the visits it joins at the revisions it was planned
+// for, and it is held only while those revisions are current (acceptedEntries). When a change leaves a booking exactly as it
+// was (only its case link changed), the officer's legs that name it at revision `from` move to `to`, so the plan holds the
+// same travel. Legs naming an earlier revision were not held and still are not; open drafts go out of date as usual.
+async function keepTravelRevision(db, officerId, assignmentId, from, to) {
+  await db.query(`
+    UPDATE schedule_entries e SET details = jsonb_set(e.details, '{travel}', (
+      SELECT jsonb_agg(leg
+        || CASE WHEN leg->>'destinationId' = $2::text AND leg->>'destinationRevision' = $3::text
+          THEN jsonb_build_object('destinationRevision', $4::int) ELSE '{}'::jsonb END
+        || CASE WHEN leg->>'originId' = $2::text AND leg->>'originRevision' = $3::text
+          THEN jsonb_build_object('originRevision', $4::int) ELSE '{}'::jsonb END
+        ORDER BY position)
+      FROM jsonb_array_elements(e.details->'travel') WITH ORDINALITY AS legs (leg, position)))
+    FROM duty_assignments owner
+    WHERE owner.id = e.assignment_id AND owner.officer_id = $1 AND e.active AND jsonb_typeof(e.details->'travel') = 'array'
+      AND EXISTS (SELECT 1 FROM jsonb_array_elements(e.details->'travel') stored
+        WHERE (stored->>'destinationId' = $2::text AND stored->>'destinationRevision' = $3::text)
+          OR (stored->>'originId' = $2::text AND stored->>'originRevision' = $3::text))
+  `, [officerId, assignmentId, from, to])
 }
 
 async function activePlanner(db, officerId, lock = false) {
@@ -185,6 +213,11 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
     await verifyCaseLink(db, input.caseId, team)
     await lockOfficer(db, input.officerId)
     await verifyBooking(db, input)
+    return insertDuty(db, team, actor.id, input)
+  }
+
+  // Saves a duty and its assignment, with `actorId` recorded as the one who assigned it.
+  async function insertDuty(db, team, actorId, input, details = {}) {
     const { rows: [duty] } = await db.query(`
       INSERT INTO duties (title, description, category, duration_minutes, deadline, location, share_location, priority_factors, remarks,
         sla_due, manual_priority, requires_focus, field_visit, travel_minutes, min_segment_minutes, ai_fixture, case_id)
@@ -193,8 +226,53 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
     const { rows: [assignment] } = await db.query(`
       INSERT INTO duty_assignments (duty_id, team_id, officer_id, assigned_by, type, start_at, end_at, appointment_window, requires_outlook)
       VALUES ($1, $2, $3, $4, $5, $6, $7, ${windowSql(8, 9)}, $10) RETURNING id, officer_id, revision
-    `, [duty.id, team, input.officerId, actor.id, input.type, input.startAt, input.endAt, input.windowStart, input.windowEnd, input.requiresOutlook])
-    return record(db, assignment, actor.id, 'created')
+    `, [duty.id, team, input.officerId, actorId, input.type, input.startAt, input.endAt, input.windowStart, input.windowEnd, input.requiresOutlook])
+    return record(db, assignment, actorId, 'created', null, details)
+  }
+
+  // Phase 5A (A001): an officer adds tasks for themselves straight to their Unscheduled Tasks (approved design option A:
+  // no approval queue; their manager sees them and keeps every existing manager permission). They need an active team
+  // membership, which is held for the change. Their own cases are the only ones they may link: those Case Action Centre's
+  // member scope lets them open (owned by them, on their team), active and not closed, read under a share lock so
+  // ownership, team or stage cannot change before the tasks are saved. A link grants nothing on the case itself.
+  async function ownTeam(db, officerId) {
+    const { rows: [member] } = await db.query(`
+      SELECT m.team_id FROM team_memberships m JOIN users u ON u.id = m.user_id
+      WHERE u.id = $1 AND u.role = 'member' AND u.status = 'active' AND m.kind = 'member'
+      FOR SHARE OF u, m
+    `, [officerId])
+    if (!member) throw new RuleError(403, 'task_team_required', 'You need an active team membership to add tasks to your plan.')
+    return member.team_id
+  }
+
+  async function verifyOwnCase(db, caseId, officerId, teamId) {
+    if (!caseId) return
+    const { rows: [kase] } = await db.query(
+      'SELECT stage FROM cases WHERE id = $1 AND team_id = $2 AND owner_id = $3 AND archived_at IS NULL FOR SHARE', [caseId, teamId, officerId])
+    if (!kase) throw new RuleError(404, 'task_case_unavailable', 'Choose one of your own open cases. This case isn’t available to you.')
+    if (kase.stage === 'closed') throw new RuleError(409, 'duty_case_closed', 'Choose an open case to link to this task.')
+  }
+
+  // A task is the officer's own while they added it for themselves and nobody else has changed it since: never what a
+  // request says, but the stored creator, assignee and history. A manager's edit, cancellation or reassignment ends it,
+  // so the creator keeps no rights over a task given to someone else, and a manager's change is never undone here.
+  async function ownTask(db, actor, id) {
+    const { rows: [task] } = await db.query(`
+      SELECT a.id, a.revision, a.type, a.team_id, a.duty_id, a.cancelled_at, d.case_id,
+        a.assigned_by = $2 AND NOT EXISTS (
+          SELECT 1 FROM duty_assignment_history h WHERE h.assignment_id = a.id AND h.actor_id <> $2
+        ) AS own,
+        EXISTS (SELECT 1 FROM schedule_entries e WHERE e.assignment_id = a.id AND e.active) AS scheduled,
+        EXISTS (SELECT 1 FROM duty_progress p WHERE p.assignment_id = a.id) AS recorded
+      FROM duty_assignments a JOIN duties d ON d.id = a.duty_id
+      WHERE a.id = $1 AND a.officer_id = $2
+      FOR UPDATE OF a
+    `, [id, actor.id])
+    if (!task) throw notFound()
+    if (!task.own) {
+      throw new RuleError(403, 'task_not_own', 'Your manager assigned or has changed this duty, so only they can edit or delete it.')
+    }
+    return task
   }
 
   // Every path that creates or changes a fixed booking (create, edit, reassignment and email approval) calls this
@@ -539,6 +617,16 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
             SELECT (scope.team_access AND $2 = 'manager') AS can_manage,
                    (a.officer_id = $1 OR (scope.team_access AND $2 = 'manager')) AS full_details
           ) access
+          -- Phase 5A (A001), for a task the viewer added to their own plan: 'own' while it is still theirs to change, as
+          -- ownTask() checks; 'changed' once anyone else has changed it; 'other_team' once they are no longer on its team
+          -- (for their own rows, scope.team_access is exactly that membership). Null for every other duty.
+          CROSS JOIN LATERAL (
+            SELECT CASE WHEN a.officer_id = $1 AND a.assigned_by = $1 THEN CASE
+              WHEN EXISTS (SELECT 1 FROM duty_assignment_history other WHERE other.assignment_id = a.id AND other.actor_id <> $1)
+                THEN 'changed'
+              WHEN NOT scope.team_access THEN 'other_team'
+              ELSE 'own' END END AS task
+          ) mine
           WHERE (a.officer_id = $1 OR scope.team_access)
             AND (a.cancelled_at IS NULL OR access.full_details)
             AND (
@@ -594,6 +682,61 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
 
     create(actor, input) {
       return transaction((db) => createAssignment(db, actor, input))
+    },
+
+    // Phase 5A (A001): the officer's own flexible tasks, one or a breakdown of a case, saved in one transaction so a
+    // refusal leaves none behind. They go to the officer's Unscheduled Tasks only: nothing is scheduled or accepted, and
+    // an open draft no longer matches its inputs, so it must be regenerated before it can be accepted.
+    createOwnTasks(actor, { caseId, tasks }) {
+      return transaction(async (db) => {
+        const team = await ownTeam(db, actor.id)
+        await verifyOwnCase(db, caseId, actor.id, team)
+        await lockOfficer(db, actor.id)
+        const created = []
+        for (const input of tasks) created.push(await insertDuty(db, team, actor.id, { ...input, caseId }, { source: 'officer_task' }))
+        return { tasks: created }
+      })
+    },
+
+    // Phase 5A (A001): the officer edits or deletes their own task while it is unscheduled and has no recorded progress. A
+    // scheduled one is returned through the existing release first. Deleting is the existing cancellation: the duty and
+    // its history are kept, and a linked case is never changed. It stays flexible and theirs; a case link may change only
+    // to another of their own open cases.
+    changeOwnTask(actor, id, { revision, cancel, input }) {
+      return transaction(async (db) => {
+        const team = await ownTeam(db, actor.id)
+        await lockOfficer(db, actor.id)
+        const task = await ownTask(db, actor, id)
+        if (task.cancelled_at || task.revision !== revision) {
+          throw new RuleError(409, 'assignment_changed', 'This task has changed. Refresh My Plan and try again.')
+        }
+        if (task.team_id !== team || task.type !== 'flexible') throw new RuleError(403, 'task_not_own', 'This task is no longer on your team’s plan.')
+        if (task.recorded) throw new RuleError(409, 'task_progress_locked', 'Work has been recorded on this task, so it stays as it is.')
+        if (task.scheduled) {
+          throw new RuleError(409, 'task_scheduled', 'This task is in your accepted schedule. Return it to Unscheduled Tasks first.')
+        }
+        if (cancel) {
+          const { rows: [assignment] } = await db.query(`
+            UPDATE duty_assignments SET cancelled_at = now(), revision = revision + 1, updated_at = now()
+            WHERE id = $1 RETURNING id, officer_id, revision
+          `, [id])
+          return record(db, assignment, actor.id, 'cancelled', null, { source: 'officer_task' })
+        }
+        const relink = input.caseId !== undefined && input.caseId !== task.case_id
+        if (relink) await verifyOwnCase(db, input.caseId, actor.id, team)
+        await db.query(`
+          UPDATE duties SET title = $1, description = $2, category = $3, duration_minutes = $4, deadline = $5,
+            location = $6, share_location = $7, priority_factors = $8, remarks = $9,
+            sla_due = $10, manual_priority = $11, requires_focus = $12,
+            field_visit = $13, travel_minutes = $14, min_segment_minutes = $15, ai_fixture = $16,
+            case_id = CASE WHEN $18::boolean THEN $17::uuid ELSE case_id END WHERE id = $19
+        `, [...dutyValues(input), relink, task.duty_id])
+        const { rows: [assignment] } = await db.query(`
+          UPDATE duty_assignments SET appointment_window = ${windowSql(2, 3)}, revision = revision + 1, updated_at = now()
+          WHERE id = $1 RETURNING id, officer_id, revision
+        `, [id, input.windowStart, input.windowEnd])
+        return record(db, assignment, actor.id, 'updated', null, { source: 'officer_task' })
+      })
     },
 
     emailImportStatus(actor, listId, taskId) {
@@ -754,6 +897,7 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
           requireTeam(await authorisedTeam(db, actor.id, input.officerId, current.team_id))
         }
         let saved = null
+        let caseLink = null
         if (!cancel) {
           saved = (await db.query(`
             SELECT d.*, lower(a.appointment_window) AS window_start, upper(a.appointment_window) AS window_end,
@@ -763,15 +907,26 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
           if (input.previousCaseId !== undefined && input.previousCaseId !== saved.case_id) {
             throw new RuleError(409, 'duty_case_changed', 'The linked case changed. Refresh the calendar and try again.')
           }
+          const progress = effortBalance(saved.effort)
           if (input.caseId !== undefined && input.caseId !== saved.case_id) {
+            caseLink = { before: saved.case_id, after: input.caseId }
             await verifyCaseLink(db, input.caseId, current.team_id)
-            // A case reference has no bearing on a booking or its progress revision.
+            // A case reference has no bearing on a booking, so a change of only the case keeps the plan as it is. F-57
+            // (30 Dec 2026): it is recorded in the duty's history like any other manager change, under a new revision,
+            // which also ends an officer's rights to a task they added. Stored travel legs that name the duty move to the
+            // new revision with it, so the plan holds the same travel. Recorded work is tied to the revision it was
+            // recorded at (a booking's progress and its rebooking review), so once work is recorded the change is saved
+            // unrecorded, as before; an officer can no longer change such a task anyway.
             if (sameDuty(input, saved, current)) {
               await db.query('UPDATE duties SET case_id = $2 WHERE id = $1', [current.duty_id, input.caseId])
-              return { id, revision }
+              if (progress.recorded) return { id, revision }
+              const { rows: [assignment] } = await db.query(`
+                UPDATE duty_assignments SET revision = revision + 1, updated_at = now() WHERE id = $1 RETURNING id, officer_id, revision
+              `, [id])
+              await keepTravelRevision(db, current.officer_id, id, revision, assignment.revision)
+              return record(db, assignment, actor.id, 'updated', null, { source: 'case_link', caseLink })
             }
           }
-          const progress = effortBalance(saved.effort)
           if (progress.recorded && input.durationMinutes !== saved.duration_minutes) {
             throw new RuleError(409, 'progress_effort_locked', 'Keep the original estimated effort once work has been confirmed.')
           }
@@ -782,6 +937,10 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
           if (progress.reviewRequired && current.type === 'flexible' && (!input.fieldVisit || !input.approveRebooking)) {
             throw new RuleError(409, 'rebooking_required', 'Confirm rebooking for the unfinished field visit.')
           }
+          // A save that changes nothing is not a change (30 Dec 2026): nothing is recorded, the revision stays, and accepted
+          // blocks stay in the plan. The checks above still refuse it where they refuse any edit. (A change of only the case
+          // link has returned above, and sameDuty leaves the case out.)
+          if (sameDuty(input, saved, current)) return { id, revision }
         }
         // Sub-batch 4C: a booking that stays at the same time for the same officer is the recorded visit itself, so once
         // work there is recorded it keeps the field-visit setting, travel buffer and location it was planned with.
@@ -799,7 +958,7 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
         }
         // Recorded field visits this change takes out of the plan keep their travel in its history row (Sub-batch 4C).
         const kept = await keptVisits(db, id, !sameBooking)
-        const details = kept.length ? { recordedVisits: kept } : {}
+        const details = { ...(kept.length && { recordedVisits: kept }), ...(caseLink && { caseLink }) }
         // Retain accepted history in its draft. Changed work goes back to the backlog
         // so a previously accepted slot never silently represents a different duty.
         await db.query('UPDATE schedule_entries SET active = false WHERE assignment_id = $1 AND active', [id])

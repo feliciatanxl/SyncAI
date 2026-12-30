@@ -38,7 +38,7 @@
 
 **Corrections to the handover baseline:**
 
-- **Category B:** The handover says all ten features are implemented. On the evidence, **4 are Fully implemented (B013, B017, B018, B019) and 6 are Partially implemented (B011, B012, B014, B015, B016, B020)**. In each Partial case the gap is narrow; none is a missing feature. The repository's own tracker already lists B014 and B015 as Partial. *(Phase 3D.2 Batch 2: B011 moved to Fully implemented after the F-01 fix, so 5 are now Fully and 5 Partial. See §14.)* *(Batch 4A: manager bookings are now checked against the officer's availability, workload, travel and deadline, resolving F-04, F-45, F-48, F-49 and F-50 locally. The counts are unchanged, because B014, B015, B016 and B020 each still have a documented gap. See §14.)* *(Batch 4B: post-booking conflicts are named, officers can return eligible blocks, the manager Outlook option is replaced by a working path, and the F-11 generation tests are added (F-06, F-11, F-51, F-52, F-53, F-54 resolved locally). **Approved on 27 Dec 2026:** B015 and B020 are Fully implemented, giving 7 Fully and 3 Partial (B012, B014, B016). See §14.)* *(Sub-batch 4C: a recorded field visit now keeps the travel reserved before it after it is edited, cancelled or reassigned, for the officer who recorded it (F-46 resolved locally). **Approved on 27 Dec 2026**, with B016 kept Partial for limitation L1. See §14.)* *(Sub-batch 4C.1: progress on a field visit now captures the travel reserved before it, in a new nullable column (migration 10, applied only to disposable local PostgreSQL), so a recorded appointment keeps that travel from the moment work is recorded (L1 resolved locally). **Approved on 27 Dec 2026** (migration 10 for local development only): B016 is Fully implemented, giving 8 Fully and 2 Partial (B012, B014). See §14.)* *(Sub-batch 4D: each day's committed, proposed, limit and remaining or excess, for drafts and accepted weeks, in the Work Week and Day headers and the review, counted by the planner's own rules (F-07, F-47 resolved locally). **Approved on 27 Dec 2026:** B012 is Fully implemented, giving 9 Fully and 1 Partial (B014). See §14.)* *(Sub-batch 4E: the browser and the server now read Outlook in the same way, and every own accepted block and its travel in the loaded period is checked. Live Microsoft verification is outstanding, and a guarded runbook is ready. **Proposed:** B014 stays Partial pending live evidence, so Category B remains 9 Fully and 1 Partial. See §14.)* *(**Approved on 28 Dec 2026**: B014 stays Partial, 9 Fully and 1 Partial. Sub-batch 4E.1: the travel before accepted bookings is now shown and checked against Outlook outside a draft. New finding F-56: a meeting that overlaps a booking's travel releases the rest of that travel for planning; it is not fixed and needs a decision. See §14.)*
+- **Category B:** The handover says all ten features are implemented. On the evidence, **4 are Fully implemented (B013, B017, B018, B019) and 6 are Partially implemented (B011, B012, B014, B015, B016, B020)**. In each Partial case the gap is narrow; none is a missing feature. The repository's own tracker already lists B014 and B015 as Partial. *(Phase 3D.2 Batch 2: B011 moved to Fully implemented after the F-01 fix, so 5 are now Fully and 5 Partial. See §14.)* *(Batch 4A: manager bookings are now checked against the officer's availability, workload, travel and deadline, resolving F-04, F-45, F-48, F-49 and F-50 locally. The counts are unchanged, because B014, B015, B016 and B020 each still have a documented gap. See §14.)* *(Batch 4B: post-booking conflicts are named, officers can return eligible blocks, the manager Outlook option is replaced by a working path, and the F-11 generation tests are added (F-06, F-11, F-51, F-52, F-53, F-54 resolved locally). **Approved on 27 Dec 2026:** B015 and B020 are Fully implemented, giving 7 Fully and 3 Partial (B012, B014, B016). See §14.)* *(Sub-batch 4C: a recorded field visit now keeps the travel reserved before it after it is edited, cancelled or reassigned, for the officer who recorded it (F-46 resolved locally). **Approved on 27 Dec 2026**, with B016 kept Partial for limitation L1. See §14.)* *(Sub-batch 4C.1: progress on a field visit now captures the travel reserved before it, in a new nullable column (migration 10, applied only to disposable local PostgreSQL), so a recorded appointment keeps that travel from the moment work is recorded (L1 resolved locally). **Approved on 27 Dec 2026** (migration 10 for local development only): B016 is Fully implemented, giving 8 Fully and 2 Partial (B012, B014). See §14.)* *(Sub-batch 4D: each day's committed, proposed, limit and remaining or excess, for drafts and accepted weeks, in the Work Week and Day headers and the review, counted by the planner's own rules (F-07, F-47 resolved locally). **Approved on 27 Dec 2026:** B012 is Fully implemented, giving 9 Fully and 1 Partial (B014). See §14.)* *(Sub-batch 4E: the browser and the server now read Outlook in the same way, and every own accepted block and its travel in the loaded period is checked. Live Microsoft verification is outstanding, and a guarded runbook is ready. **Proposed:** B014 stays Partial pending live evidence, so Category B remains 9 Fully and 1 Partial. See §14.)* *(**Approved on 28 Dec 2026**: B014 stays Partial, 9 Fully and 1 Partial. Sub-batch 4E.1: the travel before accepted bookings is now shown and checked against Outlook outside a draft. New finding F-56: a meeting that overlaps a booking's travel releases the rest of that travel for planning; it is not fixed and needs a decision. See §14.)* *(**Approved on 29 Dec 2026**: Sub-batches 4E and 4E.1, the live Microsoft verification and the UI fixes. **B014 is Fully implemented for the verified personal Microsoft account workflow**, so all ten Category B features are recorded as functionally implemented, with the documented limitations and deployment blockers retained. The school or EMS Microsoft tenant and a live Microsoft manager sign-in are not verified. F-56 was then investigated and resolved locally: a leg that something overlaps stays reserved, and its conflict is named. Live step E13 is to be repeated. See §14.)*
 - **Category A:** **0 of 10 are fully usable on real data.** Four (A002, A004, A005, A006) are Missing from the production app. The other six are Partial, and the AI-assisted ones work only for the 7 approved synthetic fixtures.
 - **Test counts:** "142 backend tests passed" is reproducible only with a test database configured. Without one, the default run is 90 pass and 6 skipped. With a disposable database it is now **141 pass and 1 fail** (the date-dependent test).
 
@@ -73,9 +73,9 @@ Legend for test coverage:
 | **B011** Daily auto-schedule | Generate a reviewable daily plan from the backlog, respecting all hard constraints. Accept, regenerate or discard it | Deterministic greedy placement ordered by earliest deadline or SLA, then manual priority, then id. Reviewable draft. Transactional acceptance with stale-input fingerprint | `server/src/smartSchedule.js`, `scheduleWorkflow.js`, `planningAvailability.js`, `dutyStore.js`; `client/src/features/planning/TeamCalendar.jsx`, `ScheduleDraftDialog.jsx` | CI: `smartSchedule.test.js` (ordering, protected time, lunch, edits, unknown Outlook). DB-gated: `duties.test.js` (stale, concurrent accept, incomplete, draft changed) | Tracker: verified live with assigned duties and real Outlook. Parity doc: Chrome checks | **F-01**: daily limit exceeded after same-day progress. Greedy first-fit, not optimal packing. Fingerprint is time-dependent (F-33) | **Partially implemented** (one hard-constraint defect, F-01). *Phase 3D.2 Batch 2: F-01 fixed and verified locally, so now **Fully implemented** (§14)* |
 | **B012** Weekly workload plan | Monday–Sunday plan over working days. Show **per-day and weekly** workload and capacity. Flag overload (`SMART_PLANNING_PARITY.md:23`) | Weekly generation across working days. Proposals can be moved between days or back to the backlog | `smartSchedule.js`, `ScheduleDraftDialog.jsx`, `CalendarToolbar.jsx` | CI: `smartSchedule.test.js` (weekly caps and focus, weekly splitting, next-day travel), `planning.test.js` | Parity doc: weekly proposal generated and accepted in Chrome | **F-07**: only weekly *totals* are shown, with no per-day capacity or overload view, and the overload warning does not name the day. Same daily-limit defect as F-01 *(fixed in Batch 2; F-07 remains)* | **Partially implemented**. *Sub-batch 4D: each day's committed, proposed, limit and remaining or excess, for drafts and accepted weeks, counted by the planner's own rules and shown in the Work Week and Day headers and the review; over-limit days named and never offset by weekly totals; recorded time, actual effort and travel separated (F-07, F-47 resolved locally). **Approved on 27 Dec 2026: Fully implemented (verified locally)** (§14)* |
 | **B013** Calendar-aware time blocks | Place blocks only in time that is genuinely free | Subtracts working hours, lunch (including per weekday), trusted Outlook busy time, fixed duties, accepted entries with travel, unavailable periods and temporary hours. Unknown or partial Outlook coverage fails closed. Edits use the same validator as acceptance | `planningAvailability.js`, `planningExceptions.js`, `planningOutlook.js`, `smartSchedule.js` | CI: `planningAvailability.test.js`, `smartSchedule.test.js`. Probes: 4,500-plan fuzz, 400-edit fuzz, no violations. Temporary-hours and per-weekday lunch *scheduling* have no CI test (F-11) | Tracker; live Outlook checks recorded under B014 | Out-of-hours Outlook events reduce daytime capacity without warning (F-05, a policy question for EMS). Accepted blocks are not re-validated later (F-06) | **Fully implemented** (verification gaps noted) |
-| **B014** Meeting protection | Never schedule over Outlook meetings. Protect existing commitments | Own-account Outlook busy time is read on the server through on-behalf-of (OBO) authentication, using only busy metadata. Tentative, working-elsewhere and unknown count as busy. Incomplete pages fail closed. Drag and acceptance re-check against fresh Outlook | `planningOutlook.js`, `planningAvailability.js`, `scheduleWorkflow.js`, `useOutlookEvents.js` | CI: `smartSchedule.test.js` (OBO scoping, incomplete pages, unknown Outlook). Probes: overlapping and back-to-back meetings correct | Tracker: own-account protection verified live, including drag rejection and fresh acceptance | Manager bookings cannot verify *another* officer's Outlook and fail closed (documented). A meeting added after acceptance is not flagged on the specific block, and the officer cannot release the block (F-06) | **Partially implemented** (matches the tracker). *Batch 4A: the booking dialog now states that Outlook can't be checked, and the refusal explains how to keep verification. Still Partial: F-06, F-51 and F-53 are 4B (§14)*. *Batch 4B: a meeting added after acceptance is named on the block, eligible blocks can be returned, `unknown` is handled, and the always-failing option is replaced by the window workflow (F-06, F-51, F-53 resolved locally). **Proposed: still Partial.** Outlook overlaps are found only for the loaded period, and this path is not verified against live Outlook data (§14)*. *Sub-batch 4E: the browser and the server interpret every Graph availability state the same way, against one shared fixture. Every own accepted block and its travel in the loaded period is checked, whatever the filters show. Refresh Outlook also reloads the server figures, and stale or other-account reads are discarded (R1–R8 resolved locally). SyncAI checks only while My Plan is open; there is no background monitoring. **Proposed: still Partial**, pending live evidence E1–E11. A guarded runbook avoids the shared Railway database (§14)*. *Sub-batch 4E approved 28 Dec 2026 (still Partial). Sub-batch 4E.1: the travel before accepted, unrecorded bookings is listed with the calendar from the server's own layout, drawn outside a draft and checked against Outlook, whatever the filters show, with the manager as the remedy. Still Partial: live evidence E1–E14 and F-56 (§14)* |
+| **B014** Meeting protection | Never schedule over Outlook meetings. Protect existing commitments | Own-account Outlook busy time is read on the server through on-behalf-of (OBO) authentication, using only busy metadata. Tentative, working-elsewhere and unknown count as busy. Incomplete pages fail closed. Drag and acceptance re-check against fresh Outlook | `planningOutlook.js`, `planningAvailability.js`, `scheduleWorkflow.js`, `useOutlookEvents.js` | CI: `smartSchedule.test.js` (OBO scoping, incomplete pages, unknown Outlook). Probes: overlapping and back-to-back meetings correct | Tracker: own-account protection verified live, including drag rejection and fresh acceptance | Manager bookings cannot verify *another* officer's Outlook and fail closed (documented). A meeting added after acceptance is not flagged on the specific block, and the officer cannot release the block (F-06) | **Partially implemented** (matches the tracker). *Batch 4A: the booking dialog now states that Outlook can't be checked, and the refusal explains how to keep verification. Still Partial: F-06, F-51 and F-53 are 4B (§14)*. *Batch 4B: a meeting added after acceptance is named on the block, eligible blocks can be returned, `unknown` is handled, and the always-failing option is replaced by the window workflow (F-06, F-51, F-53 resolved locally). **Proposed: still Partial.** Outlook overlaps are found only for the loaded period, and this path is not verified against live Outlook data (§14)*. *Sub-batch 4E: the browser and the server interpret every Graph availability state the same way, against one shared fixture. Every own accepted block and its travel in the loaded period is checked, whatever the filters show. Refresh Outlook also reloads the server figures, and stale or other-account reads are discarded (R1–R8 resolved locally). SyncAI checks only while My Plan is open; there is no background monitoring. **Proposed: still Partial**, pending live evidence E1–E11. A guarded runbook avoids the shared Railway database (§14)*. *Sub-batch 4E approved 28 Dec 2026 (still Partial). Sub-batch 4E.1: the travel before accepted, unrecorded bookings is listed with the calendar from the server's own layout, drawn outside a draft and checked against Outlook, whatever the filters show, with the manager as the remedy. Still Partial: live evidence E1–E14 and F-56 (§14)*. *Live check E1–E14 passed on 29 Dec 2026 with a personal Microsoft account. **Approved on 29 Dec 2026: Fully implemented for the verified personal Microsoft account workflow.** Not verified: the school or EMS tenant (which may need administrator consent for Calendars.Read) and a live Microsoft manager sign-in. F-56 was resolved locally afterwards; E13 is to be repeated live (§14)* |
 | **B015** Repair appointment windows | Flexible duties are placed inside their appointment window and before the deadline. Fixed appointments protect their time | Window and deadline both cap placement. Fixed appointments are protected | `duties.js`, `smartSchedule.js`, `dutyStore.js`, `AssignDutyDialog.jsx`, `planning.js` | CI: `smartSchedule.test.js`, `planning.test.js`. Probe: window and deadline caps, fixed protection | Tracker; parity doc (daily and weekly drafts respected a recorded window) | **F-04**: fixed bookings ignore the officer's recorded unavailable periods. No cross-mailbox check | **Partially implemented** (matches the tracker). *Batch 4A: every fixed-appointment write is checked against the officer's availability, workload, travel and deadline (F-04, F-48, F-49 resolved locally). Still Partial: conflicts that arise after booking are not named in the officer's plan (F-52, F-54), and Outlook can't be checked for manager bookings (Q2) (§14)*. *Batch 4B: post-booking conflicts are named for the officer and the manager (F-52, F-54), and the Outlook option became the appointment-window workflow (F-51). **Proposed, awaiting approval: Fully implemented (verified locally).** Q2 remains a documented policy (§14)* |
-| **B016** Field-visit travel buffers | Reserve travel time around field visits | One configured travel leg between visits at different sites, before the destination. It avoids lunch, Outlook and exceptions, is skipped for same-site pairs and counts toward the daily limit. Persisted on acceptance | `planningTravel.js`, `smartSchedule.js`, `scheduleWorkflow.js`, `calendarEvents.js` | CI: `smartSchedule.test.js`, `calendarEvents.test.js`, `planning.test.js`. DB-gated: travel persistence | Tracker: two test visits (20- and 30-minute buffers) with a real Outlook busy event; persisted after refresh | No office-to-first-site or return leg, so a single visit gets no buffer (F-27). Parity doc records this as an assumption awaiting EMS confirmation | **Partially implemented** (pending the EMS decision on office legs). *Batch 4A: the buffer is now reserved before the first or only visit (Q3, an assumption pending EMS), and fixed visits need their travel gap at booking (F-50). Still Partial: recorded visits lose their leg after edit, cancellation or reassignment (F-46, 4C) (§14). Sub-batch 4C: recorded visits keep their travel through edit, cancellation and reassignment (F-46 resolved locally). **Proposed, awaiting approval: Fully implemented**, with limitation L1 documented (§14)*. *Sub-batch 4C.1 closed L1 (migration 10). **Approved on 27 Dec 2026: Fully implemented (verified locally)**, with the legacy limitations LG1 and LG2 retained (§14)* |
+| **B016** Field-visit travel buffers | Reserve travel time around field visits | One configured travel leg between visits at different sites, before the destination. It avoids lunch, Outlook and exceptions, is skipped for same-site pairs and counts toward the daily limit. Persisted on acceptance | `planningTravel.js`, `smartSchedule.js`, `scheduleWorkflow.js`, `calendarEvents.js` | CI: `smartSchedule.test.js`, `calendarEvents.test.js`, `planning.test.js`. DB-gated: travel persistence | Tracker: two test visits (20- and 30-minute buffers) with a real Outlook busy event; persisted after refresh | No office-to-first-site or return leg, so a single visit gets no buffer (F-27). Parity doc records this as an assumption awaiting EMS confirmation | **Partially implemented** (pending the EMS decision on office legs). *Batch 4A: the buffer is now reserved before the first or only visit (Q3, an assumption pending EMS), and fixed visits need their travel gap at booking (F-50). Still Partial: recorded visits lose their leg after edit, cancellation or reassignment (F-46, 4C) (§14). Sub-batch 4C: recorded visits keep their travel through edit, cancellation and reassignment (F-46 resolved locally). **Proposed, awaiting approval: Fully implemented**, with limitation L1 documented (§14)*. *Sub-batch 4C.1 closed L1 (migration 10). **Approved on 27 Dec 2026: Fully implemented (verified locally)**, with the legacy limitations LG1 and LG2 retained (§14)*. *F-56, resolved locally on 29 Dec 2026: a leg that something now overlaps stays reserved and named, instead of being released (§14)* |
 | **B017** Flexible focus periods | Focus-marked duties go into preferred focus periods first and fall back with an explanation | As required. The fallback reason is shown on the proposal | `smartSchedule.js`, `scheduleSegments.js`, `SchedulePreferencesDialog.jsx` | CI: `smartSchedule.test.js` (prefer focus, fallback message, split across focus) | Tracker; parity doc (live AI focus suggestion approved) | The fallback is decided per day, so in weekly mode an ordinary Monday slot beats a free Tuesday focus slot (F-32). This matches the prototype | **Fully implemented** |
 | **B018** Task splitting across slots | An opted-in flexible duty may span several slots, each at least the minimum segment length | Opt-in only. Never applies to field visits or fixed duties. All effort is placed or none is. Segment edits keep the sibling segments together | `scheduleSegments.js`, `smartSchedule.js`, `draftReview.js` | CI: 4 `smartSchedule.test.js` cases, `draftReview.test.js`, `calendarEvents.test.js`. DB-gated: multi-segment persistence. Probe fuzz: no segment-minimum or opt-in violations | Tracker: live 180-minute duty persisted as three segments | A minimum segment above half the effort can never split, yet the form accepts it (F-34) | **Fully implemented** |
 | **B019** Unfinished task carry-over | Unfinished effort returns to the backlog under the same duty | Officers confirm actual effort per block. The remainder (required − completed − future − awaiting) goes back to the backlog, clamped at zero. Fixed and field work need manager review | `dutyProgress.js`, `scheduleWorkflow.js`, `dutyStore.js`, `DutyProgress.jsx` | CI: `effortBalance` unit test, carry-over keeps SLA cut-offs. DB-gated: full SQL flow (passes in this audit's isolated run) | Tracker: live 60-of-180-minute carry-over completed across days | Recording progress frees the block's capacity (F-01, *fixed in Batch 2*). Progress can be recorded before a block starts (F-35). The correction workflow is future scope | **Fully implemented** (the capacity side effect is tracked under F-01). *Batch 2: carry-over regression tests still pass, so the classification stands* |
@@ -98,7 +98,7 @@ A feature counts only if a user can complete it end to end in the React/Express 
 
 | ID | Feature | What exists | Main files | Tests | Status |
 |---|---|---|---|---|---|
-| A001 | Quick task capture | Managers have a full duty-creation form (Assign Duty). There is no quick, one-line or officer self-capture | `AssignDutyDialog.jsx`, `duties.js`, `app.js` | Duty validation only | **Partially implemented** |
+| A001 | Quick task capture | Managers have a full duty-creation form (Assign Duty). There is no quick, one-line or officer self-capture. *(Phase 5A, 29 Dec 2026: officers add their own flexible tasks from My Plan, standalone or as a breakdown of one of their own cases, under the approved design option A. See §15)* | `AssignDutyDialog.jsx`, `duties.js`, `app.js`. *Phase 5A: `AddTaskDialog.jsx`, `TaskCasePicker.jsx`, `ownTasks.js`, `dutyStore.js`* | Duty validation only. *Phase 5A: `quickTaskCapture.test.js` (PostgreSQL), `quickTaskCapture.test.jsx`* | **Partially implemented** *(Phase 5A: **implemented, pending final verification**. The backend CI-equivalent rerun passed on 30 Dec 2026; F-57 was fixed locally the same day (§15.7), and the live check in the running app, F-57 included, was completed that evening (§15.8). **Approved on 30 Dec 2026: Fully implemented for the approved design**)* |
 | A002 | Natural-language task intake | Prototype only (`parseNaturalTask`, `prototype/js/ai.js:314`) | none | none | **Missing** |
 | A003 | Email-to-task extraction | A real end-to-end path: Outlook → Power Automate → To Do → Graph → browser extraction → server source verification → manager approval → backlog. Deliberately gated: only the **7 approved synthetic fixtures** can become duties. A real email shows extraction for display but cannot be imported | `taskEmail.js`, `MicrosoftTaskDetails.jsx`, `EmailPlanningReview.jsx`, `server/src/emailPlanning.js`, `dutyStore.js` | `taskEmail.test.js` (8), `emailPlanning.test.js` (client, 3), server source reader. DB-gated end-to-end test | **Partially implemented** (by design, for synthetic-data compliance) |
 | A004 | Voice note to task draft | No code path | none | none | **Missing** |
@@ -107,7 +107,7 @@ A feature counts only if a user can complete it end to end in the React/Express 
 | A007 | Duplicate issue detection | Deterministic matching (normalises Blk and Block, floors, asset synonyms) plus optional Groq comparison. Server-computed review token and justification. Manager re-check at approval. Persistent review history (migration 8). Verified live with two synthetic emails. **Runs only on the email-import path.** Manager-created duties are never checked (F-15). Measurable false negatives (F-13, F-14) | `duplicateIssues.js`, `dutyStore.js`, `planningAdvisor.js`, `EmailPlanningReview.jsx`, `duplicateReview.js` | `duplicateIssues.test.js` (3). DB-gated flow | **Partially implemented** |
 | A008 | Smart categories and tags | Categories exist but are chosen manually. AI category suggestion works for synthetic fixtures only. **There are no tags** | `duties.js`, `emailTaskAi.js`, `EmailTaskAdvice.jsx` | AI category validated against the allowed list | **Partially implemented** |
 | A009 | Priority explanations | Recorded priority factors and a generic ordering explanation. A per-task explanation exists only for synthetic fixtures | `smartSchedule.js`, `planningAdvisor.js`, `emailTaskAi.js`, `PlanningAdvice.jsx` | Validation tests only | **Partially implemented** |
-| A010 | Task breakdown into steps | AI-suggested steps for synthetic fixtures, flattened into the description text. Not persisted as trackable steps | `emailTaskAi.js`, `emailPlanning.js` (client), `EmailTaskAdvice.jsx` | Validation and prefill tests | **Partially implemented** |
+| A010 | Task breakdown into steps | AI-suggested steps for synthetic fixtures, flattened into the description text. Not persisted as trackable steps. *(Phase 5A contributes a **manual** case breakdown: an officer saves several independent, trackable tasks for one of their own cases in one step. No AI suggests them, and steps of a single task are still not tracked. See §15)* | `emailTaskAi.js`, `emailPlanning.js` (client), `EmailTaskAdvice.jsx` | Validation and prefill tests | **Partially implemented** |
 
 **Documentation gap:** the tracker covers only A007. Add a Category A section with per-ID status so the supplementary scope is not over-read.
 
@@ -293,7 +293,8 @@ The **Live** column records only what the repository documents as live-verified 
 | F-45 | Medium | *(Recorded in Batch 2.)* Manager fixed bookings are not checked against the officer's daily workload limit. `verifyBooking` checks overlaps and Outlook only. The planner then schedules nothing more on that day and shows the over-limit warning, but committed time can still exceed the limit. **Resolved locally in Phase 3D.2 Batch 4A (§14): policy Q1 is to block, so a booking that would take the day over the limit, counting recorded work and travel, is refused with 409 `daily_limit`. GitHub Actions not yet run** | `server/src/dutyStore.js:174-182` | Policy question for EMS (block, warn, or allow with a logged override). Do not invent a rule. At minimum, warn the manager |
 | F-46 | Low | *(Recorded in Batch 2, from code reading; not reproduced.)* Travel legs are not historical. They are held only by active entries, so after a field visit with recorded progress is edited, cancelled or reassigned, its travel leg stops counting toward that day's workload. The visit's own time still counts. The planner could re-plan up to the leg's minutes on that day. *(Reproduced in four variants and raised to Medium in the Batch 4 gap analysis.)* **Resolved locally in Phase 3D.2 Sub-batch 4C (§14): when a manager's change takes a recorded field visit out of the plan, the visit and its travel are kept in that change's history row for the officer who recorded it, and every planning path counts and protects them. A recorded flexible visit still in the plan keeps its stored travel. A recorded booking still in the plan follows the live rules until it is changed (limitation L1). GitHub Actions not yet run** | `server/src/scheduleWorkflow.js:27-40` (`holds ON e.active`), `dutyStore.js:525` | Keep the legs of recorded visits, or record travel minutes with progress |
 | F-47 | Low | *(Recorded in Batch 2.)* The review dialog does not separate recorded block time. *Protected workload* now includes it, while *Confirmed complete in this period* shows confirmed effort, which can be smaller (for example 120 of 240). The calendar does show the block ("Completed block" / "Unfinished block", "X of Y min confirmed"), so it is not an invisible restriction | `ScheduleDraftDialog.jsx:127-150` | Minimal improvement (not implemented): a `summary.recordedMinutes` field and one *Capacity and workload* row, "Recorded blocks kept in the limit", with a one-line hint. *Resolved locally in Sub-batch 4D (§14): recorded time, actual effort and travel are shown per day, with a short explanation; approved on 27 Dec 2026* |
-| F-56 | Medium | *(Recorded in Sub-batch 4E.1; pre-existing.)* When an Outlook meeting overlaps part of the travel before a booking, `travelLayout` cannot fit the leg, so it reports a protected conflict (the draft names it). The rest of that travel is then treated as free: generation can place work in it, and the workload counts it as 0 (probe: a task placed at 09:30–10:00 inside a 45-minute leg; committed 75 instead of 105) | `planningTravel.js` (`travelLayout`), `smartSchedule.js`, `planningWorkload.js` | Keep a conflicting leg reserved as travel while still naming the conflict, in every path that uses `travelLayout`. This is an engine change, so it needs approval. Affects B014 and B016 under an Outlook conflict |
+| F-56 | Medium | *(Recorded in Sub-batch 4E.1; pre-existing.)* When an Outlook meeting overlaps part of the travel before a booking, `travelLayout` cannot fit the leg, so it reports a protected conflict (the draft names it). The rest of that travel is then treated as free: generation can place work in it, and the workload counts it as 0 (probe: a task placed at 09:30–10:00 inside a 45-minute leg; committed 75 instead of 105) | `planningTravel.js` (`travelLayout`), `smartSchedule.js`, `planningWorkload.js` | Keep a conflicting leg reserved as travel while still naming the conflict, in every path that uses `travelLayout`. This is an engine change, so it needs approval. Affects B014 and B016 under an Outlook conflict. ***Resolved on 29 Dec 2026*** (§14, F-56): the leg stays reserved and named in every path, and shortened travel is named as short; verified locally and in the live E13 repeat (user-reported) |
+| F-57 | Low | **Resolved locally (30 Dec 2026, option (a), §15.7); live check A12c passed the same day (§15.8).** *(Found in the Phase 5A follow-up, 30 Dec 2026, where A001 meets the existing manager edit.)* When a manager changes **only the case link** of a duty, the manager's update saves the new case with no history row and no revision change. For a task an officer added, nothing then shows that a manager changed it. The officer keeps Edit task and Delete task, and can replace or remove the manager's link. Probe: a manager linked an officer's task to a colleague's case; the officer then relinked it to their own case (200). The officer cannot see a colleague's case, so the ordinary edit form leaves such a link alone; only an explicit change of case replaces it. The manager's case-only change is also missing from the duty's history | `server/src/dutyStore.js` (the case-only branch of the manager `update`; `ownTask`) | *Approved: (a), as a narrow exception to the Category B freeze.* A case-only change to a duty with no recorded work is now recorded in the duty history under a new revision (`source: case_link`, the case before and after), in the same transaction. The plan, its stored travel, the workload and progress stay as they were. Once work is recorded, the change is saved unrecorded, as before: a documented residual, since recorded work already ends the officer's rights. A plain revision change, as first proposed, would have broken recorded progress, the rebooking review and stored travel. See §15.7 |
 | — | Low | Other quality items:<ul><li>`app.js` (931 lines) and `TeamCalendar.jsx` (591 lines) are large, with a few unused exports.</li><li>Field-visit placement scans minute by minute inside the locked transaction: 40 visits took about 1 s.</li><li>Second-precision fixed appointments can produce suggestions that `PUT` rejects.</li><li>The client duplicates the server's fixture-id rule for field visits.</li><li>The client calendar ignores Outlook `showAs='unknown'`, which the server treats as busy. *(F-53, resolved locally in Batch 4B.)*</li><li>AI failures are cached for 45 s, so an immediate *Try again* repeats the failure.</li><li>`ai_fixture CHECK IN ('corridor','report')` puts synthetic fixture names in the production schema. It is gated to `import.meta.env.DEV` in the UI and to an exact match on the server, so nothing leaks into normal workflows.</li></ul> | see §5.1 `quality/` probes | Address opportunistically |
 
 **Hardcoded synthetic values:** confirmed safe. Fixture offers in the duty form require `import.meta.env.DEV`. The server accepts `aiFixture` only on an exact title, description and category match. The email AI is digest-gated. No demo data appears in normal workflows.
@@ -349,7 +350,7 @@ Each item needs your approval before implementation (Phase 3D.2). Effort estimat
 | Security and authorisation | **Ready** | No Critical or High security defects. The synthetic gate is server-side. Tests exist but do not run in CI (F-08) *(Batch 1 wired the DB suites into CI; Batch 3 added email-import route tests; other `/planning` route tests remain open)* |
 | Database migrations | **Ready** (isolated DB) | Fresh, upgrade, rollback and guard all pass. Railway migration is pending a team decision |
 | Email-to-Smart Planning integration | **Demo-ready for the synthetic pilot** | F-03 (no general rejection) and F-12 (HTML eligibility drift) should be fixed before a live manager demonstration *(Batch 3: F-03 resolved locally; F-12 remains, and a live Microsoft manager sign-in is still unverified)* |
-| Category A claims | **Restate the scope** | Present A003, A007, A008, A009 and A010 as pilot-scope and Partial, and A002, A004, A005 and A006 as not implemented |
+| Category A claims | **Restate the scope** | Present A003, A007, A008, A009 and A010 as pilot-scope and Partial, and A002, A004, A005 and A006 as not implemented. *(Phase 5A: A001 is implemented and its live check was completed on 30 Dec 2026 (§15.8); approved as Fully implemented for the approved design on 30 Dec 2026. A010 stays Partial)* |
 | UI and accessibility | **Good in the light theme** | Focus restoration and the linked-case display are the visible gaps. The dark theme needs tokens |
 | Test evidence | **Needs work** | Fix F-02 so the documented "142 passing" is reproducible and runs in CI |
 | Documentation accuracy | **Needs a pass** | The tracker overstates B011, B012, B016, B020 and A007, and the README is outdated |
@@ -2186,6 +2187,8 @@ Run by the user in their own browser, against the local API on `syncai_live`. No
 - the manager side is verified locally only;
 - F-56 stays open as a documented limitation unless the user asks for it to be fixed.
 
+**Approved on 29 Dec 2026** by the user: Sub-batches 4E and 4E.1, these live results and the UI fixes below. B014 is **Fully implemented for the verified personal Microsoft account workflow**. All ten Category B features are recorded as functionally implemented, with the documented limitations and deployment blockers retained. Not verified, and not to be presented as verified: the school or EMS Microsoft tenant, and a live Microsoft manager sign-in. The user then asked for F-56 to be investigated before A001 (below).
+
 ### My Plan UI fixes: overlap pill and dark theme (F-26), 29 Dec 2026
 
 Requested by the user during the live check: "the ui for e13 needs to be improved the +1 is jumping", and the dark-mode My Plan issue (F-26). There is no server change, no migration, and no change to teammates' files.
@@ -2241,13 +2244,700 @@ Requested by the user during the live check: "the ui for e13 needs to be improve
 
 **Changed files:** `client/src/features/planning/planning.css`, `client/src/components/MicrosoftToDo.css`, `client/src/features/planning/planningTheme.test.js` (new).
 
+### F-56: travel kept reserved when something overlaps it, 29 Dec 2026
+
+Requested by the user before A001: investigate why live step E13 showed 70 minutes where 90 were expected, keep the approved time-based accounting, count no interval twice, and never remove, shorten or recalculate away accepted travel because an Outlook meeting conflicts with it. No migration, no new Microsoft permission and no client change.
+
+**The E13 intervals** (Thursday 7 Jan 2027, Singapore time)
+
+| Interval | Time | Minutes |
+|---|---|---|
+| Booking *SYNCAI-TEST 4E.1 Pump room booking* | 10:00–11:00 | 60 |
+| The travel the rules require before it | 09:30–10:00 | 30 |
+| Meeting F (Outlook, busy) | 09:40–09:50 | 10, inside the travel |
+| Their union, as the approved model counts it | 09:30–11:00 | **90** |
+| What My Plan showed | the booking and the meeting | **70** |
+
+**Root cause: a genuine defect.** `travelLayout` laid out a protected visit's leg only when all of it was confirmed free. Meeting F made part of it busy, so the leg failed. The conflict was named, which is correct, but nothing was reserved. What remained was the booking and the meeting, 60 + 10 = 70. The 20 minutes of travel either side of the meeting (09:30–09:40 and 09:50–10:00) became free time.
+
+| Candidate cause | Finding |
+|---|---|
+| Travel incorrectly removed or shortened | **Yes, the cause.** The whole leg was dropped, not shortened |
+| Intentional interval-union accounting | No. The union of the three intervals is 90 |
+| Different travel calculations for the workload and the calendar | **Yes, as a consequence.** The calendar's card is laid out from SyncAI data only, so it still showed 09:30–10:00. The workload used the Outlook-aware layout, which dropped it |
+| Another inconsistency in the accepted booking's snapshot | Not with Outlook: progress captures travel from SyncAI data only. But the same drop happened there under a SyncAI conflict: a booking recorded while an absence overlapped its travel captured none |
+
+The probe `.cache/phase-3d2-f56/probes/e13-intervals.mjs` showed the other effects before the fix:
+- remaining capacity and free time were 410 minutes instead of 390;
+- generation placed a 10-minute task at 09:30–09:40, inside the travel;
+- an edit or a manager's booking could use that time;
+- the daily-limit check counted 20 minutes too few.
+
+Accepted planned blocks were not affected: their stored travel is a commitment, and it stayed counted (now tested).
+
+**Fix: one place, `travelLayout` in `planningTravel.js`, which every path uses.** When the leg before a booking or accepted visit no longer fits, it stays reserved, and the conflict is still named:
+- it keeps its full length when an Outlook meeting, lunch, an absence or other work overlaps it;
+- as before, nothing is reserved outside working hours. A leg that would start before them is reserved from their start, and a visit that starts after them gets none;
+- like every leg, it begins after the previous visit ends;
+- the planner adds only the minutes no other commitment already holds, so a meeting inside the leg counts once;
+- other work in the leg is refused by generation, edits, acceptance and the manager booking check.
+
+A proposed visit is unchanged: its own travel still has to fit. The paths now in agreement are:
+- My Plan's workload (`GET /planning/availability`);
+- drafts (generation, edits and acceptance);
+- the named conflicts and the daily-limit check;
+- the manager booking check;
+- the calendar's booking travel;
+- progress capture (4C.1).
+
+**E13 after the fix** (probe and PostgreSQL subtest)
+- **Workload:** committed 90 (booked 60 and travel 30; the meeting lies inside the travel); remaining 390; free 390. All the same as the day without the meeting.
+- **Travel:** the calendar card and the counted leg are both 09:30–10:00.
+- **Conflict:** named once: "There isn’t enough free working time for the 30-minute travel buffer before … Ask your manager to move or reassign …".
+- **Planning:** no work is placed in the travel.
+
+**What changes for other conflicts** (the warnings are the same in every case)
+
+| Case | Travel before | Travel after |
+|---|---|---|
+| An Outlook meeting inside or over a booking's travel | 0 | The whole leg, counted once |
+| An absence, lunch or other work over it | 0, and progress captured none | The whole leg, which progress captures |
+| A leg that would start before working hours (a visit at 08:45 with 30 minutes) | 0 | The part inside working hours (08:30–08:45) |
+| A visit at the start of working hours | 0 | 0 (unchanged) |
+| Two visits closer together than their travel | 0 | The time between them |
+
+The draft dialog's *Additional field-visit travel* adds the legs' durations, so on the E13 day it reads 30 min, as it does without the meeting. It is a duration, not a workload figure.
+
+**Two existing tests changed.** Both are the user's own, and both change expected values for the new behaviour; no assertion was weakened:
+- **`planningBooking.test.js`, 4C `travelBefore`.** An absence over the travel now keeps the 45-minute leg instead of nothing. Added: a visit at 08:30 keeps none.
+- **`duties.test.js`, 4C.1 (officer `q6`).** Recorded during an absence, the visit now captures and keeps its 30-minute leg (committed 90, not 60). The check that travel never reserved is never created later moves to a new officer, `q6n`: working hours start at 09:00 when the work is recorded, then return to 08:30. Still none, and 60.
+
+**New tests**
+- **`server/test/planningTravelConflicts.test.js` (7 tests):**
+  - E13 exactly;
+  - partial and complete overlaps: the start, the end, the whole leg, two meetings, and a wider meeting into the booking (105, with 15 Outlook minutes);
+  - generation, edits, acceptance and capacity: exactly the remaining minutes can be placed, and one more cannot;
+  - an accepted block's stored travel, proposed workload and a proposed visit's own travel;
+  - recorded travel (in the plan and taken out of it) under a later meeting, and capture during a conflict;
+  - a manager's booking in the rest of the leg (refused), and the daily limit at 150 and 149;
+  - the working-hours and previous-visit bounds.
+- **`duties.test.js`: a new PostgreSQL subtest** for the My Plan path: the workload endpoint, the calendar's `bookingTravel`, generation, the warning, a refused drag and acceptance.
+
+**Verification (actual results, all local).** Evidence is in `.cache/phase-3d2-f56/`.
+
+| Check | Result | Evidence |
+|---|---|---|
+| E13 probe | Before: 70, a task placed at 09:30, remaining 410. After: 90, nothing placed, remaining 390 | `probes/e13-before.out`, `probes/e13-after.out` |
+| The new pure tests against the committed engine | 0/7 pass (reproduction) | `mutants/mutants.log` |
+| Their mutations | 5/5 caught: a full leg outside working hours, no previous-visit bound, a meeting counted twice, the conflict not named, work allowed in the leg | `mutants/mutants.log` |
+| PostgreSQL duties suite, before the fix | 50/53. The new subtest fails with the live figures (booked 60, travel 0, Outlook 10, committed 70, remaining 80, free 410), the updated 4C.1 subtest fails too, and so does their parent | `logs/duties-before-fix.log` |
+| PostgreSQL duties suite, after the fix | 53/53 | `logs/duties-run2.log` |
+| Default run, no database | 189 tests: 185 pass, 0 fail, 4 skipped | `logs/default-run.log` |
+| **Local CI-equivalent run.** CI variables, and a separate fresh PostgreSQL 16 container on `127.0.0.1:55433`, removed afterwards. The live-check container was not touched | **285/285 pass, 0 skipped** (4E.1's 277, plus 7 tests and 1 PostgreSQL subtest). No connection string or password appears in the log | `logs/ci-equivalent-run.log` |
+| Server lint | Exit 0. The same 8 pre-existing warnings, none in a changed file | `logs/server-lint.log` |
+| Full frontend (no client change). Three runs, with Android Studio and an emulator running | <ol><li>286/287: an `AssignDutyDialog.test.jsx` timeout at 5.2 s (that file alone: 5/5).</li><li>286/287: a teammate `caseCrud.test.jsx` timeout.</li><li>287/287.</li></ol>Timeouts were not changed | `logs/client-full.log`, `logs/client-full-run2.log`, `logs/client-full-run3.log`, `logs/client-assignduty-alone.log` |
+| Client lint | Exit 0, 19 warnings (unchanged) | `logs/client-lint.log` |
+| Build | Passes, sizes unchanged (planning CSS 47.00 kB, TeamCalendar JS 444.75 kB) | `logs/client-build.log` |
+
+**Live retest needed (E13 only).** The fix changes what My Plan shows with live Outlook. The live API has to be restarted to load it.
+1. Re-create Meeting F (Thu 7 Jan 2027, 09:40–09:50, busy) and refresh Outlook. Expected:
+   - Thursday reads 1h 30m (live it read 1h 10m);
+   - the travel card and the booking are marked;
+   - "1 scheduling conflict with your availability. Nothing has been moved."
+2. Delete F and refresh. Expected: 1h 30m and no warning.
+
+The container `syncai-batch4e-pg` stays until then.
+
+**Live E13 repeat, 29 Dec 2026: passed (user-reported).**
+- **The run:** the user restarted the guarded live API (process 55124 on port 3000, launcher `live-api.mjs`, database `127.0.0.1:55432/syncai_live`; Groq, email intake and WhatsApp off), with the corrected code including the shortfall wording.
+- **Reported by the user:**
+  - with Meeting F, Thursday read 1h 30m;
+  - the booking and its travel were protected and marked;
+  - the conflict was named;
+  - nothing was moved;
+  - after F was deleted, the warning cleared and Thursday still read 1h 30m.
+- **Evidence:** the user checked every item and reported it; no screenshots were kept.
+- **Server-side check:** the booking is still Thu 7 Jan 2027 10:00–11:00 at revision 1, last changed at 18:20 before the restart. `syncai_live` has no history row since the restart.
+
+**Classification.** B014 and B016 stay Fully implemented. **F-56 is resolved, verified locally and in the live E13 repeat** (the personal Microsoft account workflow; the repeat was confirmed by the user, without screenshots). Category B is frozen from here at the user's instruction.
+
+**Cleanup status** *(removed on 30 Dec 2026, after the user stopped the live API; see §15.6)*
+- **Not removed yet.** When this check ended, the live API (process 55052) still held port 3000, and E13 needs repeating. After the repeat, the restarted live API (process 55124) still held port 3000, so removal waits until the user stops it.
+- **Identity, confirmed:**
+  - container `syncai-batch4e-pg` (`46409e5ef5f7`), `postgres:16-alpine`, on `127.0.0.1:55432`;
+  - databases `syncai_live` and `syncai_test`;
+  - one anonymous volume, `7a1b70a0f939…`.
+- **Nothing else depends on it:**
+  - `server/.env` points at the shared Railway database, which was not contacted;
+  - the old pilot server's `.cache/syncai-local/local.env` uses `127.0.0.1:56432/syncai_local`;
+  - no other script names port 55432.
+- **Volumes:** the two anonymous volumes this check's own test containers left were removed. 30 older dangling volumes from earlier sessions were left.
+
+**Changed files**
+
+| File | Change |
+|---|---|
+| `server/src/planningTravel.js` | The fix |
+| `server/test/planningTravelConflicts.test.js` | New |
+| `server/test/planningBooking.test.js` | One test updated |
+| `server/test/duties.test.js` | One subtest updated, one added |
+
+**Follow-up on approval: shortened travel is named as short (29 Dec 2026).** The user approved the correction, subject to the live E13 repeat, and asked that travel limited by working hours or a preceding visit still produce an explicit insufficient-travel conflict, so a shortened reservation is never treated as the full travel.
+- **Already true:** the conflict was raised in both cases. Proposed work and new bookings were refused, as before:
+  - the planner leaves such a visit unscheduled;
+  - the booking check refuses it.
+- **Missing:** the warning did not say how much travel was reserved or why, so a 15-minute leg before a visit needing 30 read the same as an Outlook overlap.
+- **Change:** `travelLayout` gives each such conflict the minutes it could reserve and what limited it, working hours or the previous visit. `commitmentConflicts` then names the shortfall:
+  - "Only 15 of the 30 minutes of travel needed before … fall within your working hours.";
+  - "None of the 30 minutes … fall within your working hours.";
+  - "Only 10 of the 30 minutes … fit after the previous field visit ends.";
+  - the manager's version reads "the officer’s working hours".
+- **Unchanged:**
+  - a full-length leg that something overlaps, as in E13, keeps the existing warning;
+  - the workload, the layout and every refusal are unchanged;
+  - a stored shorter leg is still not taken as enough.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Boundary test in `planningTravelConflicts.test.js` | Extended: the three messages, the manager's wording, a stored 15-minute leg, the booking check's refusal and the planner leaving the visit unscheduled | — |
+| Two of the user's tests | Message updated to the explicit wording: `planningBooking.test.js` (none of 30) and `duties.test.js` (*Valve follow-up*, only 30 of 45). No assertion was weakened | — |
+| Planning unit tests | 68/68 | — |
+| 4 mutations, through the same redirect | 4/4 caught: the shortfall not explained, a short leg claimed as full, the wrong limit named, a short leg not flagged | `mutants-short/mutants.log` |
+| Local CI-equivalent run on a new fresh container on `127.0.0.1:55433`, removed afterwards with its volume | **285/285, 0 skipped**, no connection string in the log | `logs/ci-equivalent-shortfall.log` |
+| Default run | 189 tests: 185 pass, 4 skipped | `logs/default-shortfall.log` |
+| Server lint | Exit 0, the same 8 warnings | `logs/server-lint-shortfall.log` |
+
+The client is unchanged, as it shows the message it is given. Added to the changed files: `server/src/planningBooking.js` (the wording).
+
 ### Additional findings recorded for later review (not in Batches 1–4E.1)
 
 - **A007 location normalisation.** "Blk 12" vs "Block 012" and "Blk 120A" vs "Block 120 A" are hard-excluded (F-13). Asset matching uses exact sets (F-14).
 - **Synthetic-data restrictions.** Email AI and import accept only the 7 approved fixtures. Duty AI accepts only the approved duty fixtures. Real EMS data needs EMS approval.
 - **Live manager login.** A separate live Microsoft manager sign-in is still unverified.
-- **Bundle size.** The planning bundle is 1,073 kB (280 kB gzip), and `index-*.js` is 769 kB. *(After Batch 4B: 1,081 kB (283 kB gzip) and 773 kB. Unchanged after Sub-batches 4C and 4C.1. After Sub-batch 4D: the planning chunk is unchanged, and the TeamCalendar chunk grows from 433.91 to 443.50 kB. After Sub-batch 4E: the TeamCalendar chunk is 444.22 kB, and the planning chunk is 1,081.01 kB.)*
-- **Teammate tests and lint.** The Case Action Centre frontend failures in `caseCrud.test.jsx` and the 17 Case Action Centre lint warnings are teammate-owned. The failures vary with load: 10/10 in isolation in Phase 3D.1, 2 failing in the Batch 1 full run, 3 failing in the Batch 2 full run (2 when run alone), and 2 failing in the final Batch 3 full run (6 in an earlier one; 2 when run alone). Both Batch 4A full runs had no failures. In Batch 4B: no failures in the first full run, then 3, 3 and 2 failing on a heavily loaded machine (2 when run alone, in two runs). In Sub-batch 4C: 1 failing in the full run and 1 when run alone, with Android Studio and an emulator running. In Sub-batch 4C.1: 2 failing in the full run (`caseCrud` and `createCase` timeouts), and 1 (`caseCrud`) when run alone, again with Android Studio and an emulator running. In Sub-batch 4D: 2 failing in the full run and the same 2 when run alone (`caseCrud` timeouts at 5.08–5.36 s), with Android Studio and an emulator running. In Sub-batch 4E: the same 2 failed in the full run (`caseCrud` timeouts at about 5.04 s); they were not run alone. The causes are 5-second timeouts and a jsdom `NodeFilter is not defined` error.
+- **Bundle size.** The planning bundle is 1,073 kB (280 kB gzip), and `index-*.js` is 769 kB. *(After Batch 4B: 1,081 kB (283 kB gzip) and 773 kB. Unchanged after Sub-batches 4C and 4C.1. After Sub-batch 4D: the planning chunk is unchanged, and the TeamCalendar chunk grows from 433.91 to 443.50 kB. After Sub-batch 4E: the TeamCalendar chunk is 444.22 kB, and the planning chunk is 1,081.01 kB. After Phase 5A (A001): the TeamCalendar chunk is 479.67 kB (130.78 kB gzip), and the planning chunk is 1,081.06 kB. After the 30 Dec follow-up: 479.93 kB (130.89 kB gzip), with the planning chunk unchanged.)*
+- **Teammate tests and lint.** The Case Action Centre frontend failures in `caseCrud.test.jsx` and the 17 Case Action Centre lint warnings are teammate-owned. The failures vary with load: 10/10 in isolation in Phase 3D.1, 2 failing in the Batch 1 full run, 3 failing in the Batch 2 full run (2 when run alone), and 2 failing in the final Batch 3 full run (6 in an earlier one; 2 when run alone). Both Batch 4A full runs had no failures. In Batch 4B: no failures in the first full run, then 3, 3 and 2 failing on a heavily loaded machine (2 when run alone, in two runs). In Sub-batch 4C: 1 failing in the full run and 1 when run alone, with Android Studio and an emulator running. In Sub-batch 4C.1: 2 failing in the full run (`caseCrud` and `createCase` timeouts), and 1 (`caseCrud`) when run alone, again with Android Studio and an emulator running. In Sub-batch 4D: 2 failing in the full run and the same 2 when run alone (`caseCrud` timeouts at 5.08–5.36 s), with Android Studio and an emulator running. In Sub-batch 4E: the same 2 failed in the full run (`caseCrud` timeouts at about 5.04 s); they were not run alone. In the F-56 check: 1 `caseCrud` timeout in one of three full runs, with Android Studio and an emulator running. In Phase 5A (A001): 1 `caseCrud` timeout in the first full run; the next two full runs on a heavily loaded machine (Android Studio and an emulator) had 6 and 20 timeouts spread across planning, email-review and team tests, none importing an A001 file; all eight affected files pass together on their own (63/63), the whole suite passes with four workers (301/301), and the final default full run passes 301/301. In the 30 Dec follow-up, the default full run passed 302/302 with Android Studio and an emulator running. The causes are 5-second timeouts and a jsdom `NodeFilter is not defined` error.
 - **Railway migration.** The shared database still needs migrations 7, 8 and 10, after a backup, coordinated with the team and with explicit approval (F-30). The 7/8 number collision with `origin/feature/whatsapp-webhook` is a **mandatory pre-merge and deployment blocker** (F-55): the team must agree the ordering and applied history before merging or deploying.
 - **Booking travel in accepted weeks (seen during 4D).** The travel before an unrecorded booking counts toward the day but is drawn as a card only while a draft is open (4A's presentation). The 4D tooltip and breakdown include it. Drawing it in accepted weeks would need the calendar listing to return those legs. *(Resolved locally in Sub-batch 4E.1: `bookingTravel`.)*
 - **Outlook message at 390 px (seen during 4D, predates it).** "Outlook data is incomplete for this period. Availability is unknown." runs past the right edge of a 390 px screen (`unknown-mobile.png`). A multiline message bar would fix it. *(Fixed in Sub-batch 4E (R8): the message column is now `minmax(0, 1fr)`, so the text wraps inside 390 px.)*
+
+---
+
+## 15. Phase 5A: A001 Quick Task Capture (Category A), 29 Dec 2026
+
+**Approval and scope.** The user approved design option A: officers add their own flexible tasks straight to their Unscheduled Tasks, with no manager approval queue. Managers keep visibility and their existing edit and cancellation rights. This is an approved product design decision for the current implementation, **not a confirmed EMS business policy**. The user added a further requirement: a case-linked mode and a manual case breakdown.
+
+Scope limits:
+- no migration, no new Microsoft permissions and no Railway contact;
+- no change to the Case Action Centre, teammate features, the prototype or the stashes;
+- Category B stays frozen, and F-55 stays a blocker;
+- nothing is committed.
+
+### 15.1 What was built
+
+The existing duty model is reused: an officer's task is a flexible duty assigned to themselves. There is no new task table and no second scheduling engine.
+
+| Part | What it does |
+|---|---|
+| **Add task** in the My Plan header (officers only) | Opens a compact dialog in Assign Duty's visual language.<ul><li>**Main fields:** title, category and estimated effort are required. Priority and deadline are optional, and description is free text.</li><li>**More options** (collapsed): appointment window, focus preference, splitting with a minimum segment (office work), field visit with travel buffer and location, and remarks.</li><li>Effort starts at 60 minutes, the same editable default as Assign Duty. No priority, deadline, SLA or EMS priority factor is ever filled in for the officer.</li></ul> |
+| **Two modes** | *Standalone task*, or *Linked to case*.<ul><li>The case picker searches the officer's own open cases (number, title and stage), read from the existing Case Action Centre list. Closed cases are left out.</li><li>In case mode, **Add another task for this case** adds drafts, up to 10. The dialog shows "N tasks · X estimated in total", and all of them are saved in one transaction.</li></ul> |
+| **Where tasks appear** | The officer's Unscheduled Tasks, immediately.<ul><li>Each item shows "Case TEST-W1" and "Added by you".</li><li>A **Case** filter appears in the backlog when tasks have linked cases.</li><li>Task details show the linked case, and a badge reads "Added by you" (officer) or "Added by officer" (manager).</li><li>Calendar cards are unchanged.</li></ul> |
+| **Scheduling** | The tasks are ordinary flexible duties for the planner: focus, deadlines, windows, travel, splitting, daily limits and bookings all apply. A new or edited task makes an open draft out of date. Nothing is scheduled or accepted automatically, and no Outlook, To Do or AI is needed. |
+| **Officer edit and delete** | **Edit task** and **Delete task** are offered only on the officer's own unscheduled task that has no recorded progress.<ul><li>A scheduled task must first go back through the existing **Return to Unscheduled Tasks**.</li><li>Deleting is the existing cancellation: the duty and its history stay, and a linked case is not changed.</li></ul> |
+| **Future AI prefill** | The dialog takes a `prefill` of editable drafts and keeps only the fields an officer may set. **No AI is called in Phase 5A.** There is no natural-language intake, voice, templates, recurrence or new duplicate detection. |
+
+**Server (no migration).**
+
+| Function or endpoint | What it does |
+|---|---|
+| `POST /planning/tasks` | Member-only. Takes `{ tasks, caseId }` with 1–10 tasks |
+| `PATCH /planning/tasks/:id` | Member-only. Takes the revision and either the changes or `cancel: true` |
+| `ownTaskInput` | An allowlist of the fields an officer may set. Any other field gives 400 `task_field_not_allowed` and saves nothing: officer, type, booked time, SLA, priority factors, Outlook, location sharing, rebooking approval or AI fixture. The existing duty rules then apply unchanged |
+| `ownTeam` | Reads the officer's active member account and membership under a share lock |
+| `verifyOwnCase` | Checks the case is on the officer's team, owned by them and not archived, under a share lock. Otherwise 404 `task_case_unavailable`; a closed case gives 409 `duty_case_closed` |
+| `createOwnTasks` | One transaction: membership → case → officer planning lock → one insert per task, through the same SQL as manager assignment (extracted unchanged as `insertDuty`). History records `source: officer_task` |
+| `changeOwnTask` | Membership → officer planning lock → the task row `FOR UPDATE`, then each check in turn:<ul><li>the task is the officer's own (below);</li><li>the revision is current;</li><li>the task is on the officer's current team and flexible;</li><li>no progress is recorded;</li><li>it is not in an accepted schedule.</li></ul>A changed case link is checked again |
+| Calendar listing | `addedByOfficer` (for anyone with full details) and `taskRevision`, which only the creator receives. *30 Dec 2026:* also `ownTask`, the creator's own state: `own`, `changed` or `other_team`. `taskRevision` is now given only while it is `own` (§15.6) |
+
+### 15.2 Ownership and permissions (decisions)
+
+- **Ownership comes from stored data only:** the authenticated user, the assignment's `assigned_by` (the creator, never updated) and its history. A task is the officer's own only while they created it for themselves **and no other person has changed it since**. A request's fields are never trusted for ownership.
+- **A manager's change ends the creator's rights.** After a manager edits, cancels or reassigns the task, the creator gets 403 `task_not_own`, or 404 once it is reassigned, and the new assignee gains no officer-route rights either.
+- **A team move ends them too.** An officer who moves team keeps no rights over a task left on the old team's plan.
+- *30 Dec 2026:* **exception found.** A manager's change of only the case link is not recorded, so it does not end the creator's rights (F-57, §15.6). *Fixed locally the same day: it is now recorded and ends them, unless work is recorded (§15.7).*
+- *30 Dec 2026:* **the officer is told why.** When a manager's change or a team move has ended their rights, the task details say so, in place of Edit task and Delete task (§15.6).
+- **Officers cannot:**
+  - assign work to anyone else;
+  - book fixed times;
+  - set an SLA or EMS priority factors;
+  - approve rebooking;
+  - touch manager-assigned duties through these routes;
+  - change recorded progress or an accepted schedule.
+- **Managers:**
+  - see the tasks in their own team's view with "Added by officer";
+  - keep their existing edit and cancel rights;
+  - cannot use the officer routes, which are member-only.
+- **Other teams and colleagues see nothing**, and there is no approval queue.
+- **Case linking grants nothing on the case.** It uses the Case Action Centre's existing member scope (owner, team and not archived), and the server checks it on every create and relink. Completing or deleting a task never changes the case. Deleting a case only unlinks its tasks, through the existing `ON DELETE SET NULL`. The Case Action Centre code was not changed.
+- **Each breakdown takes one case.** Mixing cases in one save isn't supported, and isn't needed for the manual breakdown.
+
+### 15.3 Verification (all local; GitHub Actions has not run)
+
+| Check | Result | Evidence (`.cache/phase-5a-a001/`) |
+|---|---|---|
+| A001 PostgreSQL suite on a guarded disposable Docker PostgreSQL (`127.0.0.1:55433`) | **13/13** (2 pure tests and 10 database subtests). See below for what it covers | `logs/a001-run2.log` |
+| 18 mutations of `dutyStore.js`, `duties.js` and `app.js`, run through a module redirect without editing the source | **18/18 caught.** Controls (unchanged copies) 13/13. The first round found gaps (store-level account checks, team move, route-level refusal), and the test was strengthened, not weakened | `mutants/logs-run1/summary.txt` (round 1), `mutants/mutants.log` (round 2) |
+| Local CI-equivalent run (all backend suites, database required) | **298/298, 0 skipped**, before the A001 test was strengthened. The rerun after it was **interrupted** when Docker Desktop stopped; it is outstanding | `logs/ci-equivalent-run1.log`, `logs/ci-equivalent-run2.log` (partial) |
+| Backend default run, no database | 192 tests: 187 pass, 0 fail, 5 skipped (the database suites) | `logs/default-run2.log` |
+| Server lint | Exit 0, the same 8 warnings, none in changed files | `logs/server-lint-2.log` |
+| Client A001 tests (`quickTaskCapture.test.jsx`) | **14/14**. See below for what it covers | `logs/client-a001-run7.log` |
+| Full frontend | **301/301** in the final default run. Earlier runs under heavy load are recorded in "Additional findings" | `logs/client-full-run1–4.log`, `logs/client-full-maxworkers4.log`, `logs/client-failed-files-alone.log` |
+| Client lint | Exit 0, the baseline 19 warnings. A new one in `AddTaskDialog.jsx` (a ref read while rendering) was fixed | `logs/client-lint-3.log` |
+| Production build | Passes. The TeamCalendar chunk is 479.67 kB | `logs/client-build-3.log` |
+| Screenshots | 56 PNGs (14 scenes, desktop and mobile, light and dark), synthetic data only, from an isolated Vite harness on `127.0.0.1:5307` | `screenshots/`, `harness/`, `capture.sh` |
+
+*The results with the final code and tests, from the 30 Dec 2026 follow-up, are in §15.6.*
+
+The A001 PostgreSQL suite covers:
+- creation without Outlook or AI, persisting across a reconnect;
+- refused fields and roles, with nothing saved;
+- a 5-task case breakdown;
+- every unauthorised case: a colleague's, another team's, a random id, archived and closed;
+- case access removed just before submission;
+- atomic rollback, forced by a database trigger;
+- manager visibility, and no visibility for other teams;
+- the planner's rules, drafts and acceptance;
+- weekly generation;
+- editing, deleting and the release path;
+- progress and the case left unchanged;
+- case deletion only unlinking;
+- concurrency through the officer lock;
+- AI and email imports staying restricted.
+
+The client A001 tests cover:
+- the payload allowlist;
+- validation opening More options;
+- case search with closed cases excluded;
+- a breakdown with its total;
+- a server error naming one task;
+- prefill and edit;
+- the details actions and their reasons;
+- the backlog's case filter;
+- the header button for officers but not managers.
+
+**Found and fixed during the screenshots:** the "Added by you" / "Added by officer" badge in task details used Fluent's `outline` + `subtle`, whose text is `colorNeutralForegroundStaticInverted` (white) in both themes. It was invisible on the dialog, though the jsdom tests passed because they read only the text. It now uses `outline` + `informative`, which uses theme tokens.
+
+**Screenshot scenes:** My Plan with Add task, the default dialog, More options, a field visit, a validation error, a case breakdown (top and end), a task just added in the backlog, the backlog filtered by case, the generated schedule, an accepted officer task, the officer's task details, Edit task, and the manager's view. The breakdown shows TEST-W1 split into three tasks. In the generated weekly draft, two of them are planned, and the third stays unscheduled with the planner's own reason (not enough continuous travel time within the 6h 30m limit).
+
+### 15.4 Classification
+
+- **A001: implemented, pending final verification** *(the user's wording, 30 Dec 2026)*. It is built for the approved design (option A) and verified locally. This covers officer self-capture, standalone and case-linked, which was the gap the audit recorded. Managers already capture through Assign Duty.
+  - Differences from the prototype reference, all by the approved design: priority and deadline are optional, officers cannot book fixed times, and there are no tags (tags are A008).
+  - "Quick" here means a short form with three required fields, not one-line natural-language intake, which is A002.
+  - **Outstanding:** a live check in the running app (runbook ready, §15.6; the F-57 scenario A12c was added, §15.7), and GitHub Actions. *The CI-equivalent rerun passed on 30 Dec 2026, and F-57 was fixed locally the same day (§15.7). The live check was completed that evening (§15.8); GitHub Actions has still not run.*
+  - **Proposed** (for approval, not yet applied): Fully implemented for the approved design once those pass. *Approved on 30 Dec 2026, after the live check (§15.8).*
+  - **Direct-to-backlog capture is an approved product design decision, not a confirmed EMS policy.**
+- **A010: stays Partially implemented.** The manual breakdown contributes: one case becomes several independent tasks, each with its own effort, scheduling, progress and carry-over. The original criteria remain unmet: AI-suggested steps for real cases, and steps tracked within a single task. Nothing about the AI path changed.
+- **Category B:** frozen, and unchanged by this phase except for the shared duty fields the listing returns.
+
+### 15.5 Limitations and open items
+
+- **Not EMS policy.** Officer self-capture without approval is an approved design decision, not EMS policy.
+- **Officer routes are member-only.** A manager adds work for themselves through Assign Duty, as before.
+- **Case breakdowns:** one case per save, and at most 10 tasks at a time.
+- **A visit too long for its travel stays unscheduled**, as for any flexible duty (see the TEST-W1 example).
+- **Docker Desktop stopped during this phase**, and so did the live API. *30 Dec 2026:* restarted with the user's approval. The CI-equivalent rerun passed, `syncai-batch4e-pg` is removed, and `syncai-a001-pg` is kept for the live check (§15.6).
+- **The user's SYNCAI-TEST Outlook meetings** A, B, C and E from the live check remain to be deleted by the user.
+- **Merge blockers unchanged:** F-55 remains a mandatory pre-merge and deployment blocker, and the Railway migrations still need a decision (F-30).
+
+### 15.6 Follow-up after approval in principle, 30 Dec 2026
+
+**Approval.**
+- The user approved Phase 5A in principle, pending the final backend regression and a live check in the running app.
+- They approved the F-56 resolution and the Category B freeze, with one qualification kept: the E13 live repeat was
+  confirmed by the user, without screenshots.
+- The direct-to-backlog model is recorded as an approved product design decision, not a confirmed EMS policy.
+- Still in force: no Category B development, no further Category A implementation, no migrations or migration
+  reconciliation, F-55 a mandatory blocker, nothing committed.
+
+**Backend verification.** This is the local CI-equivalent; GitHub Actions has not run.
+
+| Check | Result | Evidence (`.cache/phase-5a-a001/`) |
+|---|---|---|
+| Full backend suite, database required, with the final code and tests | **298/298, 0 failed, 0 skipped**, in 143 s.<ul><li>It ran against `syncai_test` on the guarded disposable container `syncai-a001-pg` (`127.0.0.1:55433`), after Docker Desktop was restarted with approval.</li><li>Every database-gated test ran: the Case API, duties, both email-import suites, email intake, A001, the standalone webhook server and WhatsApp.</li><li>The migration tests passed: re-running is a no-op, migrations 5 and 6 upgrade without rewriting records, migration 10 upgrades and a failure leaves no trace, and the health check spots a missing migration.</li></ul> | `logs/ci-equivalent-run3.log` |
+| No shared Railway connection | The test guard refuses any non-loopback host, any Railway host name and a server that hosts a `railway` database. The run loads no `.env`, and its only database was `127.0.0.1:55433`. No connection string or Railway host appears in any log of this follow-up | the guard in `server/test-support/databaseGuard.js` |
+| A001 PostgreSQL suite alone, with the new assertions | 13/13 | `logs/a001-run3.log` |
+| Mutation round 3: D12 re-pointed at the new expression; D16–D18 added for the new state (a manager's change ignored, a team move ignored, the state given for duties the officer did not add) | **21/21 caught**. The three controls pass 13/13 | `mutants/mutants-run3.log`, `mutants/logs-run3/` |
+| Client A001 tests | 15/15 | `logs/client-a001-run8.log` |
+| Full frontend, default settings, with Android Studio and an emulator running | **302/302** (36 files) | `logs/client-full-run5.log` |
+| Client and server lint | Exit 0. The same 19 and 8 warnings as before, line for line, none in changed files | `logs/client-lint-4.log`, `logs/server-lint-3.log` |
+| Production build | Passes. The TeamCalendar chunk is 479.93 kB (130.89 kB gzip) | `logs/client-build-4.log` |
+
+**Ownership policy: what the stored history can tell apart.**
+
+The user asked: if a manager only corrects a typo in an officer-created task, should the officer lose the right to
+edit it? The answer depends on what the existing data records. The policy itself was not changed.
+
+| What happened | Where it is recorded | Can it be told apart? |
+|---|---|---|
+| A manager's edit through Edit duty: a typo fix, a priority or deadline change, or a save with no changes at all | One history row: `updated`, by the manager. `details` holds only the travel of recorded visits it takes out of the plan | **No.** There is no list of the fields changed, and the row keeps no previous values, so a typo fix, a priority change and a deadline change look the same. A save with no changes is recorded the same way too (probe: revision 1 to 2, and the officer's rights ended). *Since §15.7, a save that changes nothing records nothing and changes nothing* |
+| A manager-approved AI recommendation (priority, focus or splitting) | `updated`, `source: planning_ai`, with before and after values | Yes, but only for that path |
+| Reassignment | The history row's `previous_officer_id` and `officer_id`; the assignment's officer against `assigned_by` | Yes |
+| A manager's cancellation | `cancelled`, by the manager | Yes |
+| A manager's change of only the case link | **Nothing**: no history row and no revision change. *Since §15.7: one `updated` row by the manager, `source: case_link`, with the case before and after, unless work is recorded* | **No** (F-57). *Since §15.7: yes* |
+| A team move | Not in the duty history. The admin activity log records it (`team_member_removed`, `team_member_added`), and the task's team no longer matches the officer's membership | Yes, from the current state |
+| Scheduling | Active `schedule_entries`. The officer's own returns are recorded with `source: officer_release` | Yes, from the current state |
+| Recorded progress | `duty_progress` | Yes |
+
+**Conclusion.**
+- **With today's data, the conservative rule is necessary.** A minor edit cannot be told apart from a change to
+  priority or deadline, so "a manager's edit ends the officer's rights" is the only rule the data supports safely.
+- **A finer rule would be possible later, without a migration.** From then on, a manager's edit could record the
+  fields it changed in the existing `details` column. It would need decisions:
+  - which fields count as minor, for example title, description and remarks;
+  - whether the officer may then reverse the manager's correction;
+  - whether a save with no changes should record anything (that is in the frozen manager path).
+
+  Edits made before such a change would stay conservative. **Not implemented**; the ownership model is unchanged.
+
+**F-57 (new; found by a probe; fixed locally later the same day, §15.7).**
+- **What happens.** A manager's change of only a duty's case link is saved without a history row or a revision
+  change. So, for a task an officer added, the officer keeps Edit task and Delete task, and can replace or remove the
+  manager's link.
+- **The probe.**
+  - It ran on a throwaway schema in the guarded test database, dropped afterwards.
+  - A manager linked an officer's standalone task to a colleague's case: 200, revision still 1, history only `created`.
+  - The officer's view still said `own`. They could not see the colleague's case.
+  - The officer relinked the task to their own case: 200.
+  - The script is `scratchpad/probe-ownership/ownership-probe.test.mjs`. It is not in the repository.
+- **Limits.**
+  - The ordinary edit form leaves an unseen link alone. Only an explicit choice of another case replaces it, and a
+    direct request can remove it.
+  - Nothing reaches another officer's work, and the case itself is never changed.
+- **The fix needs a decision, because both options leave this phase's scope.**
+  - (a) Record the manager's case-only change in the history. This is the frozen manager path: the history has one
+    row per revision, so the revision would change too, and an open draft would go out of date.
+  - (b) Have A001 remember the case each officer save set, in the existing `details` column, and treat a different
+    case as a manager's change. This stays within A001, but it is less direct.
+- **Recommendation:** (a). It also puts the manager's change in the duty's history, which is missing today.
+
+**Officer guidance (implemented; the policy is unchanged).**
+- **The problem.** Before this, when a manager's change ended the creator's rights, Edit task and Delete task simply
+  disappeared, with no reason. The officer's own task was also labelled "Added by officer". After a team move, Edit
+  task was still offered, and the refusal came only after saving.
+- **Server.** The listing now returns `ownTask` for tasks the viewer added to their own plan, and `null` for every
+  other duty:
+  - `own` while it is still theirs, as `ownTask()` checks;
+  - `changed` once anyone else has changed it;
+  - `other_team` once they are no longer on its team (for their own rows, `scope.team_access` is exactly that
+    membership).
+
+  `taskRevision` is given only while the state is `own`, so Edit task is no longer offered after a team move. The
+  server's own checks are unchanged.
+- **Client.**
+  - Both badges read `ownTask`, so the officer's own task always says "Added by you".
+  - Task details explain the state in place of the two buttons:
+    - "Your manager has changed this task, so only they can edit or delete it now."
+    - "You added this task while on another team, so it can no longer be edited or deleted from your plan."
+- **Tests.**
+  - The server suite asserts each state: own after the officer's edits and return, changed after a manager's edit,
+    null for a manager's duty, for the manager's view and for a reassigned task, and other_team after a move.
+  - The client suite asserts both reasons and the badge.
+  - Mutants D16–D18 cover the new logic.
+- **Seen, not changed (Category B).** After a team move, the old team's manager cannot change the task either, because
+  the officer is no longer on that team. This is the existing duty behaviour for any duty.
+
+**Live verification environment (prepared; not yet run).**
+- **Where:** `.cache/phase-5a-a001/live/`, adapted from the 4E kit.
+  - `RUNBOOK.md`: steps A1–A13 for the user's 13 checks.
+  - `start-live-api.ps1`, with `-NoOutlook` for steps 1–7.
+  - `check-target.mjs` and `live-api.mjs`.
+  - `seed-live.mjs`: the officer, a seeded colleague and four fictional cases.
+  - `make-manager.mjs`: a locally given manager role for a second account, step 12.
+  - `verify-live.mjs`: a read-only summary.
+- **The database:** `syncai_live`, a second database inside `syncai-a001-pg`. The tests only use `syncai_test` and
+  never touch another database, so no new container was needed.
+- **Checked:**
+  - the guard refused `server/.env` alone (a remote database), `syncai_test`, and the old 4E port;
+  - the API started on a spare port in both modes: migrations 1–8 and 10 applied, no AI key, and no Outlook planning
+    secret with `-NoOutlook`;
+  - an end-to-end dry run with two stand-in accounts worked, after which `syncai_live` was dropped, so the user starts
+    empty.
+- **Not checked live yet:**
+  - The manager in step 12 is a role given locally to a second account the user signs in with. It is not a verified
+    Microsoft manager account.
+  - With `-NoOutlook`, the browser can still read the user's own meetings for display; only the API is cut off.
+
+**Container clean-up.**
+- **`syncai-batch4e-pg` removed** on 30 Dec 2026, with its anonymous volume `7a1b70a0f939…`. Confirmed first:
+  - id `46409e5ef5f7…`, `postgres:16-alpine`, created 27 Dec 2026, bound only to `127.0.0.1:55432`;
+  - stopped, and its volume used by no other container;
+  - the old live API (55124) gone, and port 3000 free.
+- **Kept:**
+  - its evidence under `.cache/phase-3d2-batch4e/` (97 files, including the runbook);
+  - no copy of its database, which held the user's own account record from the live sign-in.
+- **`syncai-a001-pg` is kept** for the A001 live check and as the test database, until the user confirms.
+- **Untouched:** `gifted_rosalind` and every other volume.
+
+**Changed files in this follow-up.**
+
+| File | Change |
+|---|---|
+| `server/src/dutyStore.js` | `ownTask` in the listing; `taskRevision` only while it is `own` |
+| `server/test/quickTaskCapture.test.js` | Assertions for each state |
+| `client/src/features/planning/ownTasks.js` | The reasons |
+| `client/src/features/planning/DutyDetails.jsx`, `UnscheduledTasks.jsx` | The badge reads `ownTask` |
+| `client/src/features/planning/quickTaskCapture.test.jsx` | Fixtures and one new test |
+
+**Classification (unchanged, at the user's instruction).**
+- **A001:** implemented, pending final verification: the live check, GitHub Actions and a decision on F-57. *The decision was option (a); F-57 is fixed locally (§15.7).*
+- **A010:** Partially implemented. The manual breakdown is built; the AI-assisted breakdown is not.
+- **Category B:** frozen. F-55 stays a mandatory pre-merge and deployment blocker.
+
+### 15.7 F-57 correction and the no-op save, 30 Dec 2026
+
+**Approval and scope.**
+- The user approved option (a) for F-57: fix the manager's edit path. This is a narrowly scoped exception to the
+  Category B freeze, because it corrects an integration defect affecting A001 ownership and managerial oversight.
+- With it, the closely related question: does a manager's save that changes nothing end the officer's rights?
+- Not in scope: new Category B enhancements, migrations, Railway, migration reconciliation, Case Action Centre,
+  teammate features, the prototype or the stashes. F-55 stays a mandatory pre-merge and deployment blocker. Nothing is
+  committed, and Phase 5B has not started.
+
+**Root cause.**
+- The manager's `update` had a shortcut for a change of only the case link. `sameDuty` compares every field except the
+  case, so when only the case differed, it saved the new case and returned.
+- That shortcut wrote no history row and kept the same revision.
+- Ownership (`ownTask`) ends when someone else has a history row on the task. So nothing ended the creator's rights,
+  and the officer could replace or remove the manager's link.
+
+**Why a plain revision change was not enough.** The history keeps one row per revision
+(`UNIQUE (assignment_id, revision)`), so recording the change needs a new revision. But the revision is more than a
+version number:
+- **Recorded progress at a fixed booking** is tied to the revision it was recorded at (`fixed_resolved`, the
+  one-row-per-revision index, `recordDutyProgress`). A new revision would show the booking as unrecorded, and its
+  progress could be recorded a second time.
+- **A field visit's rebooking review** depends on unfinished progress at the current revision (`current_unfinished`).
+  A new revision would clear the review.
+- **Stored travel legs** name the visits they join at a revision (`destinationRevision`, `originRevision`). A leg is
+  held only while that revision is current, so a new revision would drop the travel either side of an accepted field
+  visit, and lower the workload.
+
+Option (a), as first described, mentioned only that an open draft goes out of date. These effects were found while
+implementing it, and the fix below avoids them.
+
+**Expected effects, as after any manager change:**
+- an open draft goes out of date and must be regenerated (accepted under option (a));
+- a pending AI recommendation for the duty must be requested again;
+- an officer who has a fixed booking's progress form open is asked to reopen it.
+
+**The fix (`server/src/dutyStore.js`, the manager `update` only).**
+
+| Situation | Behaviour now |
+|---|---|
+| Change of only the case link, **no recorded work** | In one transaction, under the existing officer planning lock and row lock:<ul><li>the case is saved;</li><li>the revision changes;</li><li>`record(… 'updated', …)` writes one history row by the manager, with `{ source: 'case_link', caseLink: { before, after } }`;</li><li>`keepTravelRevision` moves the officer's active stored legs that name the duty at the old revision to the new one.</li></ul>The duty stays in the plan, with the same travel. Linking, replacing and removing a link all work this way |
+| Change of only the case link, **work recorded** | Saved as before: no history row, no revision change. This is a documented residual (below) |
+| Case changed **together with other fields** | The existing full edit: a new revision, one history row, and the block goes back to the backlog. The history row now also has `caseLink: { before, after }` |
+| A save that **changes nothing** | After the existing refusals (stale revision, case changed elsewhere, effort locked by recorded work, rebooking required), the current revision is returned. Nothing is recorded, the officer keeps their rights, and accepted blocks stay in the plan. A save that approves rebooking is never treated as a no-op |
+
+**Unchanged.**
+- Which cases a manager may link (`verifyCaseLink`: the assignment's team, not closed), and every refusal.
+- The officer routes, the client and the schema. There is no migration.
+- Creator attribution: `assigned_by` never changes. The officer still sees "Added by you", with the existing
+  explanation: "Your manager has changed this task, so only they can edit or delete it now."
+
+**The recording mechanism.** "The existing activity and edit-history mechanisms" was taken to mean the duty's own
+history, `duty_assignment_history`, written by `record()`. A001 ownership already reads it, and the release, AI approval
+and 4C changes already write to it. The admin `activity` table was not used: it is purged after 365 days, and its
+entries are labelled for the admin log, so it cannot carry ownership.
+
+**Residual (documented, not fixed).**
+- Once work is recorded on a duty, a manager's change of only its case still leaves no history row.
+- Recording it would need history rows that do not take a new revision, which is a schema change, and none is approved.
+- For an officer's own task this changes nothing: recorded work already ends their rights (`task_progress_locked`).
+
+**No-op investigation.**
+- **Before:** a manager's save that changed nothing took a new revision and recorded `updated` by the manager, which
+  ended an officer's rights. It also **returned the duty's accepted blocks to the backlog**.
+- **Now:** such a save changes nothing at all. No audit requirement in the project documents asks for a save with no
+  changes to be recorded, and the history still records every change.
+- **Not implemented:** field-level ownership, or any wider policy on managers' edits. A manager's real edit still ends
+  the officer's rights, however small.
+
+**Verification (local CI-equivalent; GitHub Actions has not run).**
+
+| Check | Result | Evidence (`.cache/phase-5a-a001/`) |
+|---|---|---|
+| A001 PostgreSQL suite, with three new F-57 subtests | **16/16**, in five consecutive runs | `logs/f57-a001-run2.log` to `run6.log` |
+| Duties PostgreSQL suite, with two updated tests (below) | **53/53** | `logs/f57-duties-run1.log` |
+| Full backend suite, database required, guarded container `syncai-a001-pg` | **301/301, 0 failed, 0 skipped**, in 141 s. No connection string or Railway host in the log | `logs/ci-equivalent-run5.log` |
+| The first full run after the change | **298/301**. The three failures were two older tests in `duties.test.js` asserting the previous behaviour, plus their parent test. The log is kept | `logs/ci-equivalent-run4.log` |
+| Mutation round 4: D19–D25 added for the new logic | **28/28 caught**. The three controls pass 16/16 | `mutants/mutants-run4.log`, `mutants/logs-run4/` |
+| Full frontend | **302/302** (36 files) | `logs/client-full-run6.log` |
+| Client and server lint | Exit 0. The same 19 and 8 warnings, none in changed files | `logs/client-lint-5.log`, `logs/server-lint-4.log` |
+| Production build | Passes. The TeamCalendar chunk is 479.93 kB (130.89 kB gzip), unchanged | `logs/client-build-5.log` |
+
+**The new A001 subtests.**
+1. **Recording and ownership.**
+   - Linking a standalone task, replacing a link (with a colleague's case the officer cannot see), removing one, and
+     changing the case with other fields.
+   - After each: one history row by the manager, with the case before and after. `assigned_by` is unchanged,
+     `ownTask` is `changed` and `taskRevision` null. Every officer edit, relink, unlink and delete gets 403
+     `task_not_own`, including from an out-of-date form.
+   - Refused, with nothing changed: another team's case, an unknown case, a closed case, a stale previous case, a stale
+     revision, and another team's manager.
+   - The parent cases are unchanged. Deleting a case the manager linked still only unlinks the task.
+   - A manager's own duty is recorded the same way.
+   - An officer's edit and a manager's case link, queued in both orders on the officer's planning lock: the first
+     applies, and the second is refused.
+2. **Plan, travel, workload and progress.**
+   - Two officer field visits, accepted, with travel into the first and from the first into the second.
+   - If the history row cannot be written (a trigger forces it), nothing is saved: the case, the revision and the
+     stored travel are unchanged.
+   - After the manager links the first visit to a case, these are identical, apart from revision numbers:
+     - the accepted blocks;
+     - the conflicts;
+     - the availability commitments, travel included;
+     - the workload.
+   - The stored legs then name the new revision.
+   - Progress is recorded at the linked visit.
+   - A scheduled task the manager relinked stays the manager's after the officer returns it to Unscheduled Tasks.
+   - Residuals: an officer task with recorded work, and a manager's fixed booking awaiting rebooking review, keep their
+     revision, progress and review, and a no-op save on the booking is still refused with `rebooking_required`.
+   - A manager's fixed booking with no recorded work is recorded under a new revision at the same time, and the officer
+     records progress at it from the new revision.
+3. **No-op saves.**
+   - Unchanged saves of an unscheduled task, a linked task (the same case sent), a scheduled task and a manager's own
+     duty: the same revision, no history row, the officer's rights kept, and the accepted block kept.
+   - A stale revision is still refused. A real change is still recorded and still returns the block to the backlog.
+
+**Two existing tests updated (Category B, the user's own `duties.test.js`; no assertion removed).**
+- *Only same-team cases can be linked:* the first save changed nothing and was expected to take revision 2. It now
+  asserts that it keeps revision 1. A real edit (new remarks) shows that a left-out case keeps the link, and the later
+  steps run on revision 2 as before.
+- *Case lifecycle does not change accepted work:*
+  - The case-only unlink now asserts revision 3 and its history row (`case_link`, before and after).
+  - The duplicate unlink still gets `duty_case_changed`, now at the current revision.
+  - The accepted block must be identical apart from its revision number.
+
+**Seen during testing (pre-existing planner behaviour, not changed).**
+- The planner orders flexible tasks by due time, then priority, then **id** (`smartSchedule.js:84`). Ids are random, so
+  two otherwise equal tasks are placed in a random order.
+- When one placement blocks another, identical inputs can give different plans. In the first travel fixture, the
+  travel between two visits would have run into lunch, so one visit was sometimes left unscheduled.
+- The fixture gives the visits deadlines, which fix their order. No assertion was weakened.
+- Not filed as a finding: the planner's rules were met either way, and Category B is frozen.
+
+**Not affected.** The tests above show it, and the full suite passes:
+- **scheduling calculations:** the planner is unchanged, and the plan is identical before and after;
+- **Outlook protection:** the conflicts are identical, and the Outlook reading is untouched;
+- **travel:** the stored legs and the travel held are identical;
+- **workload:** the availability workload is identical;
+- **progress recording:** progress is recorded as before, and recorded progress and reviews are kept.
+
+**Live verification (prepared; not yet run).** `RUNBOOK.md` now has:
+- **identity checkpoints:** before signing in, and again after the Outlook restart, the user sends the API process ID,
+  and I confirm the container, the database and the process before anything is created;
+- **A12c:** the manager changes only the linked case of the officer's scheduled task. The task stays in place, the
+  officer loses Edit task and Delete task with the explanation, and stays locked out after returning it to Unscheduled
+  Tasks;
+- **A12d (optional):** a manager's save that changes nothing leaves the task scheduled and the officer's own.
+
+**The real Edit duty payload, checked (30 Dec 2026, after Docker Desktop was restarted).**
+- **How:** a scratch check, not in the repository. It built the manager's save with the client's own `initialDuty` and
+  `dutyEditPayload`, as the dialog does, and sent it to the API. The data was the runbook's synthetic tasks, in a
+  throwaway schema in `syncai_test`, dropped afterwards. It passed.
+- **A12d:** an unchanged save of a scheduled linked task, and of the unscheduled standalone one, kept the revision and
+  added no history row. The task stayed scheduled and the officer's own.
+- **A12b:** the title fix ended the officer's rights, as before.
+- **A12c:** changing only the case, W1 to W2, gave one `case_link` row by the manager, and the task stayed scheduled.
+  After the officer returned it, edit and delete were refused with 403 `task_not_own`, and the link stayed W2.
+
+**Changed files.**
+
+| File | Change |
+|---|---|
+| `server/src/dutyStore.js` | The case-only change recorded; `keepTravelRevision`; the no-op return; `caseLink` in the full edit's history |
+| `server/test/quickTaskCapture.test.js` | Three F-57 subtests |
+| `server/test/duties.test.js` | Two tests updated for the approved behaviour |
+| `.cache/phase-5a-a001/live/RUNBOOK.md` | Identity checkpoints, A12c and A12d |
+| `.cache/phase-5a-a001/mutants/make-mutants.cjs` | D19–D25 |
+
+**Classification (unchanged).**
+- **A001:** implemented, pending final live verification.
+- **A010:** Partially implemented.
+- **Ownership:** the conservative officer ownership policy is kept, as an approved implementation decision, not a
+  confirmed EMS requirement.
+- **Category B:** frozen, apart from this approved exception. F-55 remains a mandatory pre-merge and deployment blocker.
+
+### 15.8 A001 live check in the running app, 30 Dec 2026
+
+Run by the user, following `.cache/phase-5a-a001/live/RUNBOOK.md`, steps 1–13 with A12c and A12d. I checked the
+database read-only after each part. The final summary is saved as `.cache/phase-5a-a001/live/verify-live-final.txt`.
+
+**Set-up.**
+- **Database:** `syncai_live`, a second database in the local container `syncai-a001-pg` (`postgres:16-alpine`, bound to
+  `127.0.0.1:55433`). The shared Railway database was not used or contacted.
+- **API:** the guarded launcher `live-api.mjs`, run from the working tree, so it included the F-57 fix.
+  - Steps 1–7 ran with Outlook off. The first start (PID 22752) stopped when its window was closed, while
+    `syncai_live` was still empty; the restart was PID 45212.
+  - Steps 8–13 ran with Outlook on, PID 46964, started 19:51.
+  - Before any record was created, and again after the Outlook restart, I confirmed the container, the database and
+    the process on port 3000.
+- **Accounts:** two of the user's personal Microsoft accounts, both signed in for real. The officer used the main
+  window and the manager a private window. Their access in `syncai_live` was set locally by `seed-live.mjs` (the officer:
+  an active member of the synthetic team) and `make-manager.mjs` (the manager role). Neither script changes how the app
+  approves accounts.
+- **Not verified:** a live Microsoft manager sign-in (the manager role was given locally) and the school or EMS tenant.
+- **Data:** synthetic only. Cases TEST-A001-W1 (open), W2 (in progress), X1 (closed) and C1 (a colleague's). Planning
+  date Monday 4 Jan 2027.
+
+**Evidence.** Screenshots were received for A11b, A12a (the manager's backlog) and A12b. The rest is the user's report.
+Where the database can show a result, my read-only check matched it.
+
+| Step | Checked | Result |
+|---|---|---|
+| 1–3 | A standalone task, the case search (only W1 and W2 offered), and a breakdown of W1 into three tasks in one save | Passed (user report; database: four tasks, three linked to W1) |
+| 4–6 | All four in Unscheduled Tasks, marked Added by you; the case filter; still there after a reload | Passed (user report) |
+| 7 | Edit task on Contact repair contractor: effort 30 → 40 min | Passed (database: 40 min, revision 2). The user also corrected the third task's title, first saved as "Contact repair contractor", through Edit task |
+| Restart | The four tasks and the seeded cases still there after the API restarted with Outlook on | Passed (database: 2 accounts, 4 cases, 4 tasks, no drafts) |
+| 8–9 | Generate and accept the day's schedule | Passed (database: one accepted draft; all four tasks placed on Monday, 2 h 40 min) |
+| 10 | Return Prepare inspection report to the backlog, then rename it with the deliberate typo | Passed (database: officer release, then an officer edit; still the officer's own) |
+| 11 | Return and delete Follow up with resident; its case unchanged | Passed (database: cancelled by the officer; W1 unchanged; screenshot A11b) |
+| 12, A12a | The manager's team view shows the officer's tasks, "Added by officer", Edit duty and Cancel duty | Passed (screenshot A12a, user report). The manager's My calendar view lists only the manager's own tasks, as designed |
+| 12, A12b | The manager corrects the typo; the officer sees Added by you, no Edit task or Delete task, and the manager note | Passed (screenshot A12b; database: `updated:manager`, changed by the manager) |
+| 12, A12c | **F-57:** the manager changes only the case link of a task still the officer's own (Contact repair contractor, W1 → W2) | Passed (database: `updated:manager(case_link)`, revision 4, changed by the manager; user report: the officer was locked out with the manager note and Case W2) |
+| 12, A12d | A manager's save that changes nothing (Inspect affected area, while scheduled) | Passed (user report: still scheduled and the officer's own, with the usual note; database: no manager entry on it) |
+| 13 | Dark, light, and about 390 px wide in both: Add task, the dialog with More options, Unscheduled Tasks | Passed (user report) |
+| All | Linking, unlinking or deleting tasks changed none of the four cases | Passed (database: every case unchanged since seeding) |
+
+**How A12c actually ran.**
+- **First attempt.** The manager's case change went to Prepare inspection report, which A12b had already locked. It was
+  recorded correctly, as its own `case_link` entry by the manager, but it did not show the main F-57 case.
+- **Same attempt, scheduled block.** The officer returned Inspect affected area before any manager change was saved on
+  it, so no manager change is recorded there. The user reported no error message, and none was investigated.
+- **Repeat.** Done on Contact repair contractor, an unscheduled task still the officer's own, and it passed.
+- **Not shown live:** a scheduled block keeping its time after a case-only change, and the officer staying locked out
+  after returning it. Both are covered by the automated F-57 subtests and the Edit duty payload check (§15.7).
+
+**Observations.**
+- No new finding.
+- The block times shown in the browser (for example Inspect affected area, 11:45 am–12:15 pm) matched the database.
+
+**Housekeeping.**
+- **The live API:** still listening on port 3000 (PID 46964) at the final check. With the user's approval, I stopped it
+  by its process ID, and port 3000 is free.
+- **For the user:** sign out of the private window, and delete any leftover SYNCAI-TEST 4E and 4E.1 Outlook meetings.
+  This check created no meetings.
+- **`syncai-a001-pg` removed** with its volume, with the user's approval, once the live API had stopped. It also held
+  `syncai_test`, so a later database test run needs a new disposable container. No other container or volume was touched.
+
+**Classification (approved by the user on 30 Dec 2026).**
+- **A001: Fully implemented for the approved design (option A)**, on the evidence of the local verification (§15.3,
+  §15.6, §15.7) and this live check.
+  - **Not verified:** the school or EMS Microsoft tenant, and a live Microsoft manager sign-in.
+  - **GitHub Actions has not run.**
+  - **Merge and deployment:** F-55 remains a mandatory pre-merge and deployment blocker, and the Railway migrations still
+    need a decision (F-30).
+- **A010:** stays Partially implemented.
+- **The conservative ownership policy** remains an approved implementation decision, not a confirmed EMS requirement.
+- **Category B:** stays frozen.

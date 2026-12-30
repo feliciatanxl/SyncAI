@@ -1,7 +1,7 @@
 import express from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { ACTIONS } from './activity.js'
-import { UUID, calendarRange, dutyChange, dutyInput } from './duties.js'
+import { UUID, calendarRange, dutyChange, dutyInput, ownTaskBatch, ownTaskChange } from './duties.js'
 import { emailIntakeReceiver } from './emailIntake.js'
 import { progressInput } from './dutyProgress.js'
 import {
@@ -58,6 +58,8 @@ const ALLOWED_METHODS = {
   '/planning/email-imports/:id/reject': ['POST'],
   '/planning/duplicate-duties/:id': ['GET'],
   '/planning/assignments/:id': ['PATCH'],
+  '/planning/tasks': ['POST'],
+  '/planning/tasks/:id': ['PATCH'],
   '/planning/assignments/:id/progress': ['PUT'],
   '/planning/assignments/:id/release': ['POST'],
   '/planning/assignments/:id/ai-review': ['POST'],
@@ -394,6 +396,16 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   api.patch('/planning/assignments/:id', authenticate, allow('manager'), async (req, res) => {
     if (!UUID.test(req.params.id)) return fail(res, 404, 'Duty assignment not found.')
     res.json(await duties.update(req.user, req.params.id, dutyChange(req.body)))
+  })
+
+  // Phase 5A (A001 Quick Task Capture): an officer adds, edits or deletes their own flexible tasks. The officer is always
+  // the signed-in member; the request never names one.
+  api.post('/planning/tasks', authenticate, allow('member'), async (req, res) => {
+    res.status(201).json(await duties.createOwnTasks(req.user, ownTaskBatch(req.body, req.user.id)))
+  })
+  api.patch('/planning/tasks/:id', authenticate, allow('member'), async (req, res) => {
+    if (!UUID.test(req.params.id)) return fail(res, 404, 'Duty assignment not found.')
+    res.json(await duties.changeOwnTask(req.user, req.params.id, ownTaskChange(req.body, req.user.id)))
   })
 
   api.put('/planning/assignments/:id/progress', authenticate, allow('member', 'manager'), async (req, res) => {

@@ -602,7 +602,9 @@ test('PostgreSQL duties persist, enforce team scope and protect against stale wr
     assert.equal((await findDuty('colleague', secondDuty.data.id)).linkedCase, null)
     assert.equal(await findDuty('otherManager', firstDuty.data.id), undefined)
     const path = 'assignments/' + firstDuty.data.id
-    assert.equal((await request('manager', path, 'PATCH', { ...flexible, revision: 1 })).status, 200)
+    // A save that changes nothing is not a change (F-57 follow-up, 30 Dec 2026), and an edit that leaves the case out keeps the link.
+    assert.deepEqual((await request('manager', path, 'PATCH', { ...flexible, revision: 1 })).data, { id: firstDuty.data.id, revision: 1 })
+    assert.equal((await request('manager', path, 'PATCH', { ...flexible, remarks: 'Edited remarks', revision: 1 })).status, 200)
     assert.deepEqual(await caseReference('manager', firstDuty.data.id), reference)
     assert.equal((await request('manager', path, 'PATCH', { ...flexible, revision: 2, caseId: otherTeam.id })).status, 404)
     assert.equal((await request('manager', path, 'PATCH', { ...flexible, revision: 2, caseId: null })).status, 200)
@@ -629,10 +631,13 @@ test('PostgreSQL duties persist, enforce team scope and protect against stale wr
     assert.equal((await getDuty('manager')).linkedCase.stage, 'closed')
     assert.equal((await request('manager', 'assignments', 'POST', { ...flexible, caseId: owned.id })).data.code, 'duty_case_closed')
     assert.deepEqual(await getBooking(), booking)
+    // F-57 (30 Dec 2026): unlinking is a manager change, recorded under a new revision; the accepted block stays as it was.
     const unlink = { ...synthetic, priority: 'High', revision: 2, caseId: null, previousCaseId: owned.id }
-    assert.deepEqual((await request('manager', assignmentPath, 'PATCH', unlink)).data, { id: exercise.data.id, revision: 2 })
-    assert.equal((await request('manager', assignmentPath, 'PATCH', unlink)).data.code, 'duty_case_changed')
-    assert.deepEqual(await getBooking(), booking)
+    assert.deepEqual((await request('manager', assignmentPath, 'PATCH', unlink)).data, { id: exercise.data.id, revision: 3 })
+    const { rows: [unlinked] } = await pool.query('SELECT actor_id, details FROM duty_assignment_history WHERE assignment_id=$1 AND revision=3', [exercise.data.id])
+    assert.deepEqual(unlinked, { actor_id: ids.manager, details: { source: 'case_link', caseLink: { before: owned.id, after: null } } })
+    assert.equal((await request('manager', assignmentPath, 'PATCH', { ...unlink, revision: 3 })).data.code, 'duty_case_changed')
+    assert.deepEqual(await getBooking(), { ...booking, assignmentRevision: 3 })
   })
 
   // F-01: recorded work keeps consuming the daily workload limit. Time-based accounting is the current
@@ -1629,14 +1634,15 @@ test('PostgreSQL duties persist, enforce team scope and protect against stale wr
     assert.deepEqual((await calendarFor('h12', kTue)).conflicts, [])
     const check = await planFor('h12', kTue)
     assert.deepEqual(check.summary.fixedTravel.map(({ startAt, durationMinutes }) => [startAt, durationMinutes]), [[utcAt(kTue, '02:00'), 15]])
-    // A same-site follow-up at 09:00 needed no travel; alone, its 45-minute buffer would start before 08:30, so it is flagged.
+    // A same-site follow-up at 09:00 needed no travel; alone, its 45-minute buffer would start before 08:30, so it is flagged
+    // with the 30 minutes that fall within working hours (F-56), never as if the shortened leg were the travel it needs.
     const early = await bookVisit('h12', 'Valve check', 'Block 950', 15, kWed, '00:45', '01:00')
     const followUp = await assignTo('h12', fieldVisitAt('Valve follow-up', 'block 950', 45, kWed, '01:00', '02:00'))
     assert.equal((await acceptFor('h12', await planFor('h12', kWed, { previous: check }))).status, 200)
     assert.equal((await cancelDuty(early)).status, 200)
     const flagged = (await calendarFor('h12', kWed)).conflicts
     assert.deepEqual(flagged.map(({ code, message }) => [code, message]), [['travel_gap',
-      'There isn’t enough free working time for the 45-minute travel buffer before Valve follow-up (Wed 13 Jan, 09:00–10:00).']])
+      'Only 30 of the 45 minutes of travel needed before Valve follow-up (Wed 13 Jan, 09:00–10:00) fall within your working hours.']])
     assert.equal((await blocksOf('h12', kWed, followUp))[0].startAt, utcAt(kWed, '01:00'), 'nothing is moved')
   })
 
@@ -1891,16 +1897,25 @@ test('PostgreSQL duties persist, enforce team scope and protect against stale wr
     assert.equal((await absence.record()).status, 200)
     await unavailableFor('q5', mFri, '00:30', '00:50')
     assert.deepEqual(await recordedTravelOf('q5', mFri), [[utcAt(mFri, '00:30'), utcAt(mFri, '01:00'), 30, absence.id]])
-    // An appointment recorded while an unavailable period left no room for its travel had none reserved, so it is given none
-    // when the period is removed: travel that was never reserved is not created later.
-    const none = await firstVisit('q6', nMon, '01:00', '02:00', 30)
+    // F-56: an appointment recorded while an unavailable period overlapped its travel still had that travel reserved, with
+    // the conflict named, so its progress captured the whole leg, and removing the period later leaves it as captured.
+    const overlapped = await firstVisit('q6', nMon, '01:00', '02:00', 30)
     const blocked = await request('q6', 'exceptions', 'POST', { kind: 'unavailable', startAt: utcAt(nMon, '00:30'), endAt: utcAt(nMon, '00:50') })
     assert.equal(blocked.status, 201)
-    assert.equal((await none.record()).status, 200)
+    assert.equal((await overlapped.record()).status, 200)
     const removed = await fetch('http://127.0.0.1:' + server.address().port + '/api/planning/exceptions/' + blocked.data.id + '?revision=1',
       { method: 'DELETE', headers: { Authorization: 'Bearer q6' } })
     assert.equal(removed.status, 204)
-    assert.deepEqual([await recordedTravelOf('q6', nMon), committedOf(await planFor('q6', nMon))], [[], 60])
+    const leg = [utcAt(nMon, '00:30'), utcAt(nMon, '01:00'), 30]
+    assert.deepEqual([await recordedTravelOf('q6', nMon), committedOf(await planFor('q6', nMon))], [[[...leg, overlapped.id]], 90])
+    assert.deepEqual(await capturedOf(overlapped.id), [captured(30, 'Block 1101', leg)])
+    // Travel that was never reserved is not created later. With working hours from 09:00, a 09:00 visit has no working time
+    // for its buffer, so its progress captures an empty reservation, and moving the start back to 08:30 gives it none.
+    const none = await firstVisit('q6n', nMon, '01:00', '02:00', 30)
+    await setPreferences('q6n', { workStart: '09:00' })
+    assert.equal((await none.record()).status, 200)
+    await setPreferences('q6n', { workStart: '08:30' })
+    assert.deepEqual([await recordedTravelOf('q6n', nMon), committedOf(await planFor('q6n', nMon))], [[], 60])
     assert.deepEqual(await capturedOf(none.id), [captured(30, 'Block 1101')], 'an empty reservation is captured, not missing')
     // A 15-minute buffer straight after lunch reserves 13:30-13:45; a later, longer lunch leaves it.
     const lunch = await firstVisit('q7', nTue, '05:45', '06:45')
@@ -2504,6 +2519,41 @@ test('PostgreSQL duties persist, enforce team scope and protect against stale wr
     assert.deepEqual(legs(entry.travel), [[utcAt(gTue, '01:00'), utcAt(gTue, '01:30'), 30, visit], bookingLeg])
     assert.deepEqual(calendar.bookingTravel, [])
     assert.deepEqual(figures(dayIn(await workloadOf('g2', gMon), gTue), 'travelMinutes'), [60])
+  })
+
+  // F-56 (live step E13): an Outlook meeting inside the travel before a booking. Wednesday 10 Mar 2100: the booking is at
+  // 10:00-11:00 with 30 minutes of travel (09:30-10:00), and the meeting at 09:40-09:50.
+  await t.test('F-56: a meeting inside a booking’s travel keeps it reserved in My Plan’s workload, its calendar and the planner', async () => {
+    const gWed = '2100-03-10'
+    await workloadOfficer('g3', 150)
+    const booking = await bookVisit('g3', 'Lift lobby inspection', 'Block 118', 30, gWed, '02:00', '03:00')
+    const meeting = { start: utcAt(gWed, '01:40'), end: utcAt(gWed, '01:50') }
+    const travel = { start: utcAt(gWed, '01:30'), end: utcAt(gWed, '02:00') }
+    await withOutlook([meeting], async () => {
+      // 90 minutes, as without the meeting, not the 70 seen live: the meeting lies inside the travel and is counted once.
+      const week = await workloadOf('g3', gMon)
+      assert.equal(week.outlookStatus, 'confirmed')
+      assert.deepEqual(figures(dayIn(week, gWed), 'bookedMinutes', 'travelMinutes', 'outlookMinutes', 'committedMinutes', 'remainingMinutes', 'freeMinutes'),
+        [60, 30, 0, 90, 60, 390])
+      // The travel card the calendar draws is the leg the workload counts.
+      assert.deepEqual(legs((await calendarFor('g3', gWed)).bookingTravel), [[travel.start, travel.end, 30, booking]])
+      // The planner names the conflict, places what remains outside the travel, and leaves the ten minutes that would
+      // only fit inside it unscheduled.
+      const report = await assignTo('g3', { title: 'Office report', durationMinutes: 60 })
+      const notes = await assignTo('g3', { title: 'Call notes', durationMinutes: 10, windowStart: travel.start, windowEnd: meeting.start })
+      const draft = await planFor('g3', gWed)
+      assert.deepEqual(draft.entries.map(({ assignmentId }) => assignmentId), [report])
+      assert.ok(clearOf(draft.entries[0], travel))
+      assert.deepEqual(draft.summary.unscheduled.map(({ id }) => id), [notes])
+      assert.ok(draft.summary.warnings.includes('There isn’t enough free working time for the 30-minute travel buffer before Lift lobby inspection '
+        + '(Wed 10 Mar, 10:00–11:00). Ask your manager to move or reassign Lift lobby inspection.'), JSON.stringify(draft.summary.warnings))
+      assert.deepEqual(figures(dayIn(draft.summary, gWed), 'committedMinutes', 'proposedMinutes', 'remainingMinutes'), [90, 60, 0])
+      // The report can't be dragged into what is left of the travel (08:35-09:35 ends five minutes into it, before the meeting).
+      const into = await request('g3', 'drafts/' + draft.id + '/entries/' + report, 'PUT', { revision: draft.revision, startAt: utcAt(gWed, '00:35') })
+      refusedAs(into, 'proposal_conflict')
+      assert.equal((await acceptFor('g3', draft)).status, 200)
+      assert.deepEqual(figures(dayIn(await workloadOf('g3', gMon), gWed), 'committedMinutes', 'remainingMinutes'), [150, 0])
+    })
   })
 
   // Last, because it takes every captured travel record back to a version-8 database (migration 10 is this checkout's next).

@@ -2181,3 +2181,101 @@ summary > .assign-duty-section-values {
 :root[style*="color-scheme: dark"] .planning-event-conflict {
   color: var(--colorPaletteDarkOrangeForeground1);
 }
+
+/* Phase 5A (A001 Quick Task Capture): the officer's Add task dialog, built on the Assign duty styles. Fluent tokens only,
+   so the light and dark themes both follow them. */
+.add-task-card {
+  display: grid;
+  gap: .5rem;
+  min-width: 0;
+  padding: var(--sp-3);
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: var(--sp-card-radius);
+  background: var(--colorNeutralBackground2);
+}
+
+.add-task-card-header {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-width: 0;
+}
+
+.add-task-card-header h3 {
+  margin: 0;
+  font-size: var(--fontSizeBase300);
+  font-weight: 600;
+}
+
+.add-task-card-header > span {
+  margin-inline-start: auto;
+  color: var(--colorNeutralForeground2);
+  font-size: var(--fontSizeBase200);
+}
+
+.add-task-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem .75rem;
+}
+
+.add-task-total {
+  color: var(--colorNeutralForeground2);
+  font-size: var(--fontSizeBase200);
+  font-weight: 600;
+}
+
+.add-task-case-search.add-task-case-search {
+  width: 100%;
+  min-width: 0;
+}
+
+.add-task-case-option {
+  display: flex;
+  justify-content: space-between;
+  gap: .75rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.add-task-case-option > span:first-child {
+  overflow-wrap: anywhere;
+}
+
+.add-task-case-stage {
+  flex: none;
+  color: var(--colorNeutralForeground3);
+  font-size: var(--fontSizeBase200);
+}
+
+.add-task-case-details {
+  margin: 0;
+}
+
+.add-task-case-details > span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.planning-added-by.planning-added-by {
+  margin-inline-start: .375rem;
+}
+
+.planning-backlog-filter {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  margin-block-end: .5rem;
+}
+
+.planning-backlog-filter label {
+  color: var(--colorNeutralForeground2);
+  font-size: var(--fontSizeBase200);
+  font-weight: 600;
+}
+
+.planning-backlog-filter .fui-Select {
+  flex: 1;
+  min-width: 0;
+}

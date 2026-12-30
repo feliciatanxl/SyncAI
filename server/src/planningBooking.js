@@ -184,9 +184,14 @@ export function commitmentConflicts({ availability, now = Date.now(), own = true
     const free = availability.outlookStatus === 'confirmed' ? day.confirmedFree : day.unverifiedWindows
     const layout = travelLayout({ ...day, confirmedFree: free, availableMinutes: Infinity }, [], availability.visits ?? [], availability.travel ?? [], -Infinity)
     layouts.set(day.date, layout)
-    for (const { destinationId, durationMinutes, start } of layout.protectedConflicts ?? []) {
+    for (const { destinationId, durationMinutes, reservedMinutes, limitedBy, start } of layout.protectedConflicts ?? []) {
       const visit = subjectFor(destinationId, start)
-      if (visit) add('travel_gap', [visit], `There isn’t enough free working time for the ${durationMinutes}-minute travel buffer before ${when(visit)}.`, day.date)
+      if (!visit) continue
+      // F-56: a leg that working hours or the previous visit shortens says how much of the travel it still has.
+      const limit = limitedBy === 'previous_visit' ? 'fit after the previous field visit ends' : `fall within ${your} working hours`
+      const share = reservedMinutes > 0 ? `Only ${reservedMinutes} of the` : 'None of the'
+      add('travel_gap', [visit], limitedBy ? `${share} ${durationMinutes} minutes of travel needed before ${when(visit)} ${limit}.`
+        : `There isn’t enough free working time for the ${durationMinutes}-minute travel buffer before ${when(visit)}.`, day.date)
     }
   }
 

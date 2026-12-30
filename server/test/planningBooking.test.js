@@ -214,10 +214,10 @@ test('4B: overlaps and travel are reported once per problem, and recorded histor
     ['Pump check (Mon 23 Nov, 10:00–11:00) overlaps recorded work (10:30–11:00).'])
   assert.deepEqual(existing({ completed: [{ start: at('01:00'), end: at('02:00') }, { start: at('01:30'), end: at('02:30') }] }), [])
 
-  // A booked first visit at the start of the day has no free working time for its leg.
+  // A booked first visit at the start of the day has no free working time for its leg, and the warning says so (F-56).
   const lift = booked('v1', '00:30', '01:30', 'Lift visit', { fieldVisit: true, travelMinutes: 30, location: 'Block 101' })
   assert.deepEqual(named(existing({ fixed: [lift] })), [['travel_gap',
-    'There isn’t enough free working time for the 30-minute travel buffer before Lift visit (Mon 23 Nov, 08:30–09:30).',
+    'None of the 30 minutes of travel needed before Lift visit (Mon 23 Nov, 08:30–09:30) fall within your working hours.',
     'Ask your manager to move or reassign Lift visit.']])
   // A reserved leg that a new unavailable period now covers: one warning for the visit, not one per check.
   const meterVisit = planned('e3', 'm1', '03:00', '04:00', 'Meter visit', { fieldVisit: true, travelMinutes: 30, location: 'Block 102' })
@@ -328,10 +328,14 @@ test('4C: travelBefore keeps the stored and laid-out travel into a visit as one 
   // A stored 15-minute leg and the 45 minutes the rules now need are one 45-minute block.
   const stored = { id: 'a:b', startAt: at('02:30'), endAt: at('02:45'), durationMinutes: 15, originId: 'a', destinationId: 'b', title: 'Visit b' }
   assert.deepEqual(keep({ fixed: [first, second], travel: [stored] }), { startAt: at('02:00'), endAt: at('02:45'), durationMinutes: 45 })
-  // Travel that no longer fits was never reserved, so nothing is kept; a stored leg is kept as it was.
+  // F-56: travel that an absence now overlaps stays reserved, with its conflict named, so it is kept as the workload
+  // counted it, joined with a stored leg into one block.
   const blocked = { exceptions: [{ kind: 'unavailable', start: at('02:00'), end: at('02:30') }] }
-  assert.equal(keep({ fixed: [first, second], ...blocked }), null)
-  assert.deepEqual(keep({ fixed: [first, second], travel: [stored], ...blocked }), { startAt: at('02:30'), endAt: at('02:45'), durationMinutes: 15 })
+  assert.deepEqual(keep({ fixed: [first, second], ...blocked }), { startAt: at('02:00'), endAt: at('02:45'), durationMinutes: 45 })
+  assert.deepEqual(keep({ fixed: [first, second], travel: [stored], ...blocked }), { startAt: at('02:00'), endAt: at('02:45'), durationMinutes: 45 })
+  // Travel is never reserved outside working hours, so a first visit at 08:30 keeps none.
+  const early = visitAt('e', '00:30', '01:30', 'Block 303', 30)
+  assert.equal(travelBefore(context(at('00:00'), at('09:30'), { fixed: [early] }), 'e', at('00:30')), null)
   assert.equal(travelBefore(context(at('00:00'), at('09:30'), { fixed: [first] }), 'missing', at('02:45')), null)
 })
 
