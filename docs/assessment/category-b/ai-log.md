@@ -1,12 +1,22 @@
 # SyncAI AI assistance log
 
-**Last updated:** 18 December 2026  
-**AI assistant:** OpenAI Codex  
-**Scope:** My Plan and Smart Planning (B011–B020), case-to-duty linking, and the A003 email-to-task work. The Case Action Centre appears here as an integration dependency owned by another team member.
+**Last updated:** 31 December 2026  
+**AI assistants:** OpenAI Codex, to 25 December 2026; Claude Code by Anthropic, using Claude Opus 5.5, from 26 December 2026  
+**Scope:** My Plan and Smart Planning (B011–B020), case-to-duty linking, email intake, the A003 email-to-task and A007 duplicate detection work, A001 quick task capture, and the merge and documentation for the individual assessment. The Case Action Centre appears here as an integration dependency owned by another team member.
 
 I used Codex to inspect the codebase, help implement and refine features, review integration risks, write and run tests, troubleshoot local setup, and draft documentation and PR copy. I set the scope and acceptance criteria, steered the UI through feedback, and performed the live Microsoft workflow test. This log reconstructs the main work from the development conversation and repository. Requests below are paraphrased.
 
-## Development record
+From 26 December I used Claude Code to audit the feature, fix the findings, verify changes locally, prepare and guide live Microsoft checks, merge `main` and prepare the assessment documentation. It worked under rules I set:
+
+- External AI processing used only approved synthetic data, and no real EMS information was sent to AI services or personal Microsoft accounts.
+- The shared Railway database was never accessed. Database tests ran on disposable local Docker PostgreSQL.
+- Nothing was committed, pushed, merged or deployed without my approval. I made every commit myself.
+- Authentication, authorisation and tests were not weakened, and no test timeout was raised to hide a failure.
+- No EMS policy, SLA requirement or priority rule was invented. Product decisions are recorded as decisions, not as EMS requirements.
+
+I reviewed and approved each stage before the next one started.
+
+## Development record to PR #35 (OpenAI Codex)
 
 | Area | Request and AI assistance | My decisions and verification |
 | --- | --- | --- |
@@ -27,7 +37,43 @@ I used Codex to inspect the codebase, help implement and refine features, review
 - **Verified live:** School Outlook mailbox → Power Automate → Microsoft To Do → SyncAI **My Microsoft To Do**.
 - **Open at this milestone:** Live Power Automate delivery to the SyncAI pending intake API and the production smoke check for the merged application. The intake API passed synthetic delivery tests.
 
+## Phase 3C email work, 18–25 December 2026
+
+Between PR #35 and 26 December I built the email-to-task work:
+- email details for Microsoft To Do tasks (Phase 3C.2);
+- email task intelligence (3C.3);
+- the manager-reviewed import into Smart Planning (3C.4) and its UI polish (3C.4.1);
+- duplicate issue detection (A007).
+
+Codex was the assistant in this period; this log does not itemise its part. The phase documents record the work: [Microsoft To Do email details](microsoft-todo-email-details.md), [email task intelligence](email-task-intelligence.md), [email-to-Smart Planning import](email-to-smart-planning.md), [UI polish](planning-task-ui-polish.md) and [duplicate issue detection](email-duplicate-review.md).
+
+## Development record from 26 December 2026 (Claude Code)
+
+| Area | Request and AI assistance | My decisions and verification |
+| --- | --- | --- |
+| Functional audit (Phase 3D.1), 26 Dec | Claude Code audited the feature against the prototype and the B011–B020 requirements, ran probes on a disposable local PostgreSQL, and recorded its findings (F-numbers) with a prioritised remediation plan ([audit](SMART_PLANNING_FINAL_AUDIT.md)). The audit changed no code. | I reviewed the findings and approved the remediation batches that followed. |
+| Remediation batches 1–3, 26 Dec | Claude Code made the database test guard and CI settings reliable (F-09, F-02), kept recorded work counting towards the daily limit (F-01), and added general manager rejection of email duty requests (F-03), each with tests ([audit §14](SMART_PLANNING_FINAL_AUDIT.md#14-phase-3d2-remediation-log)). | I approved each batch after reviewing its local results. B011 became Fully implemented. |
+| Batch 4 gap analysis, 26 Dec | Claude Code compared the remaining requirements with the code and proposed a completion plan ([gap analysis](SMART_PLANNING_BATCH4_GAP_ANALYSIS.md)). | I approved it with seven policy decisions (Q1–Q7): block invalid bookings with no manager override; no cross-mailbox Outlook access; reserve travel before the first or only visit, an assumption pending EMS; preserve recorded travel; let officers release their own eligible future blocks; show workload for accepted weeks too; and apply the planner's hard deadline to fixed bookings, with priority advisory only. |
+| Sub-batches 4A–4D, 26–27 Dec | Claude Code built shared validation for manager bookings, meeting protection and post-booking conflict messages, officer release of blocks, historical field-visit travel and weekly workload visibility, with database tests and mutation checks. Historical travel needed one new column (`duty_progress.travel`). | I approved each sub-batch, and the new column for local development only. B012, B015, B016 and B020 became Fully implemented. |
+| Outlook protection, 4E and 4E.1, 27–28 Dec | Claude Code made the browser and the server read Outlook the same way, checked conflicts against all of the officer's own commitments, and showed and checked the travel before accepted fixed bookings. It prepared a guarded runbook for a live check on a local database. | I decided that checking while My Plan is open, for the loaded period, is enough. There is no background monitoring, stored token, new permission or cross-mailbox access. |
+| Live Microsoft check (B014), 29 Dec | Claude Code checked that the live API used a local database and not Railway, removed the AI and email settings from its environment, and guided the steps E1–E14. | I ran the check with my own personal Microsoft account and synthetic meetings, because the school tenant needs administrator consent for Calendars.Read. Every step passed. I approved B014 as Fully implemented for the verified personal-account workflow. The school or EMS tenant is not verified. |
+| My Plan UI fixes and F-56, 29 Dec | At my request Claude Code fixed the overlapping "+1 more" label and added the dark theme to My Plan (F-26). It then kept a visit's travel reserved when a meeting overlaps it (F-56). | I asked for travel shortened by working hours or an earlier visit to be named in the message. I repeated the live E13 step and it passed. Category B was then frozen. |
+| A001 quick task capture, 29–30 Dec | Claude Code built task capture for officers: standalone or case-linked tasks go straight into their own backlog, and they can edit or delete only their own unscheduled tasks. It found and fixed F-57, where a manager's case-only change did not end the officer's rights, and prepared a live check. | I chose option A, with no approval queue: a product decision, not an EMS policy. I approved the F-57 fix as an exception to the Category B freeze. I ran the live check (A1–A13) with two of my personal accounts, giving the manager role locally, and approved A001 as Fully implemented for the approved design. A010 stays Partially implemented. |
+| My Tasks proposal, 30 Dec | From my decisions, Claude Code wrote a pre-implementation review ([proposal](MY_TASKS_PROPOSAL.md)). | It awaits my approval. Nothing in it is implemented. |
+| Merge of `main`, 31 Dec | Claude Code resolved the merge conflicts with my teammates' work, renumbered my migrations 7, 8 and 10 to 12, 13 and 14 after `main`'s 1–11, and verified the result on a throwaway PostgreSQL 16 ([audit §16](SMART_PLANNING_FINAL_AUDIT.md#16-merge-of-main-into-featuresmart-planning-31-dec-2026)). | I approved the renumbering and the related changes to a teammate's two test files, reviewed the results and committed the merge. Railway was not accessed, so its migration history is unverified and must be checked before any deployment. |
+| Assessment documentation, 31 Dec | Claude Code combined my Smart Planning documents into one file, moved my documents into this folder and wrote the Category B assessment documents from the code. Helper agents gathered cited facts from the code, and Claude Code checked them before use. | I chose which documents to include and where they go. Changes to my teammate's files go to them as proposals. |
+
+## Verification at the 31 December merge
+
+- **Backend:** 319 tests passed and none were skipped, against a throwaway PostgreSQL 16 (a local run with CI's settings).
+- **Frontend:** 320 tests passed and none were skipped. Lint reported no errors, and the production build passed.
+- **Migrations:** 21 of 21 checks passed: a fresh database, upgrades from `main` and from PR #35, reruns, and a database with the old numbers being refused.
+- **Verified live:** the B014 Outlook workflow on 29 December and A001 in the running app on 30 December, both with my personal Microsoft accounts.
+- **Not verified:** GitHub Actions has not run these changes, including PostgreSQL 18. Nor are the school or EMS Microsoft tenant, a live Microsoft manager sign-in, or Railway's migration history.
+
 ## Individual component
+
+*This section shows the component at the PR #35 milestone (16 December 2026). The current documentation is in this folder: the [Category B overview](README.md), [use cases](use-cases.md), [database schema](database-schema.md), [API documentation](api-documentation.md), [OpenAPI specification](openapi.yaml) and [traceability matrix](traceability-matrix.md).*
 
 ### Use Cases
 
@@ -56,7 +102,7 @@ The following PostgreSQL tables cover this component. My Plan reuses the existin
 | `case_email_intake` | Stores source mailbox, message ID, sanitised plain text, timestamps, optional team, and JSONB extraction. The mailbox and message ID pair is unique. |
 | `case_email_intake_audit` | References an intake receipt and records the actor where applicable, timestamp, and `received` or `opened` action. |
 
-Migration 5 adds the optional case reference and sets it to null if the parent case is deleted. Migration 6 adds the intake and intake audit tables. [Planning schema](../server/src/dutySchema.js) · [Migrations](../server/src/db.js) · [Intake schema](../server/src/emailIntake.js)
+Migration 5 adds the optional case reference and sets it to null if the parent case is deleted. Migration 6 adds the intake and intake audit tables. [Planning schema](../../../server/src/dutySchema.js) · [Migrations](../../../server/src/db.js) · [Intake schema](../../../server/src/emailIntake.js)
 
 ### API Documentation
 
@@ -78,12 +124,17 @@ My Plan routes use the signed-in user’s bearer token. The server enforces role
 | `POST /api/integrations/email-intake` | Service bearer. Supply `sourceMailbox`, `messageId`, `subject`, `bodyText`, and `receivedAt`. | Returns `{ id, status, duplicate }`, with `201` for first delivery and `200` for a duplicate. |
 | `GET /api/case-intake`, `GET /api/case-intake/:id` | Authorised manager. Listing accepts an optional `before` cursor. | Returns scoped summaries or an audited receipt detail. An out-of-scope receipt returns `404`. |
 
-The case picker reads from the existing `GET /api/cases` endpoint. [Express route handlers](../server/src/app.js) · [Email intake request and response contract](power-automate-email-intake.md)
+The case picker reads from the existing `GET /api/cases` endpoint. [Express route handlers](../../../server/src/app.js) · [Email intake request and response contract](../../power-automate-email-intake.md)
 
 ## Project references
 
-- [Smart Planning feature tracker](../SMART_PLANNING_FEATURE_TRACKER.md)
-- [Smart Planning parity audit](../SMART_PLANNING_PARITY.md)
-- [Power Automate email intake setup](power-automate-email-intake.md)
-- [Case Action Centre email intake handover](case-action-centre-email-handover.md)
+- [Category B overview](README.md)
+- [Smart Planning feature tracker](SMART_PLANNING_FEATURE_TRACKER.md)
+- [Smart Planning parity audit](SMART_PLANNING_PARITY.md)
+- [Final audit and remediation log](SMART_PLANNING_FINAL_AUDIT.md)
+- [Batch 4 gap analysis](SMART_PLANNING_BATCH4_GAP_ANALYSIS.md)
+- [Smart Planning PostgreSQL tests](smart-planning-database-tests.md)
+- [My Tasks proposal](MY_TASKS_PROPOSAL.md)
+- [Power Automate email intake setup](../../power-automate-email-intake.md)
+- [Case Action Centre email intake handover](../../case-action-centre-email-handover.md)
 - [PR #35](https://github.com/feliciatanxl/SyncAI/pull/35)

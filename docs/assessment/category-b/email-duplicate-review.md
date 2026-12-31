@@ -146,4 +146,4 @@ After rejection, both exact source references were replayed through the local st
 - **Results.** Local CI-equivalent backend run: 173/173 pass, 0 skipped. Default run without a database: 119 tests, 115 pass, 4 skipped. Frontend planning and email tests: 146/146. All ten server mutations were caught. Six of seven client mutations were caught; the seventh is equivalent.
 - **Browser.** The screens were checked with synthetic data in a local harness with stubbed API and Microsoft responses, at desktop width and in a 390 px frame (`.cache/phase-3d2-batch3/screenshots/`). Live verification with a Microsoft manager sign-in was not performed, and GitHub Actions has not run these changes.
 
-Details are in [audit §14, Batch 3](../SMART_PLANNING_FINAL_AUDIT.md#14-phase-3d2-remediation-log).
+Details are in [audit §14, Batch 3](SMART_PLANNING_FINAL_AUDIT.md#14-phase-3d2-remediation-log).

@@ -3,6 +3,7 @@
 | | |
 |---|---|
 | Audit date | 26 December 2026 |
+| Location | Moved on 31 Dec 2026, with the other Smart Planning documents, from the repository root and `docs/` to `docs/assessment/category-b/`. Paths mentioned in entries before that date are their old locations |
 | Branch | `feature/smart-planning` at `94e6b3b`, plus uncommitted working-tree changes |
 | Scope | Category B Smart Planning (B011–B020, primary). Category A Task Intelligence (A001–A010, supplementary). Email-to-Smart Planning integration |
 | Method | Read-only audit. No repository files were changed except this report. Commands and probes ran locally. No database other than a disposable local Docker PostgreSQL was used. No Groq, Microsoft Graph or other external calls were made |
@@ -2948,6 +2949,8 @@ Where the database can show a result, my read-only check matched it.
 
 **Status: merge resolved and staged, not committed, for the user's review. GitHub Actions has not run.**
 
+*Update, 31 Dec 2026: after this review the user committed the merge locally as `3b1babe` (parents `6fc7e65` and `ae8abf6`). It is not pushed, and GitHub Actions has not run. The rest of this section describes the state before that commit.*
+
 ### 16.1 What is merged
 
 - **`main` at `ae8abf6`.** Since the merge base (`a1f8d60`), three pull requests:
@@ -3045,3 +3048,4 @@ Where the database can show a result, my read-only check matched it.
 - **Not in the merge:** `MY_TASKS_PROPOSAL.md` stays untracked. The outdated Ask SyncAI description ("the full planning engine is coming", `server/src/assistant.js`) is left for a separate fix.
 - **Not committed or pushed:** the user commits after review. GitHub Actions, including PostgreSQL 18, has not run.
 - **Deployment safeguards:** F-55 and F-30 stay open until Railway's recorded history is verified (§16.5) and the team approves.
+- **Committed afterwards (31 Dec 2026):** by the user, locally, as `3b1babe`. It is not pushed. `MY_TASKS_PROPOSAL.md` stayed out of it.
