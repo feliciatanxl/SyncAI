@@ -2,13 +2,13 @@
 
 **Student:** Tan Xiu Li Felicia  
 **Category:** Category C — Operations Command & Case Action Centre  
-**Source Branch & Commit:** `feature/whatsapp-webhook` (`e5c9cd6fd8f508c7f6e0b04ce892d9d3cad03f70` + assessment-readiness alignment; live `syncai-webhook` deployment `bbf1aa79`)
+**Baseline & Deployment Status:** `origin/main` (`f156e7c`, PR #40) + validated directly against isolated PostgreSQL 18 (`migrate()` + `verifySchema()`) on `feature/railway-fullstack-deployment`
 
 ---
 
 ## 1. Database Overview
 
-SyncAI uses a single shared **PostgreSQL** relational database hosted on Railway (`pg` driver in Node.js). Category C operational data spans **18 Category C-specific tables** defined in [server/src/cases.js](../../../server/src/cases.js) across migrations **V1, V3, V4, V7, V8, and V9**, linked directly to **4 shared group tables** (`users`, `teams`, `activity`, and V5 `duties.case_id`).
+SyncAI uses a single shared **PostgreSQL** relational database hosted on Railway (`pg` driver in Node.js; **34 tables** total across **V1–V14** plus baseline `SCHEMA` and `DUTY_SCHEMA`). Category C operational data spans **18 Category C-specific tables** defined in [server/src/cases.js](../../../server/src/cases.js) across migrations **V1, V3, V4, V7, V8, V9, and V11**, linked directly to **6 shared group/cross-category tables** (`users`, `teams`, `activity`, V5/V10 `duties.case_id`, and V6 `case_email_intake` / `case_email_intake_audit`).
 
 - **Transactional Integrity:** All operational mutations execute inside explicit `BEGIN ... COMMIT` / `ROLLBACK` transactions in `cases.js` and `caseComms.js` using row-level `FOR UPDATE` locks and PostgreSQL advisory locks (`727001` for migrations, `727002` for sequential `CAS-YYYY-XXXX` numbering).
 - **Real-Time Notification Trigger:** Migration V8 attaches `trg_case_whatsapp_messages_notify` (`notify_whatsapp_sync()`) to `case_whatsapp_messages` (extended in V9 with `contactId` and `senderUserId`) so inserts/updates from both the main API and standalone webhook receiver emit non-PII routing JSON on `pg_notify('syncai_wa_sync', ...)`.
@@ -551,7 +551,8 @@ erDiagram
 | `reconciled_at` / `_by` / `reconcile_note` | `TIMESTAMPTZ` / `UUID` / `TEXT` | FK | Yes | `NULL` | Manual resolution of `'sending'` / `'delivery_unknown'` submissions (`-> users(id)`). |
 | `retain_until` / `created_at` | `TIMESTAMPTZ` | — | No | `now() + 180d` / `now()` | Retention horizon (`WHATSAPP_RETENTION_DAYS`) & message time. |
 
-- **Indexes:** `case_wa_request_once UNIQUE (case_id, client_request_id) WHERE case_id IS NOT NULL AND client_request_id IS NOT NULL`, `case_wa_provider_msg_once UNIQUE (provider_message_id) WHERE provider_message_id IS NOT NULL`, `case_wa_case_created`, `case_wa_contact_created`, `case_wa_unmatched`, and V8 `case_wa_unmatched_conv (from_phone_e164, business_phone_number_id, created_at DESC) WHERE match_status = 'unmatched'`.
+- **Indexes:** `case_wa_request_once UNIQUE (case_id, client_request_id) WHERE case_id IS NOT NULL AND client_request_id IS NOT NULL`, `case_wa_provider_msg_once UNIQUE (provider_message_id) WHERE provider_message_id IS NOT NULL`, `case_wa_case_created`, `case_wa_contact_created`, `case_wa_unmatched`, V8 `case_wa_unmatched_conv (from_phone_e164, business_phone_number_id, created_at DESC) WHERE match_status = 'unmatched'`, and V11 `case_whatsapp_messages_thread_order (case_id, contact_id, created_at DESC, event_seq DESC)`.
+- **Constraints note:** `case_whatsapp_messages_sender_role_check` enforces `sender_role IS NULL OR sender_role IN ('manager', 'member', 'admin')`; `case_whatsapp_messages_send_method_check` enforces `('manual', 'ai_assisted', 'retry', 'template', 'inbound')`.
 - **Database Trigger (V8 -> V9):** `trg_case_whatsapp_messages_notify AFTER INSERT OR UPDATE OF status, match_status, case_id, contact_id, acknowledged_at` executes `notify_whatsapp_sync()` (including `contactId` and `senderUserId` in V9).
 
 ---
@@ -587,8 +588,9 @@ erDiagram
 
 - **`users` (`db.js`):** Entra `(tenant_id, object_id)` identity, `role` (`admin` / `manager` / `member`), `status` (`pending` / `active` / `disabled`). Referenced by `cases.owner_id`, actor columns, `case_whatsapp_message_reads`, `case_whatsapp_drafts`, and `whatsapp_org_settings`.
 - **`teams` (`db.js`):** Team units referenced by `cases.team_id` (`ON DELETE RESTRICT`).
-- **`activity` (`db.js`):** Append-only system governance log receiving redacted `case_*` and `whatsapp_settings_*` metadata events alongside `case_history`.
-- **`duties` (`dutySchema.js`):** Planning work items storing optional V5 link `case_id UUID REFERENCES cases(id) ON DELETE SET NULL`.
+- **`activity` (`db.js`):** Append-only system governance log receiving redacted `case_*` and `whatsapp_settings_*` / `whatsapp_connection_checked` metadata events alongside `case_history`.
+- **`duties` (`dutySchema.js`):** Planning work items storing optional V5/V10 link `case_id UUID REFERENCES cases(id) ON DELETE SET NULL`.
+- **`case_email_intake` & `case_email_intake_audit` (`db.js`, V6):** Pending Power Automate email intake queue scoped to `teams(id)` feeding future Category C intake triage ([handover](../category-b/case-action-centre-email-handover.md)).
 
 ---
 
@@ -601,18 +603,21 @@ erDiagram
 
 ---
 
-## 5. Complete Shared Database Migration History (V1–V11)
+## 5. Complete Shared Database Migration History (V1–V14)
 
 | Version | Migration Name | Owner / Module | Objects Introduced / Modified | Code & Deployment Verification Status |
 | :--- | :--- | :--- | :--- | :--- |
-| `1` | `case_action_centre_v1` | Category C (`CASE_SCHEMA`) | `cases`, `case_contacts`, `case_blockers`, `case_checkpoints`, `case_evidence`, `case_events`, `case_history` | Registered in `db.js`; confirmed on `origin/main` & prior Railway ledger. |
-| `2` | `activity_event_idempotency` | Shared Identity | `activity.event_id`, `activity_event_once` unique index | Registered in `db.js`; confirmed on `origin/main` & prior Railway ledger. |
-| `3` | `case_action_centre_v2_crud` | Category C (`CASE_SCHEMA_V2`) | `case_evidence_files`, `user_notification_reads`, case/blocker/checkpoint/evidence archive & withdrawal columns | Registered in `db.js`; confirmed on `origin/main` & prior Railway ledger. |
-| `4` | `whatsapp_communication_intelligence` | Category C (`CASE_SCHEMA_V4`) | `case_contacts.id` PK promotion + consent/phone columns, `case_whatsapp_messages`, `whatsapp_webhook_events` | Registered in `db.js`; confirmed on `origin/main` & prior Railway ledger. |
-| `5` | `planning_duty_case_link` | Team — Category B Planning | Nullable `duties.case_id` FK (`ON DELETE SET NULL`) + `duties_case_id` index | Reconciled in `db.js`; preserved from `origin/main`. |
-| `6` | `case_email_intake_foundation` | Team — Email Intake | `case_email_intake`, `case_email_intake_audit` | Reconciled in `db.js`; preserved from `origin/main`. |
-| `7` | `case_action_centre_v3_complete_crud` | Category C (`CASE_SCHEMA_V7`) | `cases.cancelled_*`, `case_evidence_revisions`, `case_event_revisions`, `case_whatsapp_drafts`, `case_contacts.active`/channels, `retry_of_message_id` | Registered in `db.js`; verified on isolated Postgres 16/18 and confirmed applied on Railway. |
-| `8` | `whatsapp_persistent_conversation_routing` | Category C (`CASE_SCHEMA_V8`) | `business_phone_number_id`, `business_phone_e164`, `whatsapp_conversation_routes`, `notify_whatsapp_sync()` trigger | Registered in `db.js` on `feature/whatsapp-webhook`; verified on isolated local PostgreSQL 18 (V7->V8 upgrade, `'default'` -> concrete line ID promotion, preservation, and idempotency tests) and **applied/verified on Railway PostgreSQL (`2026-12-22T04:04:47Z`).** |
-| `9` | `whatsapp_shared_collaboration_v9` | Category C (`CASE_SCHEMA_V9`) | `case_whatsapp_messages.sender_role` & `send_method`, `case_whatsapp_message_reads` (backfilled from `staff_read_*`), `whatsapp_org_settings` (`'default'`), `notify_whatsapp_sync()` trigger update | Registered in `db.js` on `feature/whatsapp-webhook`; verified on isolated local PostgreSQL 18 (V6->V9, V7->V9, V8->V9 upgrades, data preservation & idempotency tests) and **applied/verified on Railway PostgreSQL (`2026-12-22T08:07:34Z`).** |
-| `10` | `planning_duty_case_link_repair` | Team / Category B & C (`PLANNING_DUTY_CASE_LINK_SQL`) | Idempotent repair of `duties.case_id` and `duties_case_id` index in `current_schema()` | Registered in `db.js` on `feature/whatsapp-webhook`; verified on isolated PostgreSQL 18; pending Railway deployment. |
-| `11` | `whatsapp_message_ordering_and_attribution_v11` | Category C (`CASE_SCHEMA_V11`) | `case_whatsapp_messages.event_seq`, `case_whatsapp_messages_thread_order` index, and scoped `send_method = 'inbound'` repair for Meta inbound rows | Registered in `db.js` on `feature/whatsapp-webhook`; verified on isolated PostgreSQL 18; pending Railway deployment. |
+| `1` | `case_action_centre_v1` | Category C (`CASE_SCHEMA`) | `cases`, `case_contacts`, `case_blockers`, `case_checkpoints`, `case_evidence`, `case_events`, `case_history` | Registered in `db.js`; verified locally & on Railway Postgres. |
+| `2` | `activity_event_idempotency` | Shared Identity | `activity.event_id`, `activity_event_once` unique index | Registered in `db.js`; verified locally & on Railway Postgres. |
+| `3` | `case_action_centre_v2_crud` | Category C (`CASE_SCHEMA_V2`) | `case_evidence_files`, `user_notification_reads`, case/blocker/checkpoint/evidence archive & withdrawal columns | Registered in `db.js`; verified locally & on Railway Postgres. |
+| `4` | `whatsapp_communication_intelligence` | Category C (`CASE_SCHEMA_V4`) | `case_contacts.id` PK promotion + consent/phone columns, `case_whatsapp_messages`, `whatsapp_webhook_events` | Registered in `db.js`; verified locally & on Railway Postgres. |
+| `5` | `planning_duty_case_link` | Team — Category B Planning | Nullable `duties.case_id` FK (`ON DELETE SET NULL`) + `duties_case_id` index | Reconciled in `db.js`; verified locally & on Railway Postgres. |
+| `6` | `case_email_intake_foundation` | Team — Email Intake | `case_email_intake`, `case_email_intake_audit` | Reconciled in `db.js`; verified locally & on Railway Postgres. |
+| `7` | `case_action_centre_v3_complete_crud` | Category C (`CASE_SCHEMA_V7`) | `cases.cancelled_*`, `case_evidence_revisions`, `case_event_revisions`, `case_whatsapp_drafts`, `case_contacts.active`/channels, `retry_of_message_id` | Registered in `db.js`; verified locally & on Railway Postgres. |
+| `8` | `whatsapp_persistent_conversation_routing` | Category C (`CASE_SCHEMA_V8`) | `business_phone_number_id`, `business_phone_e164`, `whatsapp_conversation_routes`, `notify_whatsapp_sync()` trigger | Registered in `db.js`; verified locally & on Railway Postgres. |
+| `9` | `whatsapp_shared_collaboration_v9` | Category C (`CASE_SCHEMA_V9`) | `case_whatsapp_messages.sender_role` & `send_method`, `case_whatsapp_message_reads`, `whatsapp_org_settings`, `notify_whatsapp_sync()` update | Registered in `db.js`; verified locally & on Railway Postgres. |
+| `10` | `planning_duty_case_link_repair` | Team / Category B & C (`PLANNING_DUTY_CASE_LINK_SQL`) | Idempotent repair of `duties.case_id` and `duties_case_id` index in `current_schema()` | Registered in `db.js`; verified on isolated Postgres 18 & Railway Postgres. |
+| `11` | `whatsapp_message_ordering_and_attribution_v11` | Category C (`CASE_SCHEMA_V11`) | `case_whatsapp_messages.event_seq`, `case_whatsapp_messages_thread_order` index, and scoped `send_method = 'inbound'` repair for Meta inbound rows | Registered in `db.js`; verified on isolated Postgres 18 & Railway Postgres. |
+| `12` | `planning_email_imports` | Category B (`EMAIL_PLANNING_SCHEMA`) | `planning_email_imports`, `planning_email_import_sources` | Merged in PR #40 (`f156e7c`); verified on isolated Postgres 18 & applied on Railway Postgres. |
+| `13` | `planning_email_duplicate_review` | Category B | `planning_email_imports.duplicate_review` JSONB column | Merged in PR #40 (`f156e7c`); verified on isolated Postgres 18 & applied on Railway Postgres. |
+| `14` | `planning_progress_travel_snapshot` | Category B | `duty_progress.travel` JSONB column + `duty_progress_travel_snapshot` check constraint | Merged in PR #40 (`f156e7c`); verified on isolated Postgres 18 & applied on Railway Postgres. |

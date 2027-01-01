@@ -3,7 +3,7 @@
 - **Student Name:** Tan Xiu Li Felicia
 - **Team:** Team 24
 - **Individual Contribution:** Category C — Operations Command & Case Action Centre
-- **Documented Branch & Commit:** `feature/whatsapp-webhook` (`e5c9cd6fd8f508c7f6e0b04ce892d9d3cad03f70` + assessment-readiness alignment; live `syncai-webhook` deployment `bbf1aa79`)
+- **Baseline & Deployment Status:** `origin/main` (`f156e7c`, PR #40) + Railway full-stack preparation on `feature/railway-fullstack-deployment` (`syncai-webhook` live on Railway; `Postgres` V1–V14 live; `syncai-api` & `syncai-frontend` deployment config prepared)
 
 ---
 
@@ -20,8 +20,8 @@ Category C encompasses SyncAI's operational estate case command centre and integ
 ## Mandatory Assessment Deliverables
 
 1. **[Use Cases](./use-cases.md)** — Actor model, Category C Mermaid use case diagram (`UC-C-01` to `UC-C-15`), full tabular use case specifications, and verified backend business rules.
-2. **[Database Schema](./database-schema.md)** — Category C focused Mermaid ER diagram, complete column/constraint/index data dictionary across 18 Category C tables plus 4 shared references, design decisions, and V1–V9 migration registry.
-3. **[API Documentation](./api-documentation.md)** — Complete REST & SSE endpoint documentation (64 paths / 71 operations including explicit `501` stubs and Admin org WhatsApp endpoints), request/response schemas, HTTP status matrix, Meta webhook security, and Groq AI contracts.
+2. **[Database Schema](./database-schema.md)** — Category C focused Mermaid ER diagram, complete column/constraint/index data dictionary across 18 Category C tables plus shared references (`users`, `teams`, `activity`, `duties`, `case_email_intake*`), design decisions, and V1–V14 migration registry.
+3. **[API Documentation](./api-documentation.md)** — Complete REST & SSE endpoint documentation (64 paths / 71 operations including explicit `501` stubs and Admin org WhatsApp endpoints), request/response schemas, HTTP status matrix, Meta webhook security, Groq AI contracts, and cross-category integrations.
 
 ## Supplementary Technical Documentation
 
@@ -31,5 +31,5 @@ Category C encompasses SyncAI's operational estate case command centre and integ
 ## Shared Application Dependencies
 
 - **Group Architecture & Full Schema:** [Group System Architecture](../group/system-architecture.md) and [Group Entity Relationship Diagram](../group/entity-relationship-diagram.md).
-- **Identity & Governance (Category G):** Depends on Entra ID JWT validation (`server/src/auth.js`), `users`, `teams`, `team_memberships`, and governance `activity`.
-- **Smart Work Planning (Category B):** Exposes `cases` to `duties.case_id` (`PLANNING_DUTY_CASE_LINK_SQL` V5) for duty-to-case linkage.
+- **Identity & Governance (Category G):** Depends on Entra ID JWT validation (`server/src/auth.js`), `users`, `teams`, `team_memberships`, and governance `activity`. Officer-initiated closure requests, reopening closed cases, approval decisions, and member reassignment requests return `501 Not Implemented` pending Approvals workflow integration.
+- **Smart Work Planning & Email Intake (Category B):** Exposes `cases` to `duties.case_id` (`PLANNING_DUTY_CASE_LINK_SQL` V5 / V10) for duty-to-case linkage in My Plan (`DutyCasePicker.jsx`, `TaskCasePicker.jsx`). Separately, the Power Automate email intake backend (`POST /api/integrations/email-intake`, `GET /api/case-intake*`, V6) populates `case_email_intake` awaiting a Category C manager triage UI ([handover specification](../category-b/case-action-centre-email-handover.md)).

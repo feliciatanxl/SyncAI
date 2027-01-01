@@ -2,7 +2,7 @@
 
 **Student:** Tan Xiu Li Felicia  
 **Category:** Category C — Operations Command & Case Action Centre  
-**Source Branch & Commit:** `feature/whatsapp-webhook` (`e5c9cd6fd8f508c7f6e0b04ce892d9d3cad03f70` + assessment-readiness alignment; live `syncai-webhook` deployment `bbf1aa79`)  
+**Baseline & Deployment Status:** `origin/main` (`f156e7c`, PR #40) + Railway full-stack preparation on `feature/railway-fullstack-deployment`  
 **Machine-Readable Specification:** [openapi.yaml](./openapi.yaml)
 
 ---
@@ -11,7 +11,9 @@
 
 ### 1.1 Architecture & Base Path
 
-SyncAI exposes a RESTful JSON API built on Node.js 22 and Express 5 under the `/api` prefix ([server/src/app.js](../../../server/src/app.js)). File uploads use `multipart/form-data` ([evidenceFiles.js](../../../server/src/evidenceFiles.js)), attachment downloads stream verified binary payloads (`GET /api/cases/:id/evidence/:evidenceId/file`), real-time WhatsApp synchronisation streams Server-Sent Events (`GET /api/whatsapp/stream`), and Meta webhook verification returns `text/plain`.
+SyncAI exposes a RESTful JSON API built on Node.js 22 and Express 5 under the `/api` prefix ([server/src/app.js](../../../server/src/app.js)). In production (`syncai-frontend` Caddy container), browser requests hit same-origin `/api/*` and are reverse-proxied over Railway private networking with buffering disabled (`flush_interval -1`); locally, Vite forwards `/api/*` to `http://localhost:3000`. File uploads use `multipart/form-data` ([evidenceFiles.js](../../../server/src/evidenceFiles.js)), attachment downloads stream verified binary payloads (`GET /api/cases/:id/evidence/:evidenceId/file`), real-time WhatsApp synchronisation streams Server-Sent Events (`GET /api/whatsapp/stream`), and Meta webhook verification returns `text/plain`.
+
+**Key Implementation References:** [`app.js`](../../../server/src/app.js), [`cases.js`](../../../server/src/cases.js), [`caseRules.js`](../../../server/src/caseRules.js), [`caseComms.js`](../../../server/src/caseComms.js), [`evidenceFiles.js`](../../../server/src/evidenceFiles.js), [`whatsapp.js`](../../../server/src/whatsapp.js), [`whatsappWebhook.js`](../../../server/src/whatsappWebhook.js), [`whatsappStream.js`](../../../server/src/whatsappStream.js), [`webhookServer.js`](../../../server/src/webhookServer.js), [`assistant.js`](../../../server/src/assistant.js), [`guardrails.js`](../../../server/src/guardrails.js), and [`CaseActionCentre.jsx`](../../../client/src/features/cases/CaseActionCentre.jsx).
 
 ### 1.2 Authentication, RBAC & Team Scoping
 
@@ -369,3 +371,10 @@ All AI endpoints use Groq (`openai/gpt-oss-120b` via [assistant.js](../../../ser
 | **`POST /api/cases/:id/whatsapp/translate`** *(30/10m limit)* | Translates a scoped `messageId` (preferred, omitting prompt-injection text safely as `aiSource: 'guardrail_blocked'`) or raw `text` into `en`/`zh`/`ms`/`ta`. | Returns `{ translation, targetLanguage, aiSource, model, fallbackReason }`. | Returns sanitised source text via `buildDeterministicTranslation` when Groq is unavailable. |
 | **`POST /api/cases/:id/communications/analyze`** *(30/10m limit)* | Analyses selected `selectedMessageIds`, `selectedEventIds`, or `contactId` conversation to extract follow-up items (`400` if empty, `404` if none found). | Returns `{ actions: [{ kind, title, commitment, proposedDue, responsibleParty, uncertainty, missingInfo, sourceRefs, nextAction }], aiSource, model, fallbackReason, preview }`. | Returns keyword-based `buildDeterministicActions` proposals without inventing due dates (`proposedDue: null`). |
 | **`POST /api/cases/:id/communications/action`** | Commits an officer-reviewed proposal (`{ kind, title (1..200), due (optional) }`) into a non-mandatory `case_checkpoints` item + audit row (`communication_action_created`). | `201 Created` returning updated hydrated case DTO. | Standard DB/validation errors (`400`, `404`, `409` if case locked). |
+
+---
+
+## 7. Cross-Category Integration Interfaces
+
+- **Case-Linked Duties (Category B <-> C, Migrations V5 & V10):** `GET /api/cases` provides the read-only candidate case list consumed by My Plan's `DutyCasePicker.jsx` and `TaskCasePicker.jsx`. Planning mutations (`POST`/`PATCH /api/planning/assignments*`, `POST`/`PATCH /api/planning/tasks`) validate case team scope and reject closed (`409 duty_case_closed`), cancelled (`409 duty_case_cancelled`), or archived (`409 duty_case_archived` / `404 task_case_unavailable`) targets without altering the case record itself.
+- **Power Automate Case Email Intake Queue (Category B -> C Handover, Migration V6):** `POST /api/integrations/email-intake`, `GET /api/case-intake`, and `GET /api/case-intake/:id` ([emailIntake.js](../../../server/src/emailIntake.js)) are documented in full under [Category B API Documentation §3.9](../category-b/api-documentation.md#39-case-email-intake-power-automate) and remain backend-only awaiting a Case Action Centre triage UI ([handover](../category-b/case-action-centre-email-handover.md)).

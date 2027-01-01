@@ -8,8 +8,8 @@ info:
     manual communications), contact consent management, Meta WhatsApp Cloud API routing
     and messaging, and privacy-minimised Groq AI communication intelligence.
 servers:
-  - url: https://api.syncai.example.test/api
-    description: SyncAI Main Express API (placeholder origin; set per deployment)
+  - url: /api
+    description: Production same-origin Caddy reverse proxy (syncai-frontend -> syncai-api private network)
   - url: http://localhost:3000/api
     description: Local Express development server (proxied via Vite /api)
 tags:
@@ -224,6 +224,8 @@ components:
         whatsappAlertCount:
           type: integer
         whatsappUnackedCount:
+          type: integer
+        whatsappAwaitingReplyCount:
           type: integer
         whatsappTotalCount:
           type: integer
