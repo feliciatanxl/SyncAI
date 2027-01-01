@@ -80,9 +80,9 @@ function requireTeam(team) {
 
 async function verifyCaseLink(db, caseId, teamId) {
   if (!caseId) return
-  const { rows: [kase] } = await db.query('SELECT stage FROM cases WHERE id = $1 AND team_id = $2 FOR SHARE', [caseId, teamId])
+  const { rows: [kase] } = await db.query('SELECT stage, archived_at, cancelled_at FROM cases WHERE id = $1 AND team_id = $2 FOR SHARE', [caseId, teamId])
   if (!kase) throw new RuleError(404, 'duty_case_unavailable', 'Choose a case from the assigned officer’s team.')
-  if (kase.stage === 'closed') throw new RuleError(409, 'duty_case_closed', 'Choose an open case to link to this duty.')
+  refuseInactiveCase(kase, 'duty')
 }
 
 function dutyValues(input) {
@@ -248,9 +248,9 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
   async function verifyOwnCase(db, caseId, officerId, teamId) {
     if (!caseId) return
     const { rows: [kase] } = await db.query(
-      'SELECT stage FROM cases WHERE id = $1 AND team_id = $2 AND owner_id = $3 AND archived_at IS NULL FOR SHARE', [caseId, teamId, officerId])
+      'SELECT stage, cancelled_at FROM cases WHERE id = $1 AND team_id = $2 AND owner_id = $3 AND archived_at IS NULL FOR SHARE', [caseId, teamId, officerId])
     if (!kase) throw new RuleError(404, 'task_case_unavailable', 'Choose one of your own open cases. This case isn’t available to you.')
-    if (kase.stage === 'closed') throw new RuleError(409, 'duty_case_closed', 'Choose an open case to link to this task.')
+    refuseInactiveCase(kase, 'task')
   }
 
   // A task is the officer's own while they added it for themselves and nobody else has changed it since: never what a
@@ -991,4 +991,17 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
       })
     },
   }
+}
+
+// PR review (1 Jan 2027): a new or changed case link, from a manager (verifyCaseLink) or an officer (verifyOwnCase),
+// must name a case that is still active: not archived, cancelled or closed. Case Action Centre counts a case as
+// cancelled when it has a cancellation time or the cancelled stage. An archived case is hidden from its officer there,
+// so verifyOwnCase finds no case at all (404 task_case_unavailable). A link made while the case was active is kept
+// when the case later becomes inactive; only a new or changed link is checked.
+function refuseInactiveCase(kase, noun) {
+  if (kase.archived_at) throw new RuleError(409, 'duty_case_archived', `This case is archived. Choose an open case to link to this ${noun}.`)
+  if (kase.cancelled_at || kase.stage === 'cancelled') {
+    throw new RuleError(409, 'duty_case_cancelled', `This case was cancelled. Choose an open case to link to this ${noun}.`)
+  }
+  if (kase.stage === 'closed') throw new RuleError(409, 'duty_case_closed', `Choose an open case to link to this ${noun}.`)
 }

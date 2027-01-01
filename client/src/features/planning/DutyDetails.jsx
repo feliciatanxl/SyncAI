@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Badge, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, MessageBar, MessageBarBody,
 } from '@fluentui/react-components'
@@ -10,6 +10,10 @@ import { ownTaskState } from './ownTasks.js'
 export default function DutyDetails({ duty, priorityFactors, formatTime, onClose, onEdit, onCancel, onPlace, onRecord, advice, conflicts, outlook, guidance,
   onEditTask, onDeleteTask }) {
   const [confirmation, setConfirmation] = useState(false)
+  // The Cancel duty or Delete task button is replaced by the question, so focus moves to the question (PR review,
+  // 1 Jan 2027), as it does when a block is returned from a draft.
+  const question = useRef(null)
+  useEffect(() => { if (confirmation) question.current?.focus() }, [confirmation])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const manageable = duty.canManage && duty.status !== 'cancelled'
@@ -70,7 +74,7 @@ export default function DutyDetails({ duty, priorityFactors, formatTime, onClose
             <ProgressHistory history={duty.progressHistory} formatTime={formatTime} />
             {advice && <DutyAdvice id={duty.id} {...advice} />}
             {own && !own.editable && <p className="assign-duty-note">{own.reason}</p>}
-            {confirmation && <p>{editable ? 'Delete this task? It is removed from your Unscheduled Tasks. Its record is kept, and a linked case is not changed.'
+            {confirmation && <p className="planning-duty-confirm" ref={question} tabIndex={-1}>{editable ? 'Delete this task? It is removed from your Unscheduled Tasks. Its record is kept, and a linked case is not changed.'
               : 'Cancel this assignment? It will be removed from the active calendar or backlog.'}</p>}
             {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
           </DialogContent>

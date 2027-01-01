@@ -124,7 +124,7 @@ My Plan routes use the signed-in user’s bearer token. The server enforces role
 | `POST /api/integrations/email-intake` | Service bearer. Supply `sourceMailbox`, `messageId`, `subject`, `bodyText`, and `receivedAt`. | Returns `{ id, status, duplicate }`, with `201` for first delivery and `200` for a duplicate. |
 | `GET /api/case-intake`, `GET /api/case-intake/:id` | Authorised manager. Listing accepts an optional `before` cursor. | Returns scoped summaries or an audited receipt detail. An out-of-scope receipt returns `404`. |
 
-The case picker reads from the existing `GET /api/cases` endpoint. [Express route handlers](../../../server/src/app.js) · [Email intake request and response contract](../../power-automate-email-intake.md)
+The case picker reads from the existing `GET /api/cases` endpoint. [Express route handlers](../../../server/src/app.js) · [Email intake request and response contract](power-automate-email-intake.md)
 
 ## Project references
 
@@ -135,6 +135,6 @@ The case picker reads from the existing `GET /api/cases` endpoint. [Express rout
 - [Batch 4 gap analysis](SMART_PLANNING_BATCH4_GAP_ANALYSIS.md)
 - [Smart Planning PostgreSQL tests](smart-planning-database-tests.md)
 - [My Tasks proposal](MY_TASKS_PROPOSAL.md)
-- [Power Automate email intake setup](../../power-automate-email-intake.md)
-- [Case Action Centre email intake handover](../../case-action-centre-email-handover.md)
+- [Power Automate email intake setup](power-automate-email-intake.md)
+- [Case Action Centre email intake handover](case-action-centre-email-handover.md)
 - [PR #35](https://github.com/feliciatanxl/SyncAI/pull/35)

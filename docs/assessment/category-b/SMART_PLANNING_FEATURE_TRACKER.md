@@ -112,6 +112,11 @@ Legacy limitation: progress recorded before migration 10 keeps 4C's behaviour. *
   - **Railway's recorded migration history is unverified.** It was not accessed. A read-only check of it is a prerequisite for any future deployment. F-55 and F-30 stay open as deployment safeguards until it is verified and the team approves.
   - **Not done.** Not committed or pushed. GitHub Actions, including PostgreSQL 18, has not run.
   - **Later on 31 Dec 2026:** the user committed the merge locally as `3b1babe`. It is not pushed, and GitHub Actions has not run.
+- **Pull request review of `30d2a82` (1 Jan 2027): changes made locally, not committed** ([audit §17](SMART_PLANNING_FINAL_AUDIT.md#17-pull-request-review-of-30d2a82-1-jan-2027); [follow-up items](SMART_PLANNING_PR_REVIEW_FOLLOW_UPS.md)).
+  - **Approved by the user** as narrow exceptions to the Category B freeze: both blocking findings (the Team Calendar officer; inactive case links on the officer and manager routes), confirmation focus, the duplicate-review AI limit (F-42), email-import diagnostics (F-21, partly) and broken documentation links. Later the same day, one follow-on correction: both case pickers use the server's case-link rule (archived, cancelled and closed cases are not offered).
+  - **Results (local CI-equivalent).** Backend 329/330, 0 skipped: the one failure is Fel's V8 upgrade test, which fails the same way on unchanged `30d2a82` code (audit §17.2). Frontend 332/334 after the picker correction: the 2 failures are Fel's Case Action Centre tests timing out under full load, and they pass alone (327/327 before the correction). Lint 0 errors. The build passes. Each new test fails against the previous code.
+  - **Not changed; recorded for the team to agree:** the Outlook wording, Accept on an outdated draft, My Plan translations, F-35, F-44 and date formatting.
+  - **F-55 and F-30** stay mandatory pre-merge and deployment blockers until Railway's migration ledger is confirmed. GitHub Actions has not run on these changes.
 
 **Weekly workload visibility (Phase 3D.2, Sub-batch 4D).** Each day's workload is now visible for accepted weeks as well as drafts.
 - **Headers.** The Work Week, Week and Day headers of the officer's own plan show a compact line and a thin meter:

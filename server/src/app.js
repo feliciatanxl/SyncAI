@@ -1101,11 +1101,25 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
       }
     }
     if (req.path.startsWith('/api/planning/email-imports')) {
-      console.error('Email duty import failed.')
+      console.error('Email duty import failed:', emailImportFailure(req, err))
       return fail(res, 503, 'Email duty import is temporarily unavailable. Retry shortly.')
     }
     console.error(err)
     fail(res, 500, 'Something went wrong on our side.')
   })
   return app
+}
+
+// PR review (1 Jan 2027): what the server log may say about a failed email import. An import holds the email's text,
+// and an error's message, detail or stack can repeat it, so only the request's method and route pattern and the
+// error's kind and code are kept.
+export function emailImportFailure(req, err) {
+  const safe = (value, pattern) => (typeof value === 'string' && pattern.test(value) ? value : undefined)
+  const code = safe(err?.code, /^[A-Za-z0-9_]{1,32}$/)
+  return {
+    method: req.method,
+    route: req.route?.path ? '/api' + req.route.path : '/api/planning/email-imports',
+    errorName: safe(err?.name, /^[A-Za-z]{1,40}$/) || 'Error',
+    ...(code && { errorCode: code }),
+  }
 }

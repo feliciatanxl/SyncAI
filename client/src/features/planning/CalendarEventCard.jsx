@@ -34,7 +34,9 @@ export default function CalendarEventCard({ event, data, viewType, officer, form
   const timed = !event.allDay && viewType.startsWith('timeGrid')
   const short = timed && event.end - event.start <= 15 * 60_000
   const title = travel ? 'Travel · ' + data.durationMinutes + ' min' : event.title
-  const secondary = data.location || data.category || officer
+  // In the Team Calendar (an officer is given) the card names its officer on the time line, wherever that line shows, as
+  // before Sub-batch 4B. The location, or else the category, follows as secondary detail where the card has room.
+  const secondary = data.location || data.category
   const compactTime = !event.allDay && event.start && event.end
     ? clock.format(event.start) + '–' + clock.format(event.end) : ''
   const fullTime = event.start && event.end
@@ -81,9 +83,10 @@ export default function CalendarEventCard({ event, data, viewType, officer, form
             {split && <span className="planning-event-part">{data.segmentIndex}/{data.segmentCount}</span>}
             {data.carryOver && !progress && <ArrowCounterclockwise16Regular className="planning-event-icon" />}
           </span>
-          {(compactTime || secondary || split) && (
+          {(compactTime || officer || secondary || split) && (
             <span className="planning-event-meta">
               {compactTime && <span>{compactTime}</span>}
+              {officer && <span className="planning-event-officer">{officer}</span>}
               {split && <span>{data.durationMinutes} min</span>}
               {secondary && <span className="planning-event-secondary">{secondary}</span>}
             </span>

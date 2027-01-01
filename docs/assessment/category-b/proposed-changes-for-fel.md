@@ -2,7 +2,8 @@
 
 **Prepared by:** Charlisa Tan (Category B — Smart Planning), 31 Dec 2026  
 **Status:** proposals only. **None of these files has been changed.** Each change below waits for Fel's review and agreement.  
-**Checked against:** `feature/smart-planning` at `3b1babe`, the merge of `main` at `ae8abf6`. The group files are identical to `main` at `ae8abf6`.
+**Checked against:** `feature/smart-planning` at `3b1babe`, the merge of `main` at `ae8abf6`. The group files are identical to `main` at `ae8abf6`.  
+**Updated:** 1 Jan 2027, section 3 only, after the pull request review of `30d2a82`.
 
 The schema facts below were taken from the code: [dutySchema.js](../../../server/src/dutySchema.js), [db.js](../../../server/src/db.js) and [emailPlanning.js](../../../server/src/emailPlanning.js). They are documented in [database-schema.md](./database-schema.md).
 
@@ -104,9 +105,9 @@ erDiagram
 
 **Background.** Charlisa wrote this line (commit `f1f163a`). It links to `power-automate-email-intake.md` in `docs/`.
 
-On 31 Dec 2026 that document was moved to `docs/assessment/category-b/`. The file is currently back at `docs/power-automate-email-intake.md` in the working tree, so **the link works today**, and the location is waiting for Charlisa's decision.
+On 31 Dec 2026 that document was moved to `docs/assessment/category-b/`, and the move is committed (`188c7b2`, in the pull request at `30d2a82`). **The link on line 365 is therefore broken.** The pull request review on 1 Jan 2027 found it. The same links in Charlisa's own Category B documents were corrected in that review.
 
-**Proposed change, only if the document moves to Category B:**
+**Proposed change:**
 
 ```markdown
 See the [API contract, synthetic pilot setup, and deployment runbook](assessment/category-b/power-automate-email-intake.md).

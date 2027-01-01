@@ -86,7 +86,7 @@ All example values are synthetic. Ids such as `3f2a…` are made up, addresses u
   - Codes starting `08`, or `57P01`, `57P02`, `57P03`, `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`: **503** `{ "code": "planning_database_unavailable", "message": "SyncAI could not connect to the scheduling database. Retry shortly. If it persists, ask an administrator to check PostgreSQL." }`
   - On a remote database the server checks the schema read-only at start-up and exits if migrations are pending ([index.js:36-47](../../../server/src/index.js#L36-L47); [db.js:351-370](../../../server/src/db.js#L351-L370)). So `planning_schema_unavailable` applies only if the schema drifts after start-up (code-derived).
 - **Other errors.**
-  - Under `/api/planning/email-imports*`: **503** `{ "message": "Email duty import is temporarily unavailable. Retry shortly." }` ([app.js:1103-1106](../../../server/src/app.js#L1103-L1106)). See F-21 (§9.5).
+  - Under `/api/planning/email-imports*`: **503** `{ "message": "Email duty import is temporarily unavailable. Retry shortly." }` ([app.js:1103-1106](../../../server/src/app.js#L1103-L1106)). The server logs `Email duty import failed:` with only the method, the route pattern, `errorName` and `errorCode`: never the error's message, detail or stack, and never the import's id ([app.js:1113-1125](../../../server/src/app.js#L1113-L1125); PR review, 1 Jan 2027). See F-21 (§9.5).
   - Under `/api/integrations/email-intake` and `/api/case-intake*`: 415 "Use uncompressed JSON encoded as UTF-8.", other 400s "The request body is invalid.", and anything else **503** "Email intake is temporarily unavailable. Retry shortly." ([app.js:1085-1090](../../../server/src/app.js#L1085-L1090)).
   - Everything else: **500** `{ "message": "Something went wrong on our side." }` ([app.js:1107-1108](../../../server/src/app.js#L1107-L1108)).
 - **405 and 404.**
@@ -102,10 +102,11 @@ All limiters use express-rate-limit 8.7.3 with its default in-memory store, so e
 |---|---|---|---|
 | Global | Every `/api/*` request, per client IP | 300 per 15 minutes (`requestsPerWindow` default; `index.js` does not change it) | 429 `{ "message": "Too many requests. Wait a few minutes and try again." }` |
 | `planningAiLimit` | Per signed-in user. **One shared counter** for E13, E21 and E35 ([app.js:495](../../../server/src/app.js#L495), [500](../../../server/src/app.js#L500), [524](../../../server/src/app.js#L524)) | 12 per 10 minutes | 429 `{ "status": "busy", "message": "AI review is busy. The schedule remains available." }` |
+| Duplicate comparisons | Per signed-in user, inside the planning advisor. Only a comparison that would call Groq counts: not a cached answer, a restricted pair or a disabled assistant ([planningAdvisor.js:96](../../../server/src/planningAdvisor.js#L96), [129](../../../server/src/planningAdvisor.js#L129), [199-222](../../../server/src/planningAdvisor.js#L199-L222)) | 12 per 10 minutes | No 429. The pair's `ai` entry is `{ "status": "busy" }`, is not cached, and the response is otherwise unchanged |
 | Case email intake | One global key, `email-intake` | 60 per minute (default; [index.js:78-90](../../../server/src/index.js#L78-L90) does not pass a value) | 429 `{ "message": "Too many email deliveries. Retry shortly." }` |
 
 - `planningAiLimit` runs after `authenticate` and `allow`, so a refused sign-in or role does not use up the counter. A malformed id still counts, because the id is checked inside the handler.
-- No AI limit applies to E22 (which calls no AI), to E24 on its 409 path, or to E26 and E27. Those three call Groq (F-42, §9.5).
+- E22 calls no AI. The duplicate comparisons in E24 (409 path), E26 and E27 have their own per-person limit, added in the PR review of 1 Jan 2027 (F-42, §9.5).
 - The rate-limit numbers are implementation assumptions, not EMS policy.
 
 ### 1.5 Concurrency and Stale Data
@@ -656,7 +657,7 @@ Each route also has the global rate limit (§1.4), the JSON-only and size rules 
 
   The code treats the earlier of the deadline and the SLA as a hard end for scheduled work ([duties.js:99-101](../../../server/src/duties.js#L99-L101)). That rule is an implementation assumption, not EMS policy. F-44 (§9.5): there is no bound on a fixed booking's date or span.
 - **Team scope:** `authorisedTeam(manager, officer)`. Otherwise **403 `officer_out_of_scope`** "Choose an active officer on a team you manage." ([dutyStore.js:62-79](../../../server/src/dutyStore.js#L62-L79), [212](../../../server/src/dutyStore.js#L212)).
-- **Case link:** the case must be on that team, read `FOR SHARE`. Otherwise **404 `duty_case_unavailable`** "Choose a case from the assigned officer’s team." or **409 `duty_case_closed`** "Choose an open case to link to this duty." ([dutyStore.js:81-86](../../../server/src/dutyStore.js#L81-L86)).
+- **Case link:** the case must be on that team, read `FOR SHARE`. Otherwise **404 `duty_case_unavailable`** "Choose a case from the assigned officer’s team." or, for an inactive case, **409 `duty_case_archived`** "This case is archived. Choose an open case to link to this duty.", **409 `duty_case_cancelled`** "This case was cancelled. Choose an open case to link to this duty." (a cancellation time or the cancelled stage, as in Case Action Centre) or **409 `duty_case_closed`** "Choose an open case to link to this duty." ([dutyStore.js:81-86](../../../server/src/dutyStore.js#L81-L86), [dutyStore.js:996-1007](../../../server/src/dutyStore.js#L996-L1007)).
 - **Locks:** the officer lock ([dutyStore.js:214](../../../server/src/dutyStore.js#L214)).
 - **Booking check (fixed duties only):** `verifyBooking` ([dutyStore.js:285-302](../../../server/src/dutyStore.js#L285-L302)) and `requireBookingFits` ([planningBooking.js:215-221](../../../server/src/planningBooking.js#L215-L221)).
   - **409 conflict.** The code is the first conflict found, in the order `non_working_day`, `outside_hours`, `unavailable`, `lunch`, `outlook_busy`, `protected_overlap`, `travel_gap`, `travel_overlap`, `daily_limit`. The message joins every conflict message, and `conflicts` lists `{ code, message }` ([planningBooking.js:11-12](../../../server/src/planningBooking.js#L11-L12), [217](../../../server/src/planningBooking.js#L217)).
@@ -702,7 +703,7 @@ Each route also has the global rate limit (§1.4), the JSON-only and size rules 
 }
 ```
 
-- **Errors:** 400 `invalid_duty`; 401; 403 (role, status, `officer_out_of_scope`); 404 `duty_case_unavailable`; 409 (`duty_case_closed`, booking conflicts, `outlook_unverified`); 503.
+- **Errors:** 400 `invalid_duty`; 401; 403 (role, status, `officer_out_of_scope`); 404 `duty_case_unavailable`; 409 (`duty_case_archived`, `duty_case_cancelled`, `duty_case_closed`, booking conflicts, `outlook_unverified`); 503.
 - **Side effects:** inserts `duties`, `duty_assignments` (with `team_id` and `assigned_by`) and a `duty_assignment_history` row `created`, revision 1 ([dutyStore.js:221-230](../../../server/src/dutyStore.js#L221-L230)). The officer's open draft becomes stale. **External calls:** none.
 
 #### `PATCH /api/planning/assignments/:id`
@@ -755,7 +756,7 @@ Each route also has the global rate limit (§1.4), the JSON-only and size rules 
   - A `caseId` saves several tasks as a manual breakdown of one of the officer's own cases (A010).
 - **Team and case scope:**
   - **403 `task_team_required`** "You need an active team membership to add tasks to your plan." ([dutyStore.js:238-246](../../../server/src/dutyStore.js#L238-L246))
-  - **404 `task_case_unavailable`** "Choose one of your own open cases. This case isn’t available to you." or **409 `duty_case_closed`**. The case must be on the officer's team, owned by them and not archived ([dutyStore.js:248-254](../../../server/src/dutyStore.js#L248-L254)).
+  - **404 `task_case_unavailable`** "Choose one of your own open cases. This case isn’t available to you.", **409 `duty_case_cancelled`** or **409 `duty_case_closed`**. The case must be on the officer's team, owned by them, not archived (an archived case is hidden from its officer, so it gives 404), not cancelled and not closed ([dutyStore.js:248-254](../../../server/src/dutyStore.js#L248-L254), [dutyStore.js:996-1007](../../../server/src/dutyStore.js#L996-L1007)).
   - The officer lock ([dutyStore.js:694](../../../server/src/dutyStore.js#L694)).
 - **Example Request:**
 
@@ -820,7 +821,7 @@ Each route also has the global rate limit (§1.4), the JSON-only and size rules 
   - **403 `task_not_own`** "This task is no longer on your team’s plan."
   - **409 `task_progress_locked`** "Work has been recorded on this task, so it stays as it is."
   - **409 `task_scheduled`** "This task is in your accepted schedule. Return it to Unscheduled Tasks first."
-  - A relink gives 404 `task_case_unavailable` or 409 `duty_case_closed`.
+  - A relink gives 404 `task_case_unavailable`, 409 `duty_case_cancelled` or 409 `duty_case_closed`. Keeping the same case, or leaving `caseId` out, is not a relink, so a task whose case was cancelled after linking can still be edited.
   - Also 400, 401 and 503.
 - **Side effects:** cancel sets `cancelled_at`, bumps the revision and writes history `cancelled`. An edit updates the duty, bumps the revision (even if nothing changed) and writes history `updated`. Both use `{ source: 'officer_task' }` ([dutyStore.js:718-738](../../../server/src/dutyStore.js#L718-L738)).
 
@@ -886,7 +887,7 @@ All four routes only process the approved synthetic fixtures. See §6 for the mo
 
 #### `POST /api/planning/drafts/:id/ai-review`
 
-- **Ref:** E13. **Handler:** [app.js:524-529](../../../server/src/app.js#L524-L529), then `aiDraft` ([dutyStore.js:505-516](../../../server/src/dutyStore.js#L505-L516)) and `reviewDraft` ([planningAdvisor.js:170-192](../../../server/src/planningAdvisor.js#L170-L192)). Caller: [PlanningAdvice.jsx:139](../../../client/src/features/planning/PlanningAdvice.jsx#L139), from a button.
+- **Ref:** E13. **Handler:** [app.js:524-529](../../../server/src/app.js#L524-L529), then `aiDraft` ([dutyStore.js:505-516](../../../server/src/dutyStore.js#L505-L516)) and `reviewDraft` ([planningAdvisor.js:173-195](../../../server/src/planningAdvisor.js#L173-L195)). Caller: [PlanningAdvice.jsx:139](../../../client/src/features/planning/PlanningAdvice.jsx#L139), from a button.
 - **Auth & Role:** Member/Manager, plus `planningAiLimit` (§1.4) and the planner check.
 - **Body:** `{ revision: integer }`. It must equal the draft's revision exactly, so it is in effect required.
 - **Example Request:**
@@ -904,7 +905,7 @@ All four routes only process the approved synthetic fixtures. See §6 for the mo
 }
 ```
 
-- **Statuses:** `restricted` (no synthetic duty in the draft), `disabled`, `available`, `invalid`, `busy`, `timeout` or `unavailable`. `signal` is one of `priority`, `slot`, `split`, `travel`, `carry_over`, `unscheduled` or `deadline_risk`, with at most 4 highlights ([planningAdvisor.js:12](../../../server/src/planningAdvisor.js#L12), [180-190](../../../server/src/planningAdvisor.js#L180-L190)).
+- **Statuses:** `restricted` (no synthetic duty in the draft), `disabled`, `available`, `invalid`, `busy`, `timeout` or `unavailable`. `signal` is one of `priority`, `slot`, `split`, `travel`, `carry_over`, `unscheduled` or `deadline_risk`, with at most 4 highlights ([planningAdvisor.js:12](../../../server/src/planningAdvisor.js#L12), [180-190](../../../server/src/planningAdvisor.js#L183-L193)).
 - **Errors:**
   - `:id` not a UUID: 404 `{ "message": "Schedule draft not found." }`
   - 404 `draft_not_found` when the caller's open draft is not `:id`
@@ -932,7 +933,7 @@ All four routes only process the approved synthetic fixtures. See §6 for the mo
 
 #### `POST /api/planning/assignments/:id/ai-review`
 
-- **Ref:** E21. **Handler:** [app.js:500-508](../../../server/src/app.js#L500-L508), `aiDuty` ([dutyStore.js:422-434](../../../server/src/dutyStore.js#L422-L434)), then `reviewDuty` ([planningAdvisor.js:152-162](../../../server/src/planningAdvisor.js#L152-L162)). Caller: [PlanningAdvice.jsx:49](../../../client/src/features/planning/PlanningAdvice.jsx#L49), from a button.
+- **Ref:** E21. **Handler:** [app.js:500-508](../../../server/src/app.js#L500-L508), `aiDuty` ([dutyStore.js:422-434](../../../server/src/dutyStore.js#L422-L434)), then `reviewDuty` ([planningAdvisor.js:155-165](../../../server/src/planningAdvisor.js#L155-L165)). Caller: [PlanningAdvice.jsx:49](../../../client/src/features/planning/PlanningAdvice.jsx#L49), from a button.
 - **Auth & Role:** Member/Manager, plus `planningAiLimit` and the planner check. The caller must be the duty's officer or a manager authorised for the officer's team.
 - **Body:** none is read.
 - **Eligibility:** `aiFixture` must be set, and the title, description and category must still equal the server fixture and pass the guardrails. Otherwise `{ "status": "restricted" }` ([planningAdvisor.js:58-62](../../../server/src/planningAdvisor.js#L58-L62)).
@@ -966,7 +967,7 @@ All four routes only process the approved synthetic fixtures. See §6 for the mo
 
 #### `POST /api/planning/assignments/:id/ai-approval`
 
-- **Ref:** E22. **Handler:** [app.js:510-522](../../../server/src/app.js#L510-L522), `approval` ([planningAdvisor.js:164-168](../../../server/src/planningAdvisor.js#L164-L168)), then `approveAdvice` ([dutyStore.js:517-548](../../../server/src/dutyStore.js#L517-L548)). Caller: [PlanningAdvice.jsx:61-64](../../../client/src/features/planning/PlanningAdvice.jsx#L61-L64).
+- **Ref:** E22. **Handler:** [app.js:510-522](../../../server/src/app.js#L510-L522), `approval` ([planningAdvisor.js:167-171](../../../server/src/planningAdvisor.js#L167-L171)), then `approveAdvice` ([dutyStore.js:517-548](../../../server/src/dutyStore.js#L517-L548)). Caller: [PlanningAdvice.jsx:61-64](../../../client/src/features/planning/PlanningAdvice.jsx#L61-L64).
 - **Auth & Role:** `authenticate` + `allow('manager')`. The manager must be authorised for the officer's team. **`planningAiLimit` does not apply**, because no AI call is made.
 - **Body & Validation:** `{ recommendationId: uuid, changes: 1 to 3 unique values from 'priority' | 'focus' | 'split', minSegmentMinutes?: integer }`. A bad body gives 400 `{ "message": "Select the recommended changes to approve." }` ([app.js:512-517](../../../server/src/app.js#L512-L517)).
 - **Example Request:**
@@ -1062,7 +1063,7 @@ The pilot path is Outlook → Power Automate → Microsoft To Do → the browser
   - **Duplicates (A007).** Unreviewed matches give **409 `duplicate_review_required`** "Review the potential related duties and enter a short justification to continue.", with `matches`, `reviewToken` and `ai` ([duplicateIssues.js:122-133](../../../server/src/duplicateIssues.js#L122-L133)). `ai` holds `[{ id, status, recommendation? }]` for up to 3 pairs where both sides are fixtures ([app.js:418-421](../../../server/src/app.js#L418-L421)).
 - **Other errors:** 401; 403; errors with no code become 503 "Email duty import is temporarily unavailable. Retry shortly." (§1.3).
 - **Side effects:** inserts `planning_email_imports` and `planning_email_import_sources` ([database-schema.md §3.9](./database-schema.md#39-planning_email_imports-an-officers-email-to-duty-request)). **No duty or assignment is created.** The Graph token is not stored.
-- **External calls:** three Graph GETs. On the 409 path, Groq `compareDuplicate` with approved fixture facts only ([planningAdvisor.js:122-134](../../../server/src/planningAdvisor.js#L122-L134)). No AI rate limit applies (F-42).
+- **External calls:** three Graph GETs. On the 409 path, Groq `compareDuplicate` with approved fixture facts only ([planningAdvisor.js:123-137](../../../server/src/planningAdvisor.js#L123-L137)). The duplicate-comparison limit applies (§1.4).
 
 #### `GET /api/planning/email-imports`
 
@@ -1121,7 +1122,7 @@ The pilot path is Outlook → Power Automate → Microsoft To Do → the browser
 
   A request match has `kind: 'request'` and `status: 'pending review'`. `description` and `facts` are **not** returned ([duplicateIssues.js:59-86](../../../server/src/duplicateIssues.js#L59-L86), [97-114](../../../server/src/duplicateIssues.js#L97-L114)). Candidates come from up to 120 duties and 80 pending requests on the team. The `reasons` values above are illustrative.
 - **Errors:** 400 (bad id); **404 `assignment_not_found`** "Duty assignment not found." when missing or out of scope; **409 `import_decided`** "This request has already been decided."; 401; 403; 503.
-- **External calls:** Groq `compareDuplicate` for up to 3 pairs where both sides are approved fixtures ([app.js:433](../../../server/src/app.js#L433)). No AI rate limit applies (F-42). Results are cached.
+- **External calls:** Groq `compareDuplicate` for up to 3 pairs where both sides are approved fixtures ([app.js:433](../../../server/src/app.js#L433)). Results are cached. Past the duplicate-comparison limit (§1.4) a pair is `busy` and shows no assessment, and the review still opens.
 - **Side effects:** no database writes.
 
 #### `POST /api/planning/email-imports/:id/duplicates`
@@ -1319,7 +1320,7 @@ These routes feed the Case Action Centre's pending intake queue, **not** plannin
 
 #### `GET /api/task-intelligence/ai-fixtures`
 
-- **Ref:** E34. **Handler:** [app.js:491-493](../../../server/src/app.js#L491-L493), then [planningAdvisor.js:135-137](../../../server/src/planningAdvisor.js#L135-L137). Caller: [EmailTaskAdvice.jsx:85](../../../client/src/components/EmailTaskAdvice.jsx#L85).
+- **Ref:** E34. **Handler:** [app.js:491-493](../../../server/src/app.js#L491-L493), then [planningAdvisor.js:138-140](../../../server/src/planningAdvisor.js#L138-L140). Caller: [EmailTaskAdvice.jsx:85](../../../client/src/components/EmailTaskAdvice.jsx#L85).
 - **Auth & Role:** Member/Manager.
 - **Success Response (`200 OK`):** whether AI is configured, and the SHA-256 digests of the approved synthetic fixtures ([emailTaskAi.js:40-43](../../../server/src/emailTaskAi.js#L40-L43)). The browser compares a task's digest with this list before it offers AI review.
 
@@ -1331,7 +1332,7 @@ These routes feed the Case Action Centre's pending intake queue, **not** plannin
 
 #### `POST /api/task-intelligence/ai-review`
 
-- **Ref:** E35. **Handler:** [app.js:495-498](../../../server/src/app.js#L495-L498), then `reviewEmailTask` ([planningAdvisor.js:139-150](../../../server/src/planningAdvisor.js#L139-L150)). Caller: [EmailTaskAdvice.jsx:108](../../../client/src/components/EmailTaskAdvice.jsx#L108), from a button.
+- **Ref:** E35. **Handler:** [app.js:495-498](../../../server/src/app.js#L495-L498), then `reviewEmailTask` ([planningAdvisor.js:142-153](../../../server/src/planningAdvisor.js#L142-L153)). Caller: [EmailTaskAdvice.jsx:108](../../../client/src/components/EmailTaskAdvice.jsx#L108), from a button.
 - **Auth & Role:** Member/Manager, plus `planningAiLimit` (the shared counter).
 - **Body & Validation:** exactly `{ digest: 64 lowercase hex characters }` ([emailTaskAi.js:44-48](../../../server/src/emailTaskAi.js#L44-L48)).
 - **Example Request:**
@@ -1383,7 +1384,7 @@ These routes feed the Case Action Centre's pending intake queue, **not** plannin
 | `403 Forbidden` | Permission denied | Pending or disabled account; wrong role, including every admin; `planning_forbidden`; `tenant_not_allowed`; `officer_out_of_scope`; `task_team_required`; `task_not_own`; `import_team_required`; `import_officer_mismatch`; `source_account_mismatch`; `source_not_owned`; `source_restricted`; other Graph failures (`source_unavailable`); `mailbox_not_allowed`; restricted email AI review |
 | `404 Not Found` | Unknown or out-of-scope id | Unknown path; non-UUID ids on most planning routes; `assignment_not_found`, `draft_not_found`, `exception_not_found`, `proposal_duty_not_found`, `proposal_segment_not_found`, `progress_target_not_found`, `release_not_found`, `duty_case_unavailable`, `task_case_unavailable`; Graph 404 during import; intake item not found |
 | `405 Method Not Allowed` | Wrong method on a known path | Any method not in `ALLOWED_METHODS`, with an `Allow` header |
-| `409 Conflict` | Stale data or a rule conflict | `assignment_changed`, `draft_changed`, `draft_resolved`, `exception_changed`, `hours_already_set`, `stale_schedule`, `incomplete_schedule`, `empty_schedule`, `outlook_unverified`, `proposal_conflict`, booking conflicts (`non_working_day` … `daily_limit`), `duty_case_closed`, `duty_case_changed`, `progress_effort_locked`, `rebooking_required`, `progress_travel_locked`, `task_progress_locked`, `task_scheduled`, `progress_already_recorded`, `progress_not_active`, `release_not_active`, `release_not_allowed`, `release_travel_gap`, `ai_recommendation_expired`, `ai_duty_booked`, `duplicate_review_required`, `import_decided`, `import_rejected`, `import_approved`, `source_changed`; a changed draft on draft AI review (no code) |
+| `409 Conflict` | Stale data or a rule conflict | `assignment_changed`, `draft_changed`, `draft_resolved`, `exception_changed`, `hours_already_set`, `stale_schedule`, `incomplete_schedule`, `empty_schedule`, `outlook_unverified`, `proposal_conflict`, booking conflicts (`non_working_day` … `daily_limit`), `duty_case_archived`, `duty_case_cancelled`, `duty_case_closed`, `duty_case_changed`, `progress_effort_locked`, `rebooking_required`, `progress_travel_locked`, `task_progress_locked`, `task_scheduled`, `progress_already_recorded`, `progress_not_active`, `release_not_active`, `release_not_allowed`, `release_travel_gap`, `ai_recommendation_expired`, `ai_duty_booked`, `duplicate_review_required`, `import_decided`, `import_rejected`, `import_approved`, `source_changed`; a changed draft on draft AI review (no code) |
 | `413 Content Too Large` | Body too large | JSON over 100 kB; intake JSON over 48 kB |
 | `415 Unsupported Media Type` | Wrong content type | Non-JSON writes; a compressed or non-UTF-8 intake body |
 | `429 Too Many Requests` | Rate limit | Global 300 per 15 minutes; `planningAiLimit` 12 per 10 minutes (body `status: 'busy'`); intake 60 per minute |
@@ -1445,29 +1446,29 @@ The browser calls Graph with delegated MSAL tokens. All calls are read-only ([cl
 - **Used only for approved synthetic fixtures.** Only server-owned fixture text or signal names are sent:
   - duty review: the server's fixture description, category and a few flags ([planningAdvisor.js:58-72](../../../server/src/planningAdvisor.js#L58-L72));
   - draft review: signal names for fixture duties only, with no titles or times ([planningAdvisor.js:74-89](../../../server/src/planningAdvisor.js#L74-L89));
-  - email task review and duplicate comparison: fixture facts only ([planningAdvisor.js:122-150](../../../server/src/planningAdvisor.js#L122-L150); [emailTaskAi.js:18-48](../../../server/src/emailTaskAi.js#L18-L48)).
-- **AI routes:** E13, E21 and E35 (behind `planningAiLimit`), and the duplicate comparison inside E24 (409 path), E26 and E27 (no AI limit, F-42). E14 and E34 only list fixtures. E22 calls no AI.
+  - email task review and duplicate comparison: fixture facts only ([planningAdvisor.js:123-153](../../../server/src/planningAdvisor.js#L123-L153); [emailTaskAi.js:18-48](../../../server/src/emailTaskAi.js#L18-L48)).
+- **AI routes:** E13, E21 and E35 (behind `planningAiLimit`), and the duplicate comparison inside E24 (409 path), E26 and E27 (the duplicate-comparison limit, §1.4). E14 and E34 only list fixtures. E22 calls no AI.
 
 ### 6.2 Advisory statuses
 
 | `status` | Meaning | HTTP |
 |---|---|---|
 | `available` | A checked recommendation or set of highlights | 200 |
-| `disabled` | `GROQ_API_KEY` is not set, so no call is made ([planningAdvisor.js:105](../../../server/src/planningAdvisor.js#L105)) | 200 |
+| `disabled` | `GROQ_API_KEY` is not set, so no call is made ([planningAdvisor.js:106](../../../server/src/planningAdvisor.js#L106)) | 200 |
 | `restricted` | The input is not an approved synthetic fixture, or fails the guardrails | 200 (403 on E35) |
-| `busy` | Groq answered 429, or `planningAiLimit` was reached | 200 (429 from the limiter) |
+| `busy` | Groq answered 429, `planningAiLimit` was reached, or the duplicate-comparison limit was reached | 200 (429 from `planningAiLimit`) |
 | `timeout` | Groq timed out | 200 |
 | `unavailable` | Any other Groq failure | 200 |
 | `invalid` | The answer failed the schema or the server's checks | 200 |
 
-Error mapping is at [planningAdvisor.js:109-112](../../../server/src/planningAdvisor.js#L109-L112).
+Error mapping is at [planningAdvisor.js:110-113](../../../server/src/planningAdvisor.js#L110-L113).
 
 - **AI never blocks planning.** AI results are advisory. A disabled, busy, failed or invalid AI call still returns a status, and no schedule, booking or approval depends on it. The duplicate comparison on E24, E26 and E27 is awaited, but it is bounded by the 8-second abort and its failure only changes the `ai` entry. The limiter's message says the same: "AI review is busy. The schedule remains available."
 - **Every change needs human approval.** Only `POST /api/planning/assignments/:id/ai-approval` applies AI advice. It is manager only, bound to the duty's current revision, and applies only the changes the manager picks (§3.7). Email task suggestions are reviewed by the officer before submission, and a manager approves the import (§3.8).
 
 ### 6.3 In-memory cache
 
-- The cache is an in-process `Map` of up to 256 entries. Successes are kept 10 minutes and failures 45 seconds ([planningAdvisor.js:16-17](../../../server/src/planningAdvisor.js#L16-L17), [94-119](../../../server/src/planningAdvisor.js#L94-L119)).
+- The cache is an in-process `Map` of up to 256 entries. Successes are kept 10 minutes and failures 45 seconds ([planningAdvisor.js:16-17](../../../server/src/planningAdvisor.js#L16-L17), [94-119](../../../server/src/planningAdvisor.js#L94-L120)).
 - It is not shared between instances and is lost on restart (code-derived).
 - **Approval fails after a restart or on another instance.** Approval looks up the recommendation in this cache, so it then returns 409 `ai_recommendation_expired` and the manager must ask for a fresh review (F-43).
 - The duty-review cache key is `duty:<id>:<revision>`, shared by every user who may see that duty ([planningAdvisor.js:91](../../../server/src/planningAdvisor.js#L91)).
@@ -1556,9 +1557,9 @@ From the [audit](./SMART_PLANNING_FINAL_AUDIT.md#7-security-and-data-integrity-f
 |---|---|---|---|
 | F-08 | Medium | Fake-store route-level authorisation tests exist only for the email-import and release routes. The other `/planning/*` routes are covered by the DB-backed suites only. | [app.test.js:676-700](../../../server/test/app.test.js#L676-L700), [730-745](../../../server/test/app.test.js#L730-L745) |
 | F-18 | Medium | A Graph 429 or 5xx during import source checks is reported as 403 "Reconnect and retry", and `Retry-After` is dropped. | [emailPlanning.js:103-104](../../../server/src/emailPlanning.js#L103-L104) ([audit §10](./SMART_PLANNING_FINAL_AUDIT.md#10-code-quality-findings)) |
-| F-21 | Medium | Any unexpected email-import error becomes a generic 503, so a bug looks like an outage. | [app.js:1103-1106](../../../server/src/app.js#L1103-L1106) |
-| F-42 | Low | The duplicate-comparison Groq calls are not covered by the per-user AI rate limit. | [app.js:414-437](../../../server/src/app.js#L414-L437) |
-| F-43 | Low | AI approval depends on the in-memory recommendation cache, so it needs a fresh review after a restart or on another instance. | [planningAdvisor.js:94-119](../../../server/src/planningAdvisor.js#L94-L119) |
+| F-21 | Medium (**partly resolved locally**, PR review, 1 Jan 2027) | Any unexpected email-import error still becomes a generic 503. The server log now names the route and the error's kind and code, so a bug can be told from an outage there. | [app.js:1103-1106](../../../server/src/app.js#L1103-L1106), [1113-1125](../../../server/src/app.js#L1113-L1125) |
+| F-42 | Low (**resolved locally**, PR review, 1 Jan 2027) | The duplicate-comparison Groq calls now have their own per-person limit of 12 in 10 minutes (§1.4). | [planningAdvisor.js:199-222](../../../server/src/planningAdvisor.js#L199-L222) |
+| F-43 | Low | AI approval depends on the in-memory recommendation cache, so it needs a fresh review after a restart or on another instance. | [planningAdvisor.js:94-120](../../../server/src/planningAdvisor.js#L94-L120) |
 | F-44 | Low | Fixed bookings have no bound on span or date. | [duties.js:80-101](../../../server/src/duties.js#L80-L101) |
 | F-19 | Medium | Graph and Outlook calls (up to about 12 seconds) run inside open database transactions while the officer lock and a pooled connection are held. | [scheduleWorkflow.js:144](../../../server/src/scheduleWorkflow.js#L144), [dutyStore.js:571](../../../server/src/dutyStore.js#L571), [planningOutlook.js:56](../../../server/src/planningOutlook.js#L56) |
 | F-20 | Medium | `ROLLBACK` runs without a catch. If the connection has dropped, its error replaces the original one, so a retryable outage can become a 500 instead of 503 `planning_database_unavailable`. | [dutyStore.js:196-209](../../../server/src/dutyStore.js#L196-L209) |

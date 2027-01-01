@@ -2018,7 +2018,7 @@ components:
       type: object
       description: >-
         Common AI advice envelope. `disabled` means no Groq key is configured and no call was made; `busy`, `timeout`
-        and `unavailable` map upstream failures (server/src/planningAdvisor.js:104-119). The HTTP status stays 200
+        and `unavailable` map upstream failures (server/src/planningAdvisor.js:105-120). The HTTP status stays 200
         except for the 403 `restricted` answer of `POST /task-intelligence/ai-review`.
       required: [status]
       properties:
@@ -2277,7 +2277,7 @@ components:
     DuplicateComparison:
       type: object
       description: >-
-        Advisory Groq comparison of an approved synthetic fixture pair (server/src/planningAdvisor.js:122-134). It
+        Advisory Groq comparison of an approved synthetic fixture pair (server/src/planningAdvisor.js:123-137). It
         never confirms a duplicate.
       properties:
         id:
@@ -3282,7 +3282,7 @@ paths:
         - `revision` in the body must equal the draft's revision exactly, otherwise 409 "The draft changed. Reopen it before
           requesting AI review." with no code (app.js:527). In effect `revision` is required.
         - Only the caller's non-cancelled duties with an approved `ai_fixture` are eligible; with none, the answer is
-          `restricted` (server/src/planningAdvisor.js:170-172).
+          `restricted` (server/src/planningAdvisor.js:173-175).
         - Groq receives at most 8 `{ dutyId: 'duty-N', signals }` rows and nothing else: no titles, descriptions or times
           (planningAdvisor.js:15, 74-89). Results are cached in process by draft, revision and duty set. No database writes.
       requestBody:
@@ -3305,7 +3305,7 @@ paths:
         '200':
           description: >-
             Advice. With `status: available`, `highlights` holds at most four `{ assignmentId, signal }` pairs
-            (planningAdvisor.js:180-190).
+            (planningAdvisor.js:183-193).
           content:
             application/json:
               schema:
@@ -3399,7 +3399,9 @@ paths:
         **Team scope:** `authorisedTeam` requires the caller to be an active manager with a manager membership and the
         officer to be an active member with a member membership **in the same team**, taken `FOR SHARE`; otherwise 403
         `officer_out_of_scope` "Choose an active officer on a team you manage." (`server/src/dutyStore.js:62-79, 212`). A
-        linked case must be on that team: 404 `duty_case_unavailable` or 409 `duty_case_closed` (dutyStore.js:81-86).
+        linked case must be on that team and still active: 404 `duty_case_unavailable`, or 409 `duty_case_archived`,
+        `duty_case_cancelled` (a cancellation time or the cancelled stage) or `duty_case_closed` (dutyStore.js:81-86,
+        996-1007).
 
         **Rules:**
         - The body is a full DutyInput; every validation error is 400 `invalid_duty` (`server/src/duties.js:45-119`).
@@ -3450,7 +3452,8 @@ paths:
                 $ref: '#/components/schemas/Error'
         '409':
           description: >-
-            `duty_case_closed`; a booking conflict (`non_working_day`, `outside_hours`, `unavailable`, `lunch`,
+            `duty_case_archived`, `duty_case_cancelled` or `duty_case_closed`; a booking conflict (`non_working_day`,
+            `outside_hours`, `unavailable`, `lunch`,
             `outlook_busy`, `protected_overlap`, `travel_gap`, `travel_overlap` or `daily_limit`) with `conflicts`; or
             `outlook_unverified`.
           content:
@@ -3534,7 +3537,8 @@ paths:
                 $ref: '#/components/schemas/Error'
         '409':
           description: >-
-            `assignment_changed`, `duty_case_changed`, `duty_case_closed`, `progress_effort_locked`,
+            `assignment_changed`, `duty_case_changed`, `duty_case_archived`, `duty_case_cancelled`, `duty_case_closed`,
+            `progress_effort_locked`,
             `rebooking_required`, `progress_travel_locked`, a booking conflict with `conflicts`, or `outlook_unverified`.
           content:
             application/json:
@@ -3564,7 +3568,8 @@ paths:
 
         **Team scope:** the caller must be an active member with a member membership, taken `FOR SHARE`, otherwise 403
         `task_team_required` (`server/src/dutyStore.js:238-246`). A `caseId` must be one of the caller's own open cases on
-        their team, otherwise 404 `task_case_unavailable` or 409 `duty_case_closed` (dutyStore.js:248-254).
+        their team, otherwise 404 `task_case_unavailable` (also for an archived case, which is hidden from its officer),
+        409 `duty_case_cancelled` or 409 `duty_case_closed` (dutyStore.js:248-254, 996-1007).
 
         **Rules:** the body is validated by `ownTaskBatch` (`server/src/duties.js:153-171`); the officer is always the
         caller and the request never names one. Each task becomes a duty, an assignment (assigned by the caller) and a
@@ -3619,7 +3624,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: '`duty_case_closed`.'
+          description: '`duty_case_cancelled` or `duty_case_closed`.'
           content:
             application/json:
               schema:
@@ -3652,7 +3657,8 @@ paths:
 
         **Rules:** 409 `assignment_changed` for a stale revision, 409 `task_progress_locked` once work is recorded, and
         409 `task_scheduled` while it is in the accepted schedule (dutyStore.js:710-717). A relink gives 404
-        `task_case_unavailable` or 409 `duty_case_closed`. A delete sets `cancelled_at`; an edit updates the duty and
+        `task_case_unavailable`, 409 `duty_case_cancelled` or 409 `duty_case_closed`; keeping the same case, or leaving
+        `caseId` out, is not a relink. A delete sets `cancelled_at`; an edit updates the duty and
         **always** bumps the revision, even if nothing changed. Both write history with `{ source: 'officer_task' }`
         (dutyStore.js:718-738).
       requestBody:
@@ -3692,7 +3698,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: '`assignment_changed`, `task_progress_locked`, `task_scheduled` or `duty_case_closed`.'
+          description: '`assignment_changed`, `task_progress_locked`, `task_scheduled`, `duty_case_cancelled` or `duty_case_closed`.'
           content:
             application/json:
               schema:
@@ -4122,7 +4128,7 @@ paths:
         **Rules:** a repeat of the same list and task, or of the same message through another task, replays the existing
         request, including a rejection (dutyStore.js:769-798). A new request runs duplicate detection; unreviewed matches
         give 409 `duplicate_review_required` with `matches`, `reviewToken` and `ai` (Groq comparisons of up to three
-        approved fixture pairs, cached, with no AI rate limit) (app.js:418-421; `server/src/duplicateIssues.js:95-133`).
+        approved fixture pairs, cached, under the duplicate-comparison limit: 12 per person in 10 minutes, past which a pair is `busy`) (app.js:418-421; `server/src/duplicateIssues.js:95-133`).
         Writes the request and its source alias; **no duty or assignment is created** and the Graph token is not stored.
       requestBody:
         required: true
@@ -4206,7 +4212,8 @@ paths:
         **Rules:** uses the stored reviewed duty. Candidates come from at most 120 duties and 80 pending requests on the
         team; `description` and `facts` are never returned (`server/src/duplicateIssues.js:59-114`). Groq compares up to
         three approved fixture pairs; the client calls this automatically when a manager opens a request, so the AI call
-        is not tied to a button, and no AI rate limit applies (results are cached). No database writes.
+        is not tied to a button. Results are cached, and the duplicate-comparison limit: 12 per person in 10 minutes, past which a pair is `busy`, without blocking the review
+        (planningAdvisor.js:199-222). No database writes.
       x-syncai-endpoint: E26
       x-syncai-status: implemented-synthetic-pilot-only
       x-syncai-requirements: [A007]
@@ -4253,7 +4260,8 @@ paths:
 
         **Team scope and rules:** as the GET, but the body is the manager's edited duty, validated by `reviewedEmailDuty`
         (403 `import_officer_mismatch`, 400 `invalid_import`, 400 `invalid_duty`) (`server/src/dutyStore.js:823`). Any
-        `duplicateReview` in the body is ignored. Groq compares up to three approved fixture pairs, with no AI rate limit.
+        `duplicateReview` in the body is ignored. Groq compares up to three approved fixture pairs, under
+        the duplicate-comparison limit: 12 per person in 10 minutes, past which a pair is `busy`.
         No database writes.
       requestBody:
         required: true
@@ -4715,7 +4723,7 @@ paths:
       summary: List the digests of the approved synthetic email tasks
       description: |-
         **Roles:** active `member` or `manager` (`server/src/app.js:491-493`). Returns whether the AI advisor is configured
-        and the SHA-256 digests of the approved synthetic email tasks (`server/src/planningAdvisor.js:135-137`;
+        and the SHA-256 digests of the approved synthetic email tasks (`server/src/planningAdvisor.js:138-140`;
         `server/src/emailTaskAi.js:40-43`). No database access and no external calls.
       x-syncai-endpoint: E34
       x-syncai-status: implemented-synthetic-pilot-only
@@ -4756,8 +4764,8 @@ paths:
 
         **Rules:** the body is exactly `{ digest }`. A digest that is not approved, or whose fixture facts fail the
         guardrails, gets **HTTP 403 `{ "status": "restricted" }`** with no `message` (app.js:497;
-        `server/src/planningAdvisor.js:139-143`). Otherwise the answer is 200 with the advice status. Groq receives only the
-        server-owned fixture facts; results are cached in process per caller and fixture (planningAdvisor.js:144-150). The
+        `server/src/planningAdvisor.js:142-146`). Otherwise the answer is 200 with the advice status. Groq receives only the
+        server-owned fixture facts; results are cached in process per caller and fixture (planningAdvisor.js:147-153). The
         recommendation is validated on the server before it is returned (`server/src/emailTaskAi.js:77-96`). No database
         writes.
       requestBody:

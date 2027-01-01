@@ -764,6 +764,11 @@
   font-weight: 600;
 }
 
+/* The Team Calendar names each card's officer on its time line (PR review, 1 Jan 2027). */
+.planning-event-officer {
+  font-weight: 600;
+}
+
 .planning-event-part {
   display: none;
   flex: none;

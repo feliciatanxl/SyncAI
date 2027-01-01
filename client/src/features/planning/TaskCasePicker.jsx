@@ -1,12 +1,12 @@
 import { useEffect, useId, useState } from 'react'
 import { Button, Combobox, Field, MessageBar, MessageBarBody, Option, Spinner } from '@fluentui/react-components'
 import { apiRequest } from '../../lib/api.js'
-import { toPlanningInput } from './planning.js'
+import { linkableCase, toPlanningInput } from './planning.js'
 import { caseStage } from './ownTasks.js'
 
 // Phase 5A (A001): a searchable list of the cases the officer may link a task to. It reads the existing Case Action Centre
-// list, which for an officer holds only their own active cases on their team; closed ones are left out. The server checks
-// the case again when the tasks are saved, so this list grants nothing.
+// list, which for an officer holds only their own active cases on their team; closed, cancelled and archived ones are
+// left out (linkableCase). The server checks the case again when the tasks are saved, so this list grants nothing.
 export default function TaskCasePicker({ caseId, linkedCase, getToken, onSelect }) {
   const [retry, setRetry] = useState(0)
   const [result, setResult] = useState(null)
@@ -16,7 +16,7 @@ export default function TaskCasePicker({ caseId, linkedCase, getToken, onSelect 
   useEffect(() => {
     const controller = new AbortController()
     apiRequest('/cases', { getToken, signal: controller.signal }).then(({ cases }) => {
-      if (!controller.signal.aborted) setResult({ cases: cases.filter(({ stage }) => stage !== 'closed')
+      if (!controller.signal.aborted) setResult({ cases: cases.filter(linkableCase)
         .map(({ id, number, title, stage, deadline }) => ({ id, number, title, stage, deadline })) })
     }).catch((error) => {
       if (!controller.signal.aborted) setResult({ error: error.message })

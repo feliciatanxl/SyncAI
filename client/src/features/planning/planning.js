@@ -134,3 +134,9 @@ export function visibleDuties(assignments, { mine, userId, officers, category })
     && (!category || duty.category === category),
   )
 }
+
+// The cases a new or changed task or duty link may use, by the same rule the server applies when it saves one
+// (refuseInactiveCase in server/src/dutyStore.js): archived, cancelled (a cancellation time or the cancelled stage)
+// and closed cases are left out. The Case Action Centre list already leaves out archived and cancelled cases, and the
+// server checks the case again on save, so this only keeps the pickers from offering a case that would be refused.
+export const linkableCase = (kase) => !kase.archivedAt && !kase.cancelledAt && kase.stage !== 'cancelled' && kase.stage !== 'closed'

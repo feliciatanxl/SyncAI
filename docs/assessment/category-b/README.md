@@ -87,12 +87,13 @@ The statuses come from the [feature tracker](./SMART_PLANNING_FEATURE_TRACKER.md
 | Record | What it holds |
 | :--- | :--- |
 | [SMART_PLANNING_FEATURE_TRACKER.md](./SMART_PLANNING_FEATURE_TRACKER.md) | Requirement classifications, approvals and verification per batch |
-| [SMART_PLANNING_FINAL_AUDIT.md](./SMART_PLANNING_FINAL_AUDIT.md) | The full audit: findings F-01 to F-57, the Phase 3D.2 remediation log, Phase 5A and the merge record |
+| [SMART_PLANNING_FINAL_AUDIT.md](./SMART_PLANNING_FINAL_AUDIT.md) | The full audit: findings F-01 to F-57, the Phase 3D.2 remediation log, Phase 5A, the merge record and the pull request review |
+| [SMART_PLANNING_PR_REVIEW_FOLLOW_UPS.md](./SMART_PLANNING_PR_REVIEW_FOLLOW_UPS.md) | The pull request review of `30d2a82` (1 Jan 2027): what was changed, and the follow-up items for the team to agree |
 | [SMART_PLANNING_BATCH4_GAP_ANALYSIS.md](./SMART_PLANNING_BATCH4_GAP_ANALYSIS.md) | The Batch 4 gap analysis and the policy questions Q1–Q7 |
 | [SMART_PLANNING_PARITY.md](./SMART_PLANNING_PARITY.md) | Parity with the original prototype, and live verification notes |
 | [smart-planning-database-tests.md](./smart-planning-database-tests.md) | How the PostgreSQL test suites run safely, and their verification record |
 | [email-to-smart-planning.md](./email-to-smart-planning.md), [email-duplicate-review.md](./email-duplicate-review.md), [email-task-intelligence.md](./email-task-intelligence.md), [microsoft-todo-email-details.md](./microsoft-todo-email-details.md), [planning-task-ui-polish.md](./planning-task-ui-polish.md) | Phase 3C email-to-task work |
-| [power-automate-email-intake.md](../../power-automate-email-intake.md), [case-action-centre-email-handover.md](../../case-action-centre-email-handover.md) | Case email intake set-up and the Case Action Centre handover. These are currently in `docs/`, pending a decision on their location |
+| [power-automate-email-intake.md](power-automate-email-intake.md), [case-action-centre-email-handover.md](case-action-centre-email-handover.md) | Case email intake set-up and the Case Action Centre handover. Moved here from `docs/` on 31 Dec 2026 |
 | [MY_TASKS_PROPOSAL.md](./MY_TASKS_PROPOSAL.md) | The Phase 5B proposal, awaiting decisions D1–D14. **Not implemented** |
 | [ai-log.md](./ai-log.md) | Record of AI assistance and its rules |
 | [smart-planning.md](./smart-planning.md) | A combined read-only copy of the earlier Smart Planning documents, rebuilt from the originals |
