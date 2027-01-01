@@ -128,10 +128,13 @@ The error box shows what Microsoft answered: HTTP status, Graph error code, its 
 ```
 client/src/
 ├── auth/                 # MSAL configuration, token acquisition, profile photo hooks
-├── components/           # Fluent UI layout, admin panels, team drawers, audit logs
-├── lib/                  # API client, i18n, preferences, time helpers, HTTP status map
-├── pages/                # Landing, Login, Workspace, AdminPortal, MemberPortal, Status
-└── main.jsx              # Application bootstrap and theme providers
+├── components/           # PortalShell, Admin panels, MyTeam, MicrosoftToDo, EmailPlanningReview, WhatsAppIntegrationCard, AssistantChat
+├── features/
+│   ├── cases/            # Category C Case Action Centre, CaseCommsWorkspace, FollowUpRadar, CaseDetails, caseLogic
+│   └── planning/         # Category B My Plan FullCalendar, TeamCalendar, UnscheduledTasks, ScheduleDraftDialog, DutyProgress
+├── lib/                  # API client (REST + Bearer SSE), Graph client, i18n, preferences, time helpers, HTTP status map
+├── pages/                # Landing, Login, Workspace, AdminPortal, MemberPortal, StatusCodes, StatusPage
+└── main.jsx              # Application bootstrap and Fluent theme providers
 ```
 
 ### Route Map
@@ -156,7 +159,8 @@ Accessed via `/app` by accounts with the `admin` role and `active` status ([`src
 - **Activity Log (`src/components/ActivityLog.jsx`):** Read-only timeline of registration, explicit sign-ins and sign-outs, workspace openings, account switches, admin changes, case action metadata and anonymous AI governance events. Filter by person, activity type and Singapore date. The three summary counts cover all activity today in Singapore, independent of timeline filters and pagination.
 - **Data Minimisation & Privacy:** Administrators govern users, team placements, and compliance audit logs, with zero access to private officer calendars or operational resident casework.
 - **How SyncAI Decides:** Overview of the four operational prioritisation factors and human-in-the-loop safeguards.
-- **Notification bell (header):** in-app notifications built from data SyncAI already has, nothing invented. Members and managers see their overdue and due-in-24-h cases, critical follow-ups, and case requests waiting on a decision ([`src/features/cases/caseNotifications.js`](src/features/cases/caseNotifications.js)); admins see people waiting for approval. Clicking one opens that page; *Mark all as read* is remembered in this browser only.
+- **Notification bell (header):** in-app notifications backed by `GET /api/notifications` and `POST /api/notifications/read` (`user_notification_reads`), plus live SSE refresh via `/api/whatsapp/stream`. Members and managers see SLA warnings, blockers, checkpoints, evidence, individual unread WhatsApp threads, and failed sends; admins see registration status. Clicking one navigates directly to the target case tab.
+- **WhatsApp Integration Card (`src/components/WhatsAppIntegrationCard.jsx`):** Active admins configure non-secret organisation display settings (`displayPhoneNumber`, `businessDisplayName`, `aiDraftingEnabled`, `allowCustomerRepliesOnly`) and run live Meta Cloud API connection verification via `/api/admin/whatsapp/*`; managers and officers view read-only connection health (`/api/whatsapp/status`).
 - **Settings:** Text size, language, and appearance settings.
 
 ---
@@ -168,8 +172,9 @@ Accessed via `/app` by Property Officers (`member`) and Estate Managers (`manage
 - **Overview:** Displays current date and time, personalized greeting, account status (`active`, `pending`, or `disabled`), setup checklist, and a Your Role card with the assigned team and managers for Property Officers or the managed-team list for Supervisors.
 - **Case Action Centre:** Active members and managers only. See [Case Action Centre](#case-action-centre-category-c) below.
 - **My Team (`src/components/MyTeam.jsx`):** Visible to active managers. Displays team members across managed zones with active statuses and last-active indicators.
-- **My Tasks & My Plan:** My Tasks includes the read-only Microsoft To Do panel. My Plan combines personal Outlook events and SyncAI duties in a calendar, with authorised team views and an Unscheduled Tasks backlog.
-- **Ask SyncAI:** a full-height chat with a slim title bar and *New chat*. Suggested help-guide questions get fixed answers from [`src/lib/helpGuide.js`](src/lib/helpGuide.js); typed questions and role-specific suggestions (managers, members, admins and pending users each get their own) go to the SyncAI API, which asks Groq's `openai/gpt-oss-120b` and streams the answer as it is written. AI answers are formatted (lists, bold) by [`src/lib/markdown.jsx`](src/lib/markdown.jsx) without any raw HTML, labelled *AI-generated*, and have Copy, 👍/👎 (logged anonymously, no text kept) and *Go to* buttons for sections they mention. Failed or cut-off answers offer *Try again*. Without `GROQ_API_KEY` on the server, typed questions fall back to the help guide.
+- **My Tasks (`ComingSoon` + `MicrosoftToDo.jsx`):** Renders the read-only Microsoft To Do integration (`Tasks.Read`) and synthetic email-to-Smart-Planning pilot submission (`EmailPlanningReview.jsx`, `MicrosoftTaskDetails.jsx`, `EmailTaskAdvice.jsx`). Full local task-list ranking (`Phase 5B`) remains proposed ([MY_TASKS_PROPOSAL.md](../docs/assessment/category-b/MY_TASKS_PROPOSAL.md)).
+- **My Plan (`src/features/planning/TeamCalendar.jsx`):** Implemented Category B FullCalendar scheduler combining browser Outlook events with Express API duties, schedule drafts, availability exceptions, preferences, Quick Task Capture (`A001`), field-visit travel buffers, carry-over progress recording, case linking, and synthetic Planning AI review cards.
+- **Ask SyncAI (`src/components/AssistantChat.jsx`):** a full-height chat with a slim title bar and *New chat*. Suggested help-guide questions get fixed answers from [`src/lib/helpGuide.js`](src/lib/helpGuide.js); typed questions and role-specific suggestions go to `/api/assistant` (Groq `openai/gpt-oss-120b` streaming as `text/plain`), with Copy, feedback, *Go to* navigation, and built-in help-guide fallback when `GROQ_API_KEY` is unset.
 - **How SyncAI Decides:** Explains the four priority factors (Safety, Mandatory Deadlines, Service Impact & Long-term Consequences, Feasibility).
 - **Settings:** Personal accessibility and appearance preferences.
 
@@ -193,36 +198,22 @@ Task visibility and operational intelligence for property officers and estate ma
 - **Summary cards:** open cases, outstanding follow-ups, blocked cases and cases ready to close. Each count comes from the same rules as the lists, and selecting a card filters the list.
 - **Follow-Up Radar:** outstanding commitments (resident callback, contractor confirmation, inspection outcome, unconfirmed appointment, missing required evidence, no update in 48 h). Each item shows the case, the reason, the supporting record, the deadline and a recommended next step. It also has *View case*, *Why was this flagged?* and *Take action* buttons. The radar is labelled **rule-based**: it is not an AI model, and every finding asks for human review.
 - **Operational cases:** search by ID or title, and filter by estate, urgency, stage or summary card. Switch between a list (a table that turns into cards on phones) and a five-column Kanban, where each case appears in exactly one column and an active blocker puts a case under *Blocked*.
-- **Move stage dialog:** every target stage shows whether the move is allowed and why. It enforces blocker resolution, the closure checklist and required reasons. A member's closure becomes a request for a manager, and only a manager can reopen a closed case. Kanban cards can also be dragged between columns: a drop runs the same checks, moves straight away when nothing more is needed, and otherwise opens the dialog with that stage selected.
-- **Case details:** timeline and progress notes, follow-ups with explanations, blockers, a closure checklist, evidence with verification status and missing-item indicators, history (before/after, actor, reason) with reassignment, communications (logged only; channels are labelled *simulated*), and a case brief. The brief is assembled by fixed templates from the case's own records and keeps facts, recommendations and missing information apart.
+- **Move stage, Cancel/Void, Archive & Closure dialogs:** Enforce blocker clearance, mandatory evidence verification, checkpoint sign-off (`closureGaps`), statutory safety checks, and mandatory reasons. Member closure requests, reopening closed cases, approval decisions, and member reassignment requests return `501 Not Implemented` on the server.
+- **Case Details & WhatsApp Communications (`CaseDetails.jsx`, `CaseCommsWorkspace.jsx`):** Full-screen workspace overlay with timeline/progress notes (revision history), follow-up radar explanations, blockers, readiness checklist, 5 MB file evidence upload/preview/download/verification/revisions, immutable case history, **live WhatsApp conversation workspace** (24h window enforcement, persistent multi-case routing, per-officer unread tracking, private drafts, AI Case Brief / reply drafts / summaries / translations / action extraction via Groq with deterministic fallbacks, and real-time Bearer SSE updates), plus manual communication logs.
 
 ### Data: demo vs real
-The SyncAI server implements the case endpoints below in `server/src/cases.js` (PostgreSQL, team-scoped, audited). Deciding requests and reassignment answer **501 Not available yet**; a member's closure request and reopening a closed case are refused the same way.
+The SyncAI server implements the complete Category C case & WhatsApp endpoints in [`server/src/cases.js`](../server/src/cases.js), [`server/src/caseComms.js`](../server/src/caseComms.js), [`server/src/caseRules.js`](../server/src/caseRules.js), and [`server/src/evidenceFiles.js`](../server/src/evidenceFiles.js) (PostgreSQL V1–V11, team-scoped, audited). See [`docs/assessment/category-c/api-documentation.md`](../docs/assessment/category-c/api-documentation.md) and [`openapi.yaml`](../docs/assessment/category-c/openapi.yaml) for the complete 64-path / 71-operation REST & SSE specification.
 - `caseDataMode()` picks the adapter: always `api` (dev server and production), unless `VITE_CASE_DATA=demo` is set explicitly.
-- **Demo adapter:** fictional cases, with two of them assigned to the signed-in person. Changes live in memory for one page visit and are never saved. The page does not label them as demo data, since the same UI will show PostgreSQL data once the API exists. The sample cases are bundled but unreachable in a production build unless `VITE_CASE_DATA=demo` is set.
-- **API adapter:** calls the endpoints below. If the API fails the page shows the error; it **never falls back to demo cases**.
+- **Demo adapter:** fictional cases (`demoCases.js`) kept in memory for local frontend tests or offline UI checks when `VITE_CASE_DATA=demo` is explicitly set.
+- **API adapter:** calls `/api/cases*`, `/api/whatsapp/*`, and `/api/notifications*`. If the API fails, the page surfaces the error rather than falling back to demo data.
 
-Future endpoints (each must enforce the role rules on the server):
-
-| Method & path | Purpose |
-| --- | --- |
-| `GET /api/cases` | `{ cases, officers, managedOfficerIds }` for the caller's scope |
-| `GET /api/cases/:id` | One case in the caller's scope (404 otherwise) |
-| `POST /api/cases/:id/notes` | `{ text }` progress note |
-| `POST /api/cases/:id/communications` | `{ channel, direction, party, summary }` |
-| `POST /api/cases/:id/stage` | `{ target, reason }`; validates a stage change. Active managers can close ready cases. |
-| `POST /api/cases/:id/request/decision` | Returns 501 |
-| `POST /api/cases/:id/reassignment` | Returns 501 |
-
-Each write returns the updated case. Every case keeps a stable `id` and `number`, plus `taskRefs` for linking to My Tasks, My Plan, Smart Planning, Ripple Intelligence and Approvals & Audit later. **None of those modules are connected yet.** Nothing here writes to Microsoft Graph.
-
-### Role permissions (client side)
+### Role permissions (client + server)
 | Account | Case Action Centre |
 | --- | --- |
-| Active member | Own assigned cases: creation, notes, communications and permitted stage changes |
-| Active manager | Cases of the teams they manage: the same operations, plus direct closure of ready cases |
-| Admin | No access (admins manage accounts, not casework) |
-| Pending / disabled | No access (section hidden) |
+| Active member | Own assigned cases: create (assigned to self in own team), notes, comms, non-mandatory checkpoints, evidence upload, contacts, WhatsApp, permitted stage moves |
+| Active manager | Managed teams' cases: full edit (`expectedVersion`), team reassignment, close ready cases, cancel/reinstate, archive/restore, verify/reject evidence, manager sign-offs |
+| Admin | No casework access (`403`); configures non-secret org WhatsApp settings in Settings only |
+| Pending / disabled | No access (hidden in UI; `403` on API) |
 
 Hiding things in the browser is **not a security boundary**. The production API must apply the same visibility and transition rules (`visibleCases`, `checkTransition`) to every request.
 
@@ -256,19 +247,14 @@ Translations are statically mapped in [`src/lib/strings.js`](src/lib/strings.js)
 
 ---
 
-## Automated Tests
+## Automated Tests & Lint
 
-The client includes automated tests using Vitest:
+The client includes automated tests using Vitest plus static linting with Oxlint:
 
 ```bash
+npm run lint
 npm test
+npm run build
 ```
 
-Verified test coverage (16 tests across 4 test suites):
-- `src/lib/helpGuide.test.js`: Help-guide question matching, fallback behavior, and multi-language answers.
-- `src/lib/time.test.js`: Time formatting, greeting determinations, and relative date calculations.
-- `src/lib/httpStatus.test.js`: HTTP status code catalog mapping and friendly user messaging.
-- `src/features/cases/caseLogic.test.js`: Case visibility and role rules, single-column Kanban, Follow-Up Radar rules, deadline countdowns, closure readiness, stage transitions, case brief.
-- `src/features/cases/caseService.test.js`: Demo/API mode selection, no fallback from the API to demo data, demo adapter isolation, scope checks, closure approval flow.
-- `src/features/cases/CaseActionCentre.test.jsx`: Case details sections render (server-rendered), loading state, demo labelling, no access for admin/inactive accounts.
-- `src/lib/strings.test.js`: Translation key parity and template variable validation across English, Chinese, Malay, and Tamil.
+Test suites span authentication/MSAL (`src/auth/`), Microsoft Graph Calendar & To Do (`src/lib/graph*.test.js`), help guide/time/i18n/markdown (`src/lib/`), Admin Portal & WhatsApp integration card (`src/components/`), Category C Case Action Centre, Kanban, CRUD, notifications & Communications Workspace (`src/features/cases/`), and Category B Smart Planning, draft review & Unscheduled Tasks (`src/features/planning/`).

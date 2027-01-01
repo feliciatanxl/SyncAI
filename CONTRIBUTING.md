@@ -10,22 +10,22 @@ By contributing, you agree to follow our [Code of Conduct](CODE_OF_CONDUCT.md) a
 
 | Path | What it is |
 | --- | --- |
-| `prototype/` | Interactive HTML/CSS/JS design prototype with explainable rules, What-If simulator, and Operational Ripple Intelligence (no build step). See [`prototype/README.md`](prototype/README.md). |
-| `client/` | Production React 19 + Vite frontend with Fluent UI, MSAL Microsoft Entra ID authentication, admin and member portals. See [`client/README.md`](client/README.md). |
-| `server/` | Production Node.js 22 + Express 5 API with PostgreSQL, JWT token verification, RBAC, team management, and 12-month audit logging. See [`server/README.md`](server/README.md). |
-| `docs/` | System architecture, demonstration scripts, and EMS requirement mappings. |
+| `prototype/` | Interactive HTML/CSS/JS design prototype with explainable rules, What-If simulator, Attendance reshuffle, Operational Ripple Intelligence, and Approvals Queue (no build step). See [`prototype/README.md`](prototype/README.md). |
+| `client/` | Production React 19 + Vite frontend with Fluent UI, MSAL Entra ID auth, Admin Portal, Case Action Centre (Category C), Smart Planning (Category B), and Caddy deployment artifacts. See [`client/README.md`](client/README.md). |
+| `server/` | Production Node.js 22 + Express 5 API and standalone WhatsApp webhook receiver with PostgreSQL (34 tables across V1–V14), JWT verification, RBAC, cases, WhatsApp Cloud API/SSE, planning engine, email intake, and Groq AI. See [`server/README.md`](server/README.md). |
+| `docs/` | Week 13 assessment architecture, ERD, category specs, Railway deployment guide, and demonstration scripts. |
 | `LICENSE`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md` | Project governance and policies. |
 
-The production application is implemented across `client/` and `server/`. Microsoft Entra ID authentication and PostgreSQL user/team management are implemented; Microsoft Graph, Power Automate, and backend task planning migration are planned for the upcoming phase. Reuse the prototype's validated business rules and layout patterns rather than copying client-side prototype code wholesale.
+The production application is implemented across `client/` and `server/`, covering Entra ID authentication, RBAC/teams/audit governance, full Category C Case Action Centre + Meta WhatsApp Cloud API + SSE, and Category B Smart Planning + email intake pilot. Ripple Intelligence (Category D), Attendance reshuffling, Case Email Intake UI, and full hierarchical case approval queues (`501` backend stubs) remain prototype-only or planned for future integration.
 
 ---
 
 ## Getting Started
 
-1. Clone the repository and inspect the active branch:
+1. Clone the repository and start from the latest `main` branch:
 
    ```bash
-   git checkout feature/frontend-design
+   git checkout main
    git pull
    git checkout -b feature/short-description
    ```
@@ -80,20 +80,20 @@ Shared task IDs (`t101`), case IDs (`case-001`), officer IDs (`o1`), team IDs (`
 
 ## Automated Testing Expectations
 
-Before opening a pull request, run the relevant automated test suites:
+Before opening a pull request, run the automated suites matching [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
 
 ```bash
-# 1. Prototype test suite (Node.js built-in runner, 88 tests across 8 suites)
+# 1. Prototype test suite (21 files; planning-issues.test.mjs expects Monday/Tuesday date or Linux faketime '2026-11-16 09:00:00')
 node --test "prototype/tests/*.test.mjs"
 
-# 2. Client frontend tests (Vitest, 16 tests)
-cd client && npm test
+# 2. Client frontend lint, Vitest suite, and production build
+cd client && npm run lint && npm test && npm run build
 
-# 3. Server API and security tests (Node.js built-in runner, 21 tests)
+# 3. Server API & isolated PostgreSQL integration suite (set TEST_DATABASE_URL to a disposable *test* DB to prevent skipping DB suites)
 cd server && npm test
 ```
 
-All 125 automated tests across the repository must pass without errors or unhandled rejections.
+Ensure `npm run lint`, `npm run build`, and all targeted automated tests pass with zero skipped required DB suites (`SYNCAI_REQUIRE_DB_TESTS=true` in CI) before requesting review.
 
 ---
 

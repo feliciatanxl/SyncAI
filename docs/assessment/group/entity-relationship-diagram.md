@@ -2,31 +2,31 @@
 
 **Project:** SyncAI — EM Services 12i Smart Work Planner  
 **Team:** Team 24  
-**Scope:** Group Database ER Model (All Integrated Domains)  
-**Source Branch & Commit:** `feature/whatsapp-webhook` (`e5c9cd6fd8f508c7f6e0b04ce892d9d3cad03f70` + assessment-readiness alignment; live `syncai-webhook` deployment `bbf1aa79`)
+**Scope:** Authoritative Group Database ER Model (All Integrated Domains)  
+**Baseline:** `origin/main` at `f156e7c` (PR #40) + validated directly against isolated PostgreSQL 18 (`migrate()` + `verifySchema()`)
 
 ---
 
 ## 1. Schema Discovery & Reconciled Final State
 
-Inspecting [server/src/db.js](../../../server/src/db.js), [server/src/dutySchema.js](../../../server/src/dutySchema.js), [server/src/cases.js](../../../server/src/cases.js), and [server/src/emailIntake.js](../../../server/src/emailIntake.js) confirms a single shared **PostgreSQL** database organised into **32 tables** (**31 application tables** across five domains plus **1 migration ledger table**, `schema_migrations`).
+Inspecting [`server/src/db.js`](../../../server/src/db.js), [`server/src/dutySchema.js`](../../../server/src/dutySchema.js), [`server/src/cases.js`](../../../server/src/cases.js), [`server/src/emailIntake.js`](../../../server/src/emailIntake.js), and [`server/src/emailPlanning.js`](../../../server/src/emailPlanning.js), and extracting the live catalog from an isolated migrated PostgreSQL 18 database confirms a single shared **PostgreSQL** schema containing **34 tables** (**33 application tables** across five domains plus **1 migration ledger table**, `schema_migrations`), **96 indexes**, and **2 triggers** (`trg_case_whatsapp_messages_notify` on `INSERT` and `UPDATE`).
 
-Reconciling baseline DDL (`SCHEMA` + `DUTY_SCHEMA`) across additive migrations **V1–V9** resolves the following historical changes in the final schema:
+Reconciling baseline DDL (`SCHEMA` + `DUTY_SCHEMA`) across additive migrations **V1–V14** establishes the implemented final state:
 
-- **`case_contacts` primary key & type expansion:** V1 (`CASE_SCHEMA`) initially used `case_id` as the primary key (1-to-1). V4 (`CASE_SCHEMA_V4`) replaced that constraint with `id UUID PRIMARY KEY` and added a partial unique index `(case_id, phone_e164) WHERE phone_e164 IS NOT NULL`, enabling 1-to-many contacts per case. V7 (`CASE_SCHEMA_V7`) expanded `contact_type` check values to include `'agency'` alongside `'resident'`, `'contractor'`, and `'operational'`, and added soft deactivation (`active`, `deactivated_at`, `deactivated_by`).
-- **`case_evidence.status` check expansion:** V3 (`CASE_SCHEMA_V2`) replaced V1's constraint to include `'rejected'` (`'missing' | 'pending_review' | 'verified' | 'rejected'`). V7 introduced `current_revision` and `case_evidence_revisions` while preserving `case_evidence_files` as the active binary pointer.
-- **`cases.stage` cancellation support:** V7 replaced the V1 `stage` check constraint to add `'cancelled'`, plus `cancelled_at`, `cancelled_by`, `cancel_reason`, and `pre_cancel_stage`.
-- **`case_events` revision tracking & logical withdrawal:** V3 added `outcome`, `follow_up_commitment`, `follow_up_due`; V4 added `contact_id` and acknowledgement fields; V7 added `revision_count`, edit metadata, logical withdrawal (`withdrawn_at`), and `case_event_revisions`.
-- **`schedule_entries` segment uniqueness:** Baseline `DUTY_SCHEMA` dropped legacy `(draft_id, assignment_id)` and `schedule_entries_one_active` constraints in favour of `UNIQUE (draft_id, assignment_id, segment_index)` and partial index `schedule_entries_active_assignment`.
-- **`duties.case_id` cross-domain link:** V5 (`PLANNING_DUTY_CASE_LINK_SQL`) added nullable `duties.case_id REFERENCES cases (id) ON DELETE SET NULL`.
-- **WhatsApp routing & live trigger:** V8 (`CASE_SCHEMA_V8`) added `business_phone_number_id` (default `'default'`) and `business_phone_e164` to `case_whatsapp_messages`, added `whatsapp_conversation_routes` (`UNIQUE (sender_phone_e164, business_phone_number_id)`), and attached trigger `trg_case_whatsapp_messages_notify` (`notify_whatsapp_sync()`).
-- **Shared company WhatsApp collaboration & org settings:** V9 (`CASE_SCHEMA_V9`) added `sender_role` and `send_method` attribution columns to `case_whatsapp_messages`, added per-employee read table `case_whatsapp_message_reads` (`PRIMARY KEY (message_id, user_id)`), added singleton `whatsapp_org_settings` (`id = 'default'`), and expanded `notify_whatsapp_sync()` with `contactId` and `senderUserId`.
-
-External **Microsoft Graph** resources (**Outlook Calendar events** fetched via `/me/calendarView` and **Microsoft To Do lists/tasks** fetched via `/me/todo/...`) are queried directly in real time and are **not stored in PostgreSQL**.
+- **`case_contacts` PK & contact types (V1 -> V4 -> V7):** V4 (`CASE_SCHEMA_V4`) replaced V1's `case_id` PK with `id UUID PRIMARY KEY` and added partial unique index `case_contacts_case_phone (case_id, phone_e164) WHERE phone_e164 IS NOT NULL`, enabling 1-to-many contacts per case. V7 added `'agency'`, soft deactivation (`active`, `deactivated_at`, `deactivated_by`, `deactivation_reason`), and channel/language preferences.
+- **`case_evidence.status` & immutable revisions (V1 -> V3 -> V7):** V3 expanded status to `('missing', 'pending_review', 'verified', 'rejected')` and added `case_evidence_files`. V7 added `current_revision` and `case_evidence_revisions`.
+- **`cases.stage` cancellation support (V1 -> V7):** V7 expanded `stage` to include `'cancelled'` alongside `cancelled_at`, `cancelled_by`, `cancel_reason`, and `pre_cancel_stage`.
+- **`case_events` revisions & logical withdrawal (V1 -> V3 -> V4 -> V7):** V3 added outcome/follow-up columns; V4 added `contact_id` and acknowledgement columns; V7 added `revision_count`, edit/withdrawal columns, and `case_event_revisions`.
+- **`duties.case_id` cross-domain link (V5, V10):** V5 added nullable `duties.case_id REFERENCES cases (id) ON DELETE SET NULL` and partial index `duties_case_id`; V10 (`planning_duty_case_link_repair`) idempotently ensures both exist.
+- **Email intake foundation (V6):** Added `case_email_intake` (`UNIQUE (source_mailbox, message_id)`) and `case_email_intake_audit` for Power Automate case intake.
+- **WhatsApp routing, shared collaboration & thread ordering (V8, V9, V11):** V8 added `business_phone_number_id` (default `'default'`), `business_phone_e164`, `whatsapp_conversation_routes` (`UNIQUE (sender_phone_e164, business_phone_number_id)`), and `notify_whatsapp_sync()`. V9 added `sender_role`/`send_method`, `case_whatsapp_message_reads` (`PRIMARY KEY (message_id, user_id)`), singleton `whatsapp_org_settings` (`id = 'default'`), and expanded `notify_whatsapp_sync()`. V11 added `case_whatsapp_messages.event_seq` (`BIGSERIAL`-backed sequence) and `case_whatsapp_messages_thread_order` index.
+- **`schedule_entries` segment uniqueness (`DUTY_SCHEMA`):** Enforces unique index `schedule_entries_draft_segment (draft_id, assignment_id, segment_index)` and partial index `schedule_entries_active_assignment`; travel intervals sit inside `details` JSONB.
+- **Email-to-Smart-Planning & duplicate review (V12, V13):** V12 added `planning_email_imports` (recording the officer's submitted To Do `list_id`/`task_id`, `source_version`, SHA-256 `message_hash`, reviewed JSONB duty, and matched synthetic `source_facts`) and `planning_email_import_sources` (mapping composite `(source_user_id, list_id, task_id)` to `(import_id, source_user_id)`). V13 added `planning_email_imports.duplicate_review` (`JSONB NOT NULL DEFAULT '{}'`). External **Outlook Calendar events** and **non-imported Microsoft To Do tasks** stay transient in browser/Graph API calls and are **not stored in PostgreSQL**.
+- **Travel snapshots on recorded progress (V14):** Added `duty_progress.travel` (`JSONB`) with check constraint `duty_progress_travel_snapshot`.
 
 ---
 
-## 2. Complete System-Wide Entity Relationship Diagram
+## 2. Complete System-Wide Entity Relationship Diagram (34 Tables)
 
 ```mermaid
 erDiagram
@@ -309,6 +309,7 @@ erDiagram
         uuid sender_user_id FK
         text sender_role
         text send_method
+        bigint event_seq "V11 ordering sequence"
         uuid staff_read_by FK
         uuid acknowledged_by FK
         uuid reconciled_by FK
@@ -379,8 +380,8 @@ erDiagram
 
     whatsapp_conversation_routes {
         uuid id PK
-        text sender_phone_e164
-        text business_phone_number_id
+        text sender_phone_e164 UK
+        text business_phone_number_id UK
         text business_phone_e164
         uuid case_id FK
         uuid contact_id FK
@@ -446,12 +447,12 @@ erDiagram
 
     duty_assignment_history {
         bigserial id PK
-        uuid assignment_id FK
+        uuid assignment_id UK,FK
         uuid actor_id FK
         uuid officer_id FK
         uuid previous_officer_id FK
         text action
-        int revision
+        int revision UK
         jsonb details
         timestamptz changed_at
     }
@@ -509,12 +510,38 @@ erDiagram
         int planned_minutes
         int completed_minutes
         timestamptz recorded_at
+        jsonb travel "V14 check duty_progress_travel_snapshot"
+    }
+
+    planning_email_imports {
+        uuid id PK
+        uuid source_user_id FK
+        uuid team_id FK
+        text list_id UK
+        text task_id UK
+        text message_hash UK
+        text source_version
+        jsonb reviewed
+        jsonb source_facts
+        uuid assignment_id UK,FK
+        timestamptz submitted_at
+        timestamptz approved_at
+        uuid approved_by FK
+        jsonb duplicate_review "V13"
+    }
+
+    planning_email_import_sources {
+        uuid source_user_id PK,FK
+        text list_id PK
+        text task_id PK
+        text source_version
+        uuid import_id FK
     }
 
     case_email_intake {
         uuid id PK
-        text source_mailbox
-        text message_id
+        text source_mailbox UK
+        text message_id UK
         text subject
         text body_text
         timestamptz received_at
@@ -536,7 +563,7 @@ erDiagram
     users ||--o{ teams : "creates"
     users ||--o{ team_memberships : "holds"
     teams ||--o{ team_memberships : "contains"
-    users ||--o{ activity : "acts/targets"
+    users ||--o{ activity : "acts or targets"
     users ||--o{ user_notification_reads : "acknowledges"
     users ||--o{ case_whatsapp_message_reads : "reads individually"
     users ||--o{ whatsapp_org_settings : "configures"
@@ -566,10 +593,11 @@ erDiagram
     case_contacts o|--o{ whatsapp_conversation_routes : "routed contact"
 
     cases o|--o{ duties : "links work item (V5)"
-    duties ||--|| duty_assignments : "assigned as"
+    duties ||--o| duty_assignments : "assigned as"
     teams o|--o{ duty_assignments : "scoped to"
     users ||--o{ duty_assignments : "officer / assigner"
     duty_assignments ||--o{ duty_assignment_history : "audits revisions"
+    users ||--o{ duty_assignment_history : "actor_id, officer_id, previous_officer_id"
     users ||--o| schedule_preferences : "configures"
     users ||--o{ planning_exceptions : "declares"
     users ||--o{ schedule_drafts : "generates"
@@ -577,12 +605,19 @@ erDiagram
     duty_assignments ||--o{ schedule_entries : "scheduled across"
     duty_assignments ||--o{ duty_progress : "records progress"
     schedule_entries o|--o| duty_progress : "tracked by entry"
+    users ||--o{ duty_progress : "actor_id"
+
+    users ||--o{ planning_email_imports : "source_user_id"
+    users o|--o{ planning_email_imports : "approved_by"
+    teams o|--o{ planning_email_imports : "team_id (SET NULL)"
+    duty_assignments o|--o| planning_email_imports : "assignment_id (unique)"
+    planning_email_imports ||--o{ planning_email_import_sources : "(import_id, source_user_id)"
 
     teams o|--o{ case_email_intake : "routes mail"
     case_email_intake ||--o{ case_email_intake_audit : "logs receipt/open"
     users o|--o{ case_email_intake_audit : "reviews"
 ```
-*Figure 1: Complete system-wide SyncAI PostgreSQL Entity Relationship Diagram (all 32 tables across Identity, Case Action Centre, WhatsApp Communications, Smart Planning, Email Intake, and Schema Migrations).*
+*Figure 1: Complete system-wide SyncAI PostgreSQL Entity Relationship Diagram (all 34 tables across Identity, Case Action Centre, WhatsApp Communications, Smart Planning, Email Intake, and Schema Migrations).*
 
 ---
 
@@ -614,16 +649,20 @@ erDiagram
 | `cases`, `case_contacts` | `whatsapp_conversation_routes` | `case_id` (`CASCADE`), `contact_id` (`SET NULL`) | `CASCADE` / `SET NULL` | 1 : 0..N | Persists explicit `(sender_phone_e164, business_phone_number_id)` -> `case_id` routing across shared phone numbers. |
 | `users` | `whatsapp_org_settings` | `updated_by` | `SET NULL` | 1 : 0..1 | Singleton company WhatsApp configuration (`id = 'default'`) and admin connection check audit timestamps (V9). |
 | `cases` | `duties` | `case_id` (V5) | `SET NULL` | 0..1 : 0..N | Optionally links a scheduled field duty directly to an operational case. |
-| `duties` | `duty_assignments` | `duty_id` (UK) | Default (`NO ACTION`) | 1 : 1 | Assigns each duty to an officer, team, fixed/flexible mode, and Outlook window. |
+| `duties` | `duty_assignments` | `duty_id` (UK) | Default (`NO ACTION`) | 1 : 0..1 | Assigns each duty to an officer, team, fixed/flexible mode, and Outlook window (app creates both in one transaction). |
 | `teams`, `users` | `duty_assignments` | `team_id` (`SET NULL`), `officer_id`/`assigned_by` | `SET NULL` / `NO ACTION` | 1 : 0..N | Assigns duties within team governance boundaries. |
-| `duty_assignments` | `duty_assignment_history` | `assignment_id` | Default (`NO ACTION`) | 1 : 0..N | Append-only audit of creation, updates, Planning AI approvals, and cancellations. |
+| `duty_assignments`, `users` | `duty_assignment_history` | `assignment_id`, `actor_id`, `officer_id`, `previous_officer_id` | Default (`NO ACTION`) | 1 : 0..N | Append-only audit of creation, updates, Planning AI approvals, and cancellations. |
 | `users` | `schedule_preferences`, `planning_exceptions`, `schedule_drafts` | `officer_id` | Default (`NO ACTION`) | 1 : 0..1 / 0..N | Stores per-officer working hours, unavailable exceptions, and active/accepted schedule drafts. |
-| `schedule_drafts`, `duty_assignments` | `schedule_entries` | `draft_id`, `assignment_id` | Default (`NO ACTION`) | 1 : 0..N | Maps time-blocked segments (including split work and field travel intervals) inside a draft. |
-| `duty_assignments`, `schedule_entries` | `duty_progress` | `assignment_id`, `entry_id` (UK) | Default (`NO ACTION`) | 1 : 0..N | Records elapsed completed minutes tied to assignment revision and segment/fixed booking. |
+| `schedule_drafts`, `duty_assignments` | `schedule_entries` | `draft_id`, `assignment_id` | Default (`NO ACTION`) | 1 : 0..N | Maps time-blocked segments inside a draft (travel intervals stored inside `details.travel` JSONB; unique index `schedule_entries_draft_segment`). |
+| `duty_assignments`, `schedule_entries`, `users` | `duty_progress` | `assignment_id`, `entry_id` (UK), `actor_id` | Default (`NO ACTION`) | 1 : 0..N | Records elapsed completed minutes tied to assignment revision, segment/fixed booking, and V14 `travel` JSONB snapshot. |
+| `users` | `planning_email_imports` | `source_user_id`; `approved_by` | Default (`NO ACTION`) | 1 : 0..N; 0..1 : 0..N | Tracks the submitting officer and the approving manager for email-derived duty requests (V12–V13). |
+| `teams` | `planning_email_imports` | `team_id` | `SET NULL` | 0..1 : 0..N | Scopes pending email duty requests to the team whose managers review them. |
+| `duty_assignments` | `planning_email_imports` | `assignment_id` (UK) | Default (`NO ACTION`) | 0..1 : 0..1 | Set on manager approval to link the created `duty_assignments` record. |
+| `planning_email_imports` | `planning_email_import_sources` | `(import_id, source_user_id)` -> `(id, source_user_id)` | Default (`NO ACTION`) | 1 : 0..N | Stores To Do `(list_id, task_id)` source aliases deduplicated onto one email import request (`source_user_id, list_id, task_id` PK). |
 | `teams` | `case_email_intake` | `team_id` | `SET NULL` | 0..1 : 0..N | Stores Power Automate complaint emails scoped to mapped teams (`NULL` goes to triage managers). |
 | `case_email_intake`, `users` | `case_email_intake_audit` | `intake_id` (`CASCADE`), `actor_id` (`SET NULL`) | `CASCADE` / `SET NULL` | 1 : 0..N | Audits receipt and manager opening of intake receipts. |
 
-*(Audit-trail attribution columns such as `actor_id`, `recorded_by`, `created_by`, `withdrawn_by`, `resolved_by`, `completed_by`, `uploaded_by_id`, `verified_by_id`, `rejected_by_id`, `updated_by`, `consent_recorded_by`, `deactivated_by`, `sender_user_id`, `staff_read_by`, `acknowledged_by`, `reconciled_by`, and `assigned_by` all reference `users(id)` via `ON DELETE SET NULL`.)*
+*(Audit/attribution columns on Cases, WhatsApp, Teams & Intake reference `users(id)` via `ON DELETE SET NULL`. By contrast, Smart Planning's `duty_assignments.officer_id` and `assigned_by`, `duty_assignment_history.actor_id`, `officer_id` and `previous_officer_id`, `duty_progress.actor_id`, `planning_exceptions.officer_id`, `schedule_drafts.officer_id`, `schedule_preferences.officer_id`, `planning_email_imports.source_user_id` and `approved_by`, and `planning_email_import_sources.source_user_id` enforce `ON DELETE NO ACTION`.)*
 
 ---
 
@@ -641,15 +680,16 @@ erDiagram
 ```
 *Figure 2: Identity, team placement, governance audit log, and notification read tracking.*
 
-### 4.2 Work Planning & Duties Domain
+### 4.2 Work Planning, Duties & Email Imports Domain
 
 ```mermaid
 erDiagram
     cases o|--o{ duties : "case_id (V5)"
-    duties ||--|| duty_assignments : "duty_id"
+    duties ||--o| duty_assignments : "duty_id"
     teams o|--o{ duty_assignments : "team_id"
     users ||--o{ duty_assignments : "officer_id / assigned_by"
     duty_assignments ||--o{ duty_assignment_history : "assignment_id"
+    users ||--o{ duty_assignment_history : "actor_id / officer_id"
     users ||--o| schedule_preferences : "officer_id"
     users ||--o{ planning_exceptions : "officer_id"
     users ||--o{ schedule_drafts : "officer_id"
@@ -657,8 +697,14 @@ erDiagram
     duty_assignments ||--o{ schedule_entries : "assignment_id"
     duty_assignments ||--o{ duty_progress : "assignment_id"
     schedule_entries o|--o| duty_progress : "entry_id"
+    users ||--o{ duty_progress : "actor_id"
+    users ||--o{ planning_email_imports : "source_user_id"
+    users o|--o{ planning_email_imports : "approved_by"
+    teams o|--o{ planning_email_imports : "team_id"
+    duty_assignments o|--o| planning_email_imports : "assignment_id"
+    planning_email_imports ||--o{ planning_email_import_sources : "(import_id, source_user_id)"
 ```
-*Figure 3: Smart work planning, officer preferences, exceptions, segmented schedule drafts, and progress tracking.*
+*Figure 3: Smart work planning, officer preferences, exceptions, segmented schedule drafts, progress travel snapshots, and synthetic email imports (V12–V14).*
 
 ### 4.3 Email Intake & Schema Migrations Domain
 
@@ -673,6 +719,6 @@ erDiagram
         timestamptz applied_at
     }
 ```
-*Figure 4: Power Automate email intake foundation (V6) and additive migration version ledger.*
+*Figure 4: Power Automate case email intake foundation (V6) and additive migration ledger (`V1–V14`).*
 
-*(For focused **Category C Case Management** and **WhatsApp Communication Intelligence** domain ER models and complete column-level data dictionaries, refer to [Category C Database Schema](../category-c/database-schema.md).)*
+*(For focused **Category C Case Management & WhatsApp Intelligence** and **Category B Smart Planning & Email Intake** domain ER models and column-level data dictionaries, refer to [Category C Database Schema](../category-c/database-schema.md) and [Category B Database Schema](../category-b/database-schema.md).)*

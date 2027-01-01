@@ -132,76 +132,53 @@ When an operational disruption occurs, SyncAI evaluates three distinct operation
 
 SyncAI maintains a strict separation between its interactive proof-of-concept prototype and the production full-stack application:
 
-| Capability / Tier | Static Prototype (`prototype/`) | Full-Stack Application (`client/` & `server/`) | Planned / Roadmap |
+| Capability / Tier | Static Prototype (`prototype/`) | Full-Stack Application (`client/` & `server/`) | Deployment / Roadmap Notes |
 | --- | --- | --- | --- |
-| **User Interface** | HTML5, CSS3, vanilla JavaScript ES modules (Fluent 2 inspired) | React 19, Vite, Microsoft Fluent UI components | Continuous UX refinement |
-| **Authentication** | Simulated role switching (`localStorage` session, 5 demo accounts) | **Implemented / locally tested:** Microsoft Entra ID (MSAL) with JWT JWKS signature validation | Multi-tenant policy configuration |
-| **Data Persistence** | Browser `localStorage` seeded with fictional Town Council data | **Implemented / locally tested:** PostgreSQL with parameterized queries and migrations | Entity tables for tasks, cases, and schedules |
-| **Access Control & RBAC** | **Implemented:** Strict role separation (`admin`, `manager`, `member`) & account status screens (`pending`, `disabled`) | **Implemented / locally tested:** Admin approval queue, role enforcement (`admin`, `manager`, `member`), status gates (`pending`, `disabled`) | Granular zone/estate permissions |
-| **Team Management** | Hard-coded officer zones and skills with assignment history | **Implemented / locally tested:** Admin team management, manager assignment, member placement | Dynamic multi-team assignment |
-| **Audit Logging** | In-memory activity log & approval decision audits | **Implemented / locally tested:** 12-month append-only audit trail in PostgreSQL | Export to external compliance log |
-| **Task & Case Visibility (Category C)** | **Implemented:** Case Action Centre, List & Kanban views, 8-rule Loose-End Detector ("Follow-Up Radar"), Case Journey timeline, Closure Readiness Checker, simulated AI brief | **Implemented / locally tested:** Read-only Microsoft To Do task inspection via Graph (`Tasks.Read`); SyncAI task engine in development | Persistent task/case tables and API endpoints |
-| **Smart Planning (Category B)** | **Implemented:** Daily & weekly schedule generator, time-blocking around meetings/appointments, schedule preferences dialog | **Implemented / locally tested:** Read-only Outlook Calendar sync via Graph (`Calendars.Read`) in client; server planning engine in development | Server-side calendar-aware scheduling |
-| **Ripple Intelligence (Category D)** | **Implemented:** Multi-level dependency analysis, SLA risk, capacity deficit evaluation, and 3-alternative scenario comparisons (`ripple.js`) | Conceptual preview in How SyncAI Decides | Migration to Express API planning service |
-| **Approvals & Audit (Category G)** | **Implemented:** Hierarchical manager approval workflow, self-approval prevention, simulated In-App/Teams/WhatsApp alerts | **Implemented / locally tested:** Admin user approval queue, PostgreSQL audit log; manager schedule approval API in development | Power Automate flows, Teams adaptive cards |
-| **M365 & Notifications** | Simulated Outlook meetings, To Do tasks, and multi-channel alerts (In-App, Teams, WhatsApp) | **Implemented (read-only):** Each active member/manager can connect their own Outlook calendar (`Calendars.Read`) and To Do lists (`Tasks.Read`); nothing stored | Bi-directional M365 sync, Power Automate, Teams cards |
-| **OCC Complementarity** | Fictional mock records labelled `OCC (Mock)` | Not connected | Real-time event ingestion adapter |
-| **Language Features** | Deterministic keyword and regex extraction | Help-guide Q&A preview (4 languages) | Optional Azure OpenAI assistance |
+| **User Interface** | HTML5, CSS3, vanilla JavaScript ES modules (Fluent 2 inspired) | React 19, Vite 8, Microsoft Fluent UI 9 Web Components | Responsive desktop & mobile portal shell; Caddy SPA host (`client/Dockerfile`) prepared |
+| **Authentication & RBAC (Category G core)** | Simulated role switching (`localStorage` session, 5 demo accounts) | **Implemented:** Microsoft Entra ID (MSAL PKCE) + `jose` JWKS JWT verification + DB RBAC (`admin`, `manager`, `member`, `pending`, `disabled`) | Multi-tenant or `ALLOWED_TENANT_IDS` tenant restriction configured per deployment |
+| **Data Persistence** | Browser `localStorage` seeded with fictional Town Council data | **Implemented:** Shared Railway PostgreSQL (`pg` parameterized SQL, `34` tables across baseline `SCHEMA`, `DUTY_SCHEMA`, and migrations `V1–V14`) | Read-only `verifySchema` startup check on remote DBs (`syncai-api` + `syncai-webhook`) |
+| **Team Governance & Audit (Category G core)** | Hard-coded officer zones, simulated audit log | **Implemented:** Admin user approvals, role changes, team placement (`one_team_per_member`), 12-month append-only `activity` trail + explicit retention cleanup (`scripts/purge-activity.js`) | Hierarchical manager approval queue & case reassignment request routes (`POST /cases/:id/request/decision`, `/reassignment`) remain `501` stubs in full-stack |
+| **Case Action Centre & WhatsApp Cloud API (Category C)** | **Implemented:** Case Action Centre, List & Kanban views, Follow-Up Radar, simulated multi-channel comms | **Implemented:** Full PostgreSQL CRUD (`cases`, `case_blockers`, `case_checkpoints`, `case_evidence` + 5 MB binary files & revisions, `case_events` + revisions, `case_history`), cancel/archive workflows, Meta WhatsApp Cloud API send/retry/reconcile, persistent routing, unmatched conversation triage, per-user unread tracking, private drafts, live `LISTEN/NOTIFY` SSE (`/api/whatsapp/stream`), and standalone webhook receiver (`server/src/webhookServer.js`) | `syncai-webhook` live on Railway; case email intake backend (`POST /integrations/email-intake`, `GET /case-intake*`) implemented (UI pending handover); outbound WhatsApp template UI hidden in MVP (`SHOW_WHATSAPP_TEMPLATES = false`) |
+| **Smart Planning (Category B)** | **Implemented:** Daily & weekly schedule generator, time-blocking around meetings/appointments, schedule preferences | **Implemented:** `B011–B020` daily/weekly schedule drafts, Outlook OBO busy-time check, travel buffers, focus & task splitting, carry-over progress, Quick Task Capture (`A001`), read-only Outlook Calendar (`Calendars.Read`) & To Do (`Tasks.Read`), and synthetic email-to-planning pilot with duplicate review (`A003`, `A007`, `A010`) | Verified on personal Microsoft account (`B014`); school/EMS tenant consent & live MS manager sign-in unverified; My Tasks (`Phase 5B`) proposed (`MY_TASKS_PROPOSAL.md`, not built) |
+| **Ripple Intelligence & Attendance (Category D)** | **Implemented:** Multi-level dependency cascade, attendance/MC reshuffle (`attendance.js`), capacity deficit evaluation, and 3-alternative comparisons (`ripple.js`, `rippleBoard.js`) | Conceptual overview in `How SyncAI Decides` (`integrations.rippleApi: false`) | Porting dependency/ripple simulation engine to Express API remains future roadmap |
+| **Hierarchical Approvals (Category G workflow)** | **Implemented:** Operational change/schedule/reassignment/closure approval queue (`approval-governance.js`), self-approval prevention, simulated alerts | Admin account approvals implemented; manager case closure works directly via `POST /cases/:id/stage`; member closure request, closed-case reopen, `/request/decision`, `/reassignment` return `501` | Power Automate email intake backend (`POST /api/integrations/email-intake`) implemented; full Team Approvals queue & Teams Adaptive Cards planned |
+| **OCC Complementarity** | Fictional mock records labelled `OCC (Mock)` | Not connected | Future operational telemetry integration |
+| **AI Assistance** | Deterministic keyword/rule engine | **Implemented (Groq + Deterministic Fallback):** Ask SyncAI streaming chat (`/api/assistant`), Case Briefs, PII-masked WhatsApp reply drafting/summary/translation/follow-ups, and synthetic planning fixtures (`openai/gpt-oss-120b` when `GROQ_API_KEY` set) | Deterministic rules/fallbacks operate automatically without `GROQ_API_KEY`; PDPA redaction & injection guardrails active |
 
-*Note: The prototype's intelligence is deterministic and rules-based. It is not an unverified black-box predictive ML model, ensuring all scheduling advice is explainable, safe, and auditable.*
+*Note: Priority scoring and scheduling feasibility algorithms are deterministic and explainable; generative AI (Groq `openai/gpt-oss-120b`) assists only on explicitly triggered, PII-minimised or synthetic workflows with human confirmation before commits or sends.*
 
 ---
 
 ## System Architecture
 
+See the authoritative consolidated [Group System Architecture Specification](docs/assessment/group/system-architecture.md), [Group Entity Relationship Diagram](docs/assessment/group/entity-relationship-diagram.md), [Architecture Overview & Historical Evolution](docs/architecture.md), and [Railway Deployment Guide](docs/railway-deployment.md).
+
 ```mermaid
-flowchart TD
-    subgraph ClientTier["Client Tier (React 19 + Fluent UI)"]
-        Landing["Landing Page /"]
-        AuthUI["Microsoft MSAL Sign-In /login"]
-        AdminUI["Admin Portal /app (Users, Teams, Audit)"]
-        MemberUI["Member Portal /app (Officer & Manager Views)"]
+flowchart TB
+    Users["Users (Admin, Manager, Officer) & Residents / Contractors"]
+    M365["Microsoft Entra ID + Microsoft Graph (Outlook / To Do) + Power Automate"]
+    Meta["Meta WhatsApp Cloud API"]
+    Groq["Groq AI API (openai/gpt-oss-120b)"]
+
+    subgraph Railway["Railway Platform (Production Target & Live Services)"]
+        Frontend["syncai-frontend (Prepared: Caddy 2 SPA + /api/* Proxy)"]
+        API["syncai-api (Prepared: Express 5 Private API on :3000)"]
+        Hook["syncai-webhook (Live: Isolated Webhook Ingress)"]
+        PG[("Postgres (Live: 34 Tables, V1-V14, LISTEN/NOTIFY)")]
     end
 
-    subgraph AuthTier["Identity Provider"]
-        Entra["Microsoft Entra ID (OIDC / OAuth 2.0)"]
-    end
-
-    subgraph ServerTier["Backend API Tier (Node.js 22 + Express 5)"]
-        AuthMid["JWT Auth Middleware (jose JWKS)"]
-        RoleCheck["RBAC & Status Enforcement"]
-        RateLimit["Rate Limiting & Security Headers"]
-        UserRoutes["User & Team Management Routes"]
-        AuditRoutes["Audit Log Query Service"]
-        PlannedEngine["[Planned] Planning & Ripple Engine"]
-    end
-
-    subgraph DataTier["Data Tier"]
-        PG[("PostgreSQL Database (Railway / Cloud)")]
-    end
-
-    subgraph PlannedM365["Planned Microsoft 365 Services"]
-        Graph["Microsoft Graph API (Outlook & To Do)"]
-        Flow["Power Automate (Approval Flows)"]
-        Teams["Microsoft Teams (Alerts & Cards)"]
-    end
-
-    AuthUI -->|Authenticate| Entra
-    Entra -->|ID & Access Token| AuthUI
-    AdminUI -->|Bearer Token HTTPS| AuthMid
-    MemberUI -->|Bearer Token HTTPS| AuthMid
-    AuthMid --> RoleCheck
-    RoleCheck --> UserRoutes
-    RoleCheck --> AuditRoutes
-    RoleCheck -.-> PlannedEngine
-    UserRoutes --> PG
-    AuditRoutes --> PG
-    PlannedEngine -.->|Planned Sync| Graph
-    PlannedEngine -.->|Planned Approvals| Flow
-    Flow -.-> Teams
+    Users -->|HTTPS| Frontend
+    Users -.->|MSAL PKCE & Read-Only Graph| M365
+    Users <-->|WhatsApp Mobile| Meta
+    M365 -->|Email Intake Secret| API
+    Frontend -->|Private /api/* + Bearer SSE| API
+    API -->|JWT JWKS & OBO| M365
+    API <-->|Outbound Send & Templates| Meta
+    API -->|Sanitised JSON / Stream| Groq
+    Meta -->|Signed Webhook POST| Hook
+    API -->|Parameterized SQL + LISTEN| PG
+    Hook -->|Parameterized SQL| PG
 ```
-
-See [docs/architecture.md](docs/architecture.md) for full architectural specifications, security controls, and data schemas.
 
 ---
 
@@ -224,20 +201,29 @@ SyncAI supports three distinct application roles:
 
 ```text
 SyncAI/
-├── client/                 # Full-stack React 19 + Vite frontend (Fluent UI, MSAL)
-│   ├── src/                # Portals, components, i18n translations, MSAL config
-│   └── README.md           # Client setup, environment variables, and architecture
-├── server/                 # Full-stack Node.js 22 + Express 5 backend API
-│   ├── src/                # Auth middleware, RBAC rules, PostgreSQL models
-│   └── README.md           # Server setup, database migrations, and security
-├── prototype/              # Interactive proof-of-concept prototype (vanilla JS)
-│   ├── js/                 # ai.js, planner.js, simulation.js, ripple.js
-│   ├── site/               # Prototype marketing website and demo sign-in
-│   ├── tests/              # Automated tests for rules and ripple engines
-│   └── README.md           # Prototype user guide and scenario walkthroughs
-├── docs/                   # Engineering and client documentation
-│   ├── architecture.md     # System architecture, security model, and EMS requirements
-│   └── demo-script.md      # 7-minute presentation walkthrough of Ripple Intelligence
+├── client/                 # Full-stack React 19 + Vite 8 frontend (Fluent UI 9, MSAL, Caddy production container)
+│   ├── src/                # Portals, Case Action Centre, Smart Planning, Ask SyncAI, i18n, MSAL
+│   ├── Caddyfile           # Production static SPA + unbuffered /api/* reverse proxy config
+│   ├── Dockerfile          # Multi-stage Node 22 build + Caddy 2 runtime for Railway syncai-frontend
+│   ├── railway.toml        # Railway service config for syncai-frontend
+│   └── README.md           # Client setup, environment variables, and components
+├── server/                 # Full-stack Node.js 22 + Express 5 backend API & standalone webhook receiver
+│   ├── src/                # Auth, RBAC, cases, WhatsApp Cloud API, SSE, planning engine, AI, email intake
+│   ├── scripts/            # migrate.js (explicit remote runner), purge-activity.js, seed-cases.js
+│   ├── railway.api.toml    # Railway service config for syncai-api
+│   ├── railway.webhook.toml# Railway service config for standalone syncai-webhook
+│   └── README.md           # Server setup, V1-V14 database migrations, and security
+├── prototype/              # Interactive proof-of-concept prototype (vanilla HTML/CSS/ES modules)
+│   ├── js/                 # ai.js, planner.js, smartSchedule.js, ripple.js, attendance.js, approval-governance.js
+│   ├── site/               # Prototype landing site, demo sign-in, HTTP status code pages
+│   ├── tests/              # Automated Node.js tests across rules, planning, cases, ripple & approvals
+│   └── README.md           # Prototype user guide and walkthroughs
+├── docs/                   # Engineering, deployment, and academic assessment documentation
+│   ├── assessment/         # Week 13 Group Architecture, ERD, Category B & Category C deliverables
+│   ├── architecture.md     # System overview & Nov 2026 baseline architecture context
+│   ├── railway-deployment.md # Full-stack Railway production runbook (frontend + API + webhook + Postgres)
+│   ├── week13-technical-review-guide.md # Single-laptop 5-min demo + 3-min Q&A preparation guide
+│   └── demo-script.md      # Historical 7-minute Prototype Ripple Intelligence script
 ├── CONTRIBUTING.md         # Contribution standards, branch conventions, review checklist
 ├── SECURITY.md             # Vulnerability disclosure, PDPA compliance, secret handling
 └── CODE_OF_CONDUCT.md      # Community standards (Contributor Covenant v2.1)
@@ -249,7 +235,7 @@ SyncAI/
 
 ### 1. Interactive Static Prototype
 
-The prototype requires no build steps or external dependencies (Python 3 standard library only):
+The prototype requires no build steps or runtime dependencies (Python 3 standard library only for local serving):
 
 ```bash
 # Start local prototype web server
@@ -260,16 +246,16 @@ python prototype/serve.py
 - **Sign-In:** <http://localhost:8765/site/login.html> (Demo accounts provided on page)
 - **Portal:** <http://localhost:8765/>
 
-Run the automated prototype test suite (Node.js 20+ built-in test runner):
+Run the automated prototype test suite (Node.js 20+ built-in test runner; `planning-issues.test.mjs` pins Monday `2026-11-16 09:00:00` via `faketime` in Linux CI):
 
 ```bash
 node --test "prototype/tests/*.test.mjs"
-# Verified: 88 automated tests pass across 8 suites (cases, rules, ripple, task capture, smart planning, user journey, client requirements, status codes)
+# 21 suites under prototype/tests/ (see .github/workflows/ci.yml for faketime pinning)
 ```
 
 ### 2. Full-Stack Application
 
-Requires **Node.js 22 or later** and an accessible PostgreSQL instance.
+Requires **Node.js 22 or later** and an accessible PostgreSQL database (local PostgreSQL 16/18 or isolated test instance).
 
 #### Backend Setup (`server/`)
 
@@ -279,14 +265,14 @@ npm install
 cp .env.example .env
 # Configure DATABASE_URL and ENTRA_CLIENT_ID in server/.env
 npm run dev
-# Starts Express API at http://localhost:3000/api
+# Starts Express API at http://localhost:3000/api (also supports npm run start:webhook for webhookServer.js)
 ```
 
-Run backend unit and security tests:
+Run backend unit and PostgreSQL integration tests (requires an isolated DB whose name contains `test`, e.g. `syncai_test`):
 
 ```bash
 npm test
-# Verified: 21 automated tests pass (auth, RBAC, teams, audit)
+# Unit + PostgreSQL integration suites covering auth, RBAC, teams, audit, cases, WhatsApp, planning, and email intake
 ```
 
 #### Frontend Setup (`client/`)
@@ -300,21 +286,23 @@ npm run dev
 # Starts Vite dev server at http://localhost:5173
 ```
 
-Run frontend component and logic tests:
+Run frontend lint, Vitest unit/component tests, and production bundle:
 
 ```bash
+npm run lint
 npm test
-# Verified: 16 automated tests pass (help guide, i18n, time, http status)
+npm run build
 ```
 
 ---
 
-## Demonstration Links
+## Demonstration & Documentation Links
 
 - **Main Repository:** <https://github.com/feliciatanxl/SyncAI>
 - **Static Prototype (GitHub Pages):** <https://feliciatanxl.github.io/SyncAI/site/index.html>
-
-*(Note: Live deployment links to cloud-hosted Railway containers remain internal for development and are subject to Azure tenant registration.)*
+- **Live Standalone Webhook Health:** `https://syncai-webhook-production.up.railway.app/health` *(existing Railway deployment alongside shared `Postgres`; `syncai-frontend` and `syncai-api` deployment prepared in [Railway Deployment Guide](docs/railway-deployment.md))*
+- **Week 13 Assessment Index:** [docs/assessment/README.md](docs/assessment/README.md)
+- **Week 13 Demo & Q&A Guide:** [docs/week13-technical-review-guide.md](docs/week13-technical-review-guide.md)
 
 ---
 
@@ -337,17 +325,20 @@ SyncAI is specifically engineered for **EM Services Challenge PS 12i — Smart W
 
 ```mermaid
 flowchart LR
-    Phase1["Phase 1: Proof of Concept<br/>• Static prototype<br/>• Deterministic rules<br/>• Ripple Intelligence<br/>[Completed]"] --> Phase2["Phase 2: Foundation<br/>• React + Express + PG<br/>• Entra ID Auth<br/>• RBAC & Team Mgmt<br/>• 12M Audit Trail<br/>[Completed]"]
-    Phase2 --> Phase3["Phase 3: Migration<br/>• Port rules to backend<br/>• Real task & schedule DB<br/>• Connect client views<br/>[In Development]"]
-    Phase3 --> Phase4["Phase 4: M365 Integration<br/>• Outlook & To Do sync<br/>• Power Automate flows<br/>• Teams notifications<br/>[Planned]"]
+    Phase1["Phase 1: Proof of Concept<br/>• Static prototype (HTML/JS)<br/>• Deterministic priority & rules<br/>• Ripple & Approval UI<br/>[Completed]"] --> Phase2["Phase 2: Foundation & Core Apps<br/>• React 19 + Express 5 + PG (V1-V14)<br/>• Entra ID Auth, RBAC & Teams<br/>• Case Action Centre + WhatsApp + SSE<br/>• Smart Planning + Email Intake Pilot<br/>[Implemented]"]
+    Phase2 --> Phase3["Phase 3: Full-Stack Railway Rollout<br/>• Live Postgres + syncai-webhook<br/>• Prepared syncai-frontend + syncai-api<br/>• Pending PR & Entra URI approval<br/>[In Progress]"]
+    Phase3 --> Phase4["Phase 4: Remaining Modules & EMS<br/>• Port Ripple & Approval Queue (Category D/G)<br/>• Build Case Email Intake UI<br/>• Verify School/EMS Tenant Consent<br/>[Planned]"]
 ```
 
 ---
 
 ## Documentation Navigation
 
-- [System Architecture](docs/architecture.md) — Detailed technical specifications, data models, and security boundaries.
-- [Presentation Demo Script](docs/demo-script.md) — A 7-minute structured walkthrough of Operational Ripple Intelligence.
+- [Week 13 Assessment Deliverables](docs/assessment/README.md) — Group System Architecture, 34-table ERD, and Individual Deliverables.
+- [Week 13 Technical Review & Demo Guide](docs/week13-technical-review-guide.md) — Single-laptop demonstration setup, 5-minute feature scripts, and Q&A guide.
+- [Railway Deployment Guide](docs/railway-deployment.md) — Production service topology (`syncai-frontend`, `syncai-api`, `syncai-webhook`, `Postgres`).
+- [System Architecture](docs/architecture.md) — High-level overview and baseline EMS requirements context.
+- [Historical Prototype Demo Script](docs/demo-script.md) — Early 7-minute walkthrough of Prototype Ripple Intelligence.
 - [Prototype Guide](prototype/README.md) — Developer documentation, rules logic, and scenario references.
 - [Client Frontend Guide](client/README.md) — React architecture, MSAL integration, and component library.
 - [Server Backend Guide](server/README.md) — Express API routes, PostgreSQL schema, and security controls.
