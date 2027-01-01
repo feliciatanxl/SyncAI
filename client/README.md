@@ -30,7 +30,9 @@ The development server starts at <http://localhost:5173> and automatically proxi
 | `npm run build` | Builds optimized production assets into `dist/`. |
 | `npm run preview` | Locally serves the built production bundle. |
 | `npm run lint` | Runs code quality checks with Oxlint. |
-| `npm test` | Runs the Vitest automated test suite (16 tests across 4 suites). |
+| `npm test` | Runs the Vitest automated test suite. |
+
+For production deployment on Railway (`Dockerfile` + Caddy reverse proxy), see [`docs/railway-deployment.md`](../docs/railway-deployment.md).
 
 ---
 

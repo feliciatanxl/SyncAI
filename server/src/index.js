@@ -1,7 +1,7 @@
 import { createApp } from './app.js'
 import { createTokenVerifier } from './auth.js'
 import { createAssistant } from './assistant.js'
-import { createPool, createUserStore, migrate, verifySchema } from './db.js'
+import { createPool, createUserStore, DEFAULT_DB_RETRY, migrate, retryTransientDbOperation, verifySchema } from './db.js'
 import { createCaseStore } from './cases.js'
 import { databaseHost } from './dbTarget.js'
 import { createDutyStore } from './dutyStore.js'
@@ -38,9 +38,15 @@ if (target.local) {
   console.log(`Database: local (${target.host}), migrated`)
 } else {
   try {
-    await verifySchema(pool)
+    await retryTransientDbOperation(() => verifySchema(pool), {
+      ...DEFAULT_DB_RETRY,
+      onRetry: (err, attempt, maxAttempts, delayMs) => {
+        console.warn(`Read-only database check attempt ${attempt}/${maxAttempts} retrying in ${delayMs}ms (${err.code || err.message})...`)
+      },
+    })
   } catch (err) {
     console.error(err.message)
+    await pool.end().catch(() => {})
     process.exit(1)
   }
   console.log(`Database: remote (${target.host}), schema verified read-only, not migrated`)
@@ -98,4 +104,18 @@ if (!env.ENTRA_PLANNING_CLIENT_SECRET?.trim()) {
 }
 
 const port = Number(env.PORT) || 3000
-app.listen(port, () => console.log(`SyncAI API on http://localhost:${port}/api`))
+const server = app.listen(port, () => console.log(`SyncAI API listening on port ${port} (/api)`))
+server.keepAliveTimeout = 65_000
+server.headersTimeout = 66_000
+
+const shutdown = (signal) => {
+  console.log(`Received ${signal}; closing SyncAI API...`)
+  server.closeIdleConnections?.()
+  server.close(async () => {
+    await whatsappSync.close().catch(() => {})
+    await pool.end().catch(() => {})
+    process.exit(0)
+  })
+}
+process.on('SIGINT', () => shutdown('SIGINT'))
+process.on('SIGTERM', () => shutdown('SIGTERM'))

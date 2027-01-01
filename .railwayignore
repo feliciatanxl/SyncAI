@@ -1,6 +1,7 @@
-# Exclusions for Railway CLI (`railway up`) deployments from the repository root
-# so ONLY the clean SyncAI server webhook runtime is packaged and uploaded.
-# Note: Only used by `railway up` CLI uploads (does not affect GitHub `main` builds later).
+# Exclusions for Railway CLI (`railway up`) deployments from the repository root.
+# Keeps secrets, dependencies, local DB dumps, build outputs, docs, and IDE files out of uploads
+# while leaving both `client/` and `server/` available for full-stack Railway service deployments.
+# (`syncai-webhook` uses `server/.railwayignore` when uploaded from `server/` via `--path-as-root`.)
 
 # Git metadata & workflows
 .git/
@@ -48,10 +49,8 @@ node_modules/
 **/node_modules/
 
 # Test files, fixtures & build/test artefacts
-test/
-**/test/
-tests/
-**/tests/
+server/test/
+prototype/tests/
 **/*.test.*
 **/*.spec.*
 coverage/
@@ -72,14 +71,16 @@ temp/
 **/temp/
 .tmp/
 
-# Frontend, prototype, docs & local maintenance/seed scripts
-client/
+# Prototype, docs & build artefacts
 prototype/
 docs/
 dist/
+**/dist/
 build/
+**/build/
 server/scripts/
 server/README.md
+client/README.md
 README.md
 CODE_OF_CONDUCT.md
 CONTRIBUTING.md

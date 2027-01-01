@@ -77,3 +77,7 @@ jobs:
           npm run lint
           npm test
           npm run build
+
+      - name: Verify frontend Docker & Caddy production build
+        working-directory: client
+        run: docker build --build-arg VITE_API_BASE_URL=/api -t syncai-frontend:ci .
