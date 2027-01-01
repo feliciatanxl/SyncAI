@@ -4,6 +4,7 @@ import { ACTIONS } from './activity.js'
 import { UUID, calendarRange, dutyChange, dutyInput, ownTaskBatch, ownTaskChange } from './duties.js'
 import { emailIntakeReceiver } from './emailIntake.js'
 import { progressInput } from './dutyProgress.js'
+import { taskListQuery } from './myTasks.js'
 import {
   buildDeterministicActions, buildDeterministicReply, buildDeterministicSummary, buildDeterministicTranslation, GROQ_MODEL,
 } from './assistant.js'
@@ -58,7 +59,7 @@ const ALLOWED_METHODS = {
   '/planning/email-imports/:id/reject': ['POST'],
   '/planning/duplicate-duties/:id': ['GET'],
   '/planning/assignments/:id': ['PATCH'],
-  '/planning/tasks': ['POST'],
+  '/planning/tasks': ['GET', 'POST'],
   '/planning/tasks/:id': ['PATCH'],
   '/planning/assignments/:id/progress': ['PUT'],
   '/planning/assignments/:id/release': ['POST'],
@@ -457,6 +458,10 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     res.json(await duties.update(req.user, req.params.id, dutyChange(req.body)))
   })
 
+  // Phase 5B (My Tasks): the signed-in officer's own task list. Officers only (D5); the request never names an officer.
+  api.get('/planning/tasks', authenticate, allow('member'), async (req, res) => {
+    res.json(await duties.tasks(req.user, taskListQuery(req.query)))
+  })
   // Phase 5A (A001 Quick Task Capture): an officer adds, edits or deletes their own flexible tasks. The officer is always
   // the signed-in member; the request never names one.
   api.post('/planning/tasks', authenticate, allow('member'), async (req, res) => {

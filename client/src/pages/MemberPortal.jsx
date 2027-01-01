@@ -26,6 +26,8 @@ import { visibleDuties } from '../features/planning/planning.js'
 import { SINGAPORE, greetingKey, greetingName, useNow } from '../lib/time.js'
 
 const TeamCalendar = lazy(() => import('../features/planning/TeamCalendar.jsx'))
+// Phase 5B (My Tasks): officers' task list; managers keep the page below unchanged (D5).
+const MyTasks = lazy(() => import('../features/tasks/MyTasks.jsx'))
 
 const ICONS = {
   overview: <Grid20Regular />,
@@ -86,6 +88,10 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
         <Overview me={me} name={name} goTo={setSection} onOpenCasesFiltered={openCasesFiltered} getToken={getToken} casesVersion={casesVersion} />
       ) : current === 'cases' ? (
         <CaseActionCentre me={me} getToken={getToken} deepLink={caseLink} onCasesChanged={() => setCasesVersion((v) => v + 1)} />
+      ) : current === 'tasks' && me.role === 'member' ? (
+        <Suspense fallback={<Spinner label={t('app.loading')} />}>
+          <MyTasks key={me.id} me={me} getToken={getToken} onOpenPlan={(link) => { setPlanLink(link); setSection('plan') }} />
+        </Suspense>
       ) : current === 'tasks' ? (
         <ComingSoon icon={<TaskListLtr24Regular />} title={t('nav.tasks')} heading={t('member.tasks.heading')} text={t('member.tasks.text')}>
           <MicrosoftToDo me={me} getToken={getToken} onOpenPlan={(link) => { setPlanLink(link); setSection('plan') }} />

@@ -10,6 +10,7 @@ import { RuleError } from './teams.js'
 import { managerRejection, reviewedEmailDuty } from './emailPlanning.js'
 import { findDuplicateIssues, readDuplicateDuty, recordDuplicateDecision, rejectedImportSql, rejectionColumnsSql, rejectionType } from './duplicateIssues.js'
 import { actualByDay, completedBlocks, effortBalance, historicalVisits, keptVisit, progressColumns, progressJoins, recordDutyProgress } from './dutyProgress.js'
+import { selectTasks, taskState } from './myTasks.js'
 
 const officerName = "COALESCE(NULLIF(o.display_name, ''), 'Officer')"
 const fields = `
@@ -54,6 +55,70 @@ const fields = `
   mine.task AS "ownTask",
   CASE WHEN mine.task = 'own' THEN a.revision END AS "taskRevision"
 `
+
+// The listing's sources and the viewer's access to each duty, for `fields` ($1 the viewer, $2 their role). Shared by My
+// Plan's calendar listing and My Tasks (Phase 5B, D3a), so both read a duty, its case and its effort the same way. Moved
+// unchanged from list().
+const listingSources = `
+  FROM duty_assignments a
+  JOIN duties d ON d.id = a.duty_id
+  JOIN users o ON o.id = a.officer_id
+  LEFT JOIN cases c ON c.id = d.case_id AND c.team_id = a.team_id
+  ${progressJoins}
+  CROSS JOIN LATERAL (
+    SELECT (o.role = 'member' AND o.status = 'active' AND EXISTS (
+      SELECT 1 FROM team_memberships viewer
+      JOIN team_memberships peer ON peer.team_id = viewer.team_id AND peer.kind = 'member'
+      WHERE viewer.user_id = $1 AND viewer.kind = $2 AND viewer.team_id = a.team_id AND peer.user_id = o.id
+    )) AS team_access
+  ) scope
+  CROSS JOIN LATERAL (
+    SELECT (scope.team_access AND $2 = 'manager') AS can_manage,
+           (a.officer_id = $1 OR (scope.team_access AND $2 = 'manager')) AS full_details
+  ) access
+  -- Phase 5A (A001), for a task the viewer added to their own plan: 'own' while it is still theirs to change, as
+  -- ownTask() checks; 'changed' once anyone else has changed it; 'other_team' once they are no longer on its team
+  -- (for their own rows, scope.team_access is exactly that membership). Null for every other duty.
+  CROSS JOIN LATERAL (
+    SELECT CASE WHEN a.officer_id = $1 AND a.assigned_by = $1 THEN CASE
+      WHEN EXISTS (SELECT 1 FROM duty_assignment_history other WHERE other.assignment_id = a.id AND other.actor_id <> $1)
+        THEN 'changed'
+      WHEN NOT scope.team_access THEN 'other_team'
+      ELSE 'own' END END AS task
+  ) mine
+`
+
+// A listed duty's effort, status and fixed-appointment progress, from the effort figures and progress history the
+// listing reads. Shared by My Plan's calendar listing and My Tasks (Phase 5B, D3a), so a task is completed, in review,
+// scheduled or unscheduled by one rule. Moved unchanged from list().
+function withEffort({ effort, progressHistory, ...duty }) {
+  if (!effort) return duty
+  const progress = effortBalance(effort)
+  const status = duty.status === 'cancelled' || duty.type === 'fixed' ? duty.status
+    : progress.status === 'completed' ? 'completed' : progress.reviewRequired ? 'review'
+      : progress.unscheduledMinutes > 0 ? 'unscheduled' : 'scheduled'
+  const history = progressHistory ?? []
+  const blockProgress = duty.type === 'fixed' ? history.find((entry) => entry.entryId === null
+    && Date.parse(entry.startAt) === +duty.startAt && Date.parse(entry.endAt) === +duty.endAt) : undefined
+  return { ...duty, status, progress, progressHistory: history, blockProgress }
+}
+
+// Phase 5B (My Tasks): each listed task's accepted calendar blocks, and whether progress is recorded at each. Only the
+// signed-in officer's own tasks are asked for.
+async function taskBlocks(db, officerId, ids) {
+  const blocks = new Map(ids.map((id) => [id, []]))
+  if (!ids.length) return blocks
+  const { rows } = await db.query(`
+    SELECT e.id, e.assignment_id AS "assignmentId", e.segment_index AS "segmentIndex", e.start_at AS "startAt", e.end_at AS "endAt",
+      floor(extract(epoch FROM (e.end_at - e.start_at)) / 60)::int AS minutes,
+      EXISTS (SELECT 1 FROM duty_progress p WHERE p.entry_id = e.id) AS recorded
+    FROM schedule_entries e JOIN duty_assignments a ON a.id = e.assignment_id
+    WHERE e.active AND a.officer_id = $1 AND e.assignment_id = ANY($2::uuid[])
+    ORDER BY e.start_at, e.segment_index, e.id
+  `, [officerId, ids])
+  for (const { assignmentId, ...block } of rows) blocks.get(assignmentId).push(block)
+  return blocks
+}
 
 function notFound() {
   return new RuleError(404, 'assignment_not_found', 'Duty assignment not found.')
@@ -601,32 +666,7 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
         `, [actor.id, kind])
         const { rows: assignments } = await db.query(`
           SELECT ${fields}
-          FROM duty_assignments a
-          JOIN duties d ON d.id = a.duty_id
-          JOIN users o ON o.id = a.officer_id
-          LEFT JOIN cases c ON c.id = d.case_id AND c.team_id = a.team_id
-          ${progressJoins}
-          CROSS JOIN LATERAL (
-            SELECT (o.role = 'member' AND o.status = 'active' AND EXISTS (
-              SELECT 1 FROM team_memberships viewer
-              JOIN team_memberships peer ON peer.team_id = viewer.team_id AND peer.kind = 'member'
-              WHERE viewer.user_id = $1 AND viewer.kind = $2 AND viewer.team_id = a.team_id AND peer.user_id = o.id
-            )) AS team_access
-          ) scope
-          CROSS JOIN LATERAL (
-            SELECT (scope.team_access AND $2 = 'manager') AS can_manage,
-                   (a.officer_id = $1 OR (scope.team_access AND $2 = 'manager')) AS full_details
-          ) access
-          -- Phase 5A (A001), for a task the viewer added to their own plan: 'own' while it is still theirs to change, as
-          -- ownTask() checks; 'changed' once anyone else has changed it; 'other_team' once they are no longer on its team
-          -- (for their own rows, scope.team_access is exactly that membership). Null for every other duty.
-          CROSS JOIN LATERAL (
-            SELECT CASE WHEN a.officer_id = $1 AND a.assigned_by = $1 THEN CASE
-              WHEN EXISTS (SELECT 1 FROM duty_assignment_history other WHERE other.assignment_id = a.id AND other.actor_id <> $1)
-                THEN 'changed'
-              WHEN NOT scope.team_access THEN 'other_team'
-              ELSE 'own' END END AS task
-          ) mine
+          ${listingSources}
           WHERE (a.officer_id = $1 OR scope.team_access)
             AND (a.cancelled_at IS NULL OR access.full_details)
             AND (
@@ -645,17 +685,7 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
             AND NOT (a.officer_id = $1 AND a.type = 'fixed' AND a.cancelled_at IS NULL
               AND a.start_at = p.start_at AND a.end_at = p.end_at)
         `, [actor.id, start, end])
-        const duties = assignments.map(({ effort, progressHistory, ...duty }) => {
-          if (!effort) return duty
-          const progress = effortBalance(effort)
-          const status = duty.status === 'cancelled' || duty.type === 'fixed' ? duty.status
-            : progress.status === 'completed' ? 'completed' : progress.reviewRequired ? 'review'
-              : progress.unscheduledMinutes > 0 ? 'unscheduled' : 'scheduled'
-          const history = progressHistory ?? []
-          const blockProgress = duty.type === 'fixed' ? history.find((entry) => entry.entryId === null
-            && Date.parse(entry.startAt) === +duty.startAt && Date.parse(entry.endAt) === +duty.endAt) : undefined
-          return { ...duty, status, progress, progressHistory: history, blockProgress }
-        })
+        const duties = assignments.map(withEffort)
         // Commitments that no longer fit (Phase 3D.2 Sub-batch 4B): all of the signed-in officer's upcoming ones, so a
         // change of preferences or availability is explained wherever its effect falls, and for a manager also the
         // bookings they manage in this period. Colleagues' commitments are never checked or described.
@@ -677,6 +707,31 @@ export function createDutyStore(pool, { readOutlook = async () => null } = {}) {
           recordedTravel: travel.recorded, bookingTravel: travel.booked,
           exceptions: await listExceptions(db, actor.id, { start, end }),
           categories: CATEGORIES, priorityFactors: PRIORITY_FACTORS }
+      }, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    },
+    // Phase 5B (My Tasks): the signed-in officer's own tasks, read from the same columns, sources and effort rule as
+    // list() (D3a), so a task shows the same deadline, case, priority and status on both pages. Officers only (D5); it
+    // reads nothing of a colleague's, and never Outlook, Microsoft To Do or the AI assistant. It changes nothing.
+    tasks(actor, query) {
+      return transaction(async (db) => {
+        const { rows: [current] } = await db.query("SELECT role FROM users WHERE id = $1 AND status = 'active'", [actor.id])
+        if (current?.role !== 'member') throw new RuleError(403, 'planning_forbidden', 'You do not have access to this.')
+        const { rows } = await db.query(`
+          SELECT ${fields},
+            EXISTS (SELECT 1 FROM planning_email_imports i WHERE i.assignment_id = a.id) AS "fromEmailImport",
+            (SELECT max(p.recorded_at) FROM duty_progress p WHERE p.assignment_id = a.id) AS "lastRecordedAt"
+          ${listingSources}
+          WHERE a.officer_id = $1
+        `, [actor.id, 'member'])
+        // A completed task was completed when its last progress was recorded: every task needs at least a minute of
+        // effort, so a completed one always has a record.
+        const all = rows.map(({ lastRecordedAt, ...row }) => {
+          const task = withEffort(row)
+          return { ...task, completedAt: taskState(task) === 'completed' ? lastRecordedAt : null }
+        })
+        const page = selectTasks(all, query)
+        const blocks = await taskBlocks(db, actor.id, page.tasks.map(({ id }) => id))
+        return { view: query.view, ...page, tasks: page.tasks.map((task) => ({ ...task, blocks: blocks.get(task.id) })), categories: CATEGORIES }
       }, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
     },
 

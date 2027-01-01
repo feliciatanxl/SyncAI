@@ -4568,8 +4568,9 @@ Details are in [audit §14, Batch 3](#14-phase-3d2-remediation-log).
 
 *Part 11 of 11. Original: `MY_TASKS_PROPOSAL.md`, a proposal awaiting approval; not implemented.*
 
-**Date:** 30 Dec 2026. **Branch:** `feature/smart-planning`. **Status:** for approval. No implementation code has been
-written, and nothing is committed.
+**Date:** 30 Dec 2026. **Branch:** `feature/smart-planning`. **Status:** **approved on 31 Dec 2026**, decisions D1–D14 as
+recommended in §11; built on the branch `feature/my-tasks` (Phase 5B), stage by stage. When this review was written, no implementation code had been
+written.
 
 This review applies the decisions of 30 Dec 2026: the To Do panel kept, progress strictly through B019, Plan task as
 navigation, deadline definitions, read-only fixed appointments, stored source and priority only, reuse, officer
@@ -4891,3 +4892,45 @@ Effort marks: S = small, M = medium. They are rough. No timeout is raised, and n
   merge, in parallel with this work.
 - **The branch is already large.** Committing A001 first (D14) and keeping changes in shared files to wiring keeps the
   eventual merge manageable.
+
+---
+
+### 13. Stage 1 status (1 Jan 2027)
+
+- **Stage 1** is implemented on `feature/my-tasks` and not yet committed.
+  - Its automated verification was accepted on 31 Dec 2026.
+  - The live check, on a local database with synthetic data, is in progress.
+  - Stage 2 has not started.
+- **UI refinement, approved on 1 Jan 2027.** My Tasks now has:
+  - four clickable summary cards;
+  - one toolbar with search, a *Filters* popover and a *Sort* menu;
+  - compact task cards showing the deadline colour, priority, scheduling status and an effort bar;
+  - Microsoft To Do collapsed by default, loaded only when opened.
+
+  The refinement is UI only. It changes no API, schema, permission, scheduling rule or Category B behaviour, and Fel's
+  Microsoft To Do panel is unchanged.
+- **Checks on the refined UI** (local CI-equivalent; GitHub Actions has not run):
+  - My Tasks tests: 13 of 13 pass, and the task feature's 26 of 26.
+  - Full frontend suite: 349 of 349 pass with `--maxWorkers=4`.
+  - Lint: 0 errors, and the same 32 warnings as before. The build passes.
+  - Mutation round: all 22 deliberate faults were caught.
+- **Timeouts at normal parallelism.** Three default runs of the full frontend suite each failed 1 or 2 tests, always two of
+  Fel's Case Action Centre tests timing out at 15 000 ms:
+
+  | Run | Result | Timed out |
+  |---|---|---|
+  | 1 | 347 of 349 | both tests below |
+  | 2 | 347 of 349 | both tests below |
+  | 3 | 348 of 349 | `caseV5Crud` only |
+
+  - `caseV5Crud.test.jsx`: "supports Cancel / Void -> excludes from active workload -> Cancelled tab -> Reinstate".
+  - `caseCommsRedesign.test.jsx`: "streamlines header, supports direct in-app AI suggest/edit/improve/freeform send,
+    hides templates, and allows closed-window drafting".
+
+  Run on their own, the two files pass 11 of 11, those tests in about 6.5 s each. They do not use My Tasks. The only file
+  they share with it, `lib/strings.js`, is unchanged by the refinement. Neither test, nor its timeout, was changed. The
+  logs are kept locally.
+- **Translations.** The Chinese, Malay and Tamil text in `client/src/features/tasks/taskStrings.js` still needs review by
+  a native speaker.
+- **Blockers.** F-55 (migration numbering) and F-30 remain mandatory blockers before any merge or deployment. Stage 1
+  adds no migration.

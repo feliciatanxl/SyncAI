@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Draggable } from '@fullcalendar/react/interaction'
 import { Button, DrawerBody, DrawerHeader, DrawerHeaderTitle, OverlayDrawer, Select, Spinner } from '@fluentui/react-components'
 import { Dismiss20Regular } from '@fluentui/react-icons'
+import { effectiveDue, isOverdue } from './deadlines.js'
 
 export default function UnscheduledTasks({ wide, open, onClose, tasks, loading, error, accessDenied, filtered, viewDuty,
   mine, priorityFactors, deadlineLabel, now, canDrag }) {
@@ -43,9 +44,8 @@ export default function UnscheduledTasks({ wide, open, onClose, tasks, loading, 
         <ul ref={list} className="planning-backlog-list">
           {listed.map((duty) => {
             const priorities = priorityFactors.filter(({ key }) => duty.factors?.[key]).map(({ label }) => label)
-            const due = [duty.deadline, duty.slaDue].filter(Boolean).sort()[0]
-            const overdue = due && Date.parse(due) <= +now
-            const sla = due && due === duty.slaDue
+            const { due, sla } = effectiveDue(duty)
+            const overdue = isOverdue(due, now)
             return (
               <li key={duty.id}>
                 <button type="button" className="planning-task"

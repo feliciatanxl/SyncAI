@@ -1,0 +1,494 @@
+/* My Tasks (Phase 5B; refined into a compact task workspace on 31 Dec 2026). Colours and spacing are Fluent tokens only,
+   so the light and dark themes follow the app's theme as the rest of the portal does. (The --sp-* spacing names are scoped
+   to the planning pages, so they are not used here.) The workspace is a size container: its parts lay out by its width,
+   not the window's. */
+
+.my-tasks-page {
+  min-width: 0;
+}
+
+.my-tasks-workspace {
+  container: my-tasks / inline-size;
+  display: grid;
+  gap: var(--spacingVerticalL);
+  min-width: 0;
+}
+
+.my-tasks-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacingVerticalS) var(--spacingHorizontalM);
+}
+
+.my-tasks-header h1 {
+  margin: 0;
+}
+
+.my-tasks-notice,
+.my-tasks-message {
+  min-width: 0;
+}
+
+/* Summary cards: four toggles that filter the list. Each card names its tone once (--my-tone*), and CSS draws from it. */
+.my-tasks-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--spacingHorizontalM);
+}
+
+.my-tasks-card {
+  display: grid;
+  align-content: space-between;
+  gap: var(--spacingVerticalS);
+  min-width: 0;
+  min-height: 4.75rem;
+  margin: 0;
+  padding: var(--spacingVerticalM) var(--spacingHorizontalL);
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: var(--borderRadiusXLarge);
+  background: var(--colorNeutralBackground1);
+  color: var(--colorNeutralForeground2);
+  font: inherit;
+  text-align: start;
+}
+
+.my-tasks-card[data-tone="brand"] {
+  --my-tone: var(--colorBrandStroke1);
+  --my-tone-text: var(--colorBrandForeground1);
+  --my-tone-surface: var(--colorBrandBackground2);
+}
+
+.my-tasks-card[data-tone="warning"] {
+  --my-tone: var(--colorPaletteMarigoldBorderActive);
+  --my-tone-text: var(--colorPaletteMarigoldForeground2);
+  --my-tone-surface: var(--colorPaletteMarigoldBackground1);
+}
+
+.my-tasks-card[data-tone="danger"] {
+  --my-tone: var(--colorPaletteRedBorderActive);
+  --my-tone-text: var(--colorPaletteRedForeground1);
+  --my-tone-surface: var(--colorPaletteRedBackground1);
+}
+
+.my-tasks-card[data-tone="success"] {
+  --my-tone: var(--colorPaletteGreenBorderActive);
+  --my-tone-text: var(--colorPaletteGreenForeground1);
+  --my-tone-surface: var(--colorPaletteGreenBackground1);
+}
+
+/* Nothing due today or overdue is not a warning. */
+.my-tasks-counter[data-tone="warning"][data-count="0"],
+.my-tasks-counter[data-tone="danger"][data-count="0"] {
+  --my-tone-text: var(--colorNeutralForeground1);
+}
+
+.my-tasks-counter {
+  cursor: pointer;
+  transition: background-color 0.1s ease, border-color 0.1s ease;
+}
+
+.my-tasks-counter:hover {
+  background: var(--colorNeutralBackground1Hover);
+}
+
+.my-tasks-counter:focus-visible {
+  outline: 2px solid var(--colorStrokeFocus2);
+  outline-offset: 2px;
+}
+
+.my-tasks-counter[aria-pressed="true"] {
+  border-color: var(--my-tone);
+  box-shadow: inset 0 0 0 1px var(--my-tone);
+  background: var(--my-tone-surface);
+}
+
+.my-tasks-counter-head {
+  display: flex;
+  align-items: center;
+  gap: var(--spacingHorizontalS);
+  min-width: 0;
+  font-size: var(--fontSizeBase300);
+  line-height: var(--lineHeightBase300);
+}
+
+.my-tasks-counter-icon {
+  flex: none;
+  color: var(--my-tone-text);
+}
+
+.my-tasks-counter-label {
+  overflow-wrap: anywhere;
+}
+
+.my-tasks-counter-value {
+  color: var(--my-tone-text);
+  font-size: var(--fontSizeBase600);
+  font-weight: var(--fontWeightSemibold);
+  line-height: var(--lineHeightBase600);
+  font-variant-numeric: tabular-nums;
+}
+
+.my-tasks-placeholder-value {
+  width: 2rem;
+  height: var(--lineHeightBase600);
+  border-radius: var(--borderRadiusMedium);
+  background: var(--colorNeutralStencil1);
+}
+
+/* The list's heading and toolbar. */
+.my-tasks-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacingVerticalS) var(--spacingHorizontalS);
+}
+
+.my-tasks-toolbar-title {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: var(--spacingHorizontalS);
+  min-width: 0;
+}
+
+.my-tasks-toolbar-title .my-tasks-list-title {
+  margin: 0;
+}
+
+.my-tasks-count {
+  color: var(--colorNeutralForeground3);
+  font-size: var(--fontSizeBase200);
+  white-space: nowrap;
+}
+
+.my-tasks-search {
+  flex: 0 1 16rem;
+  min-width: 0;
+}
+
+/* The search box has its own clear button, so the browser's is hidden. */
+.my-tasks-search input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.my-tasks-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--spacingHorizontalS);
+}
+
+/* As .panel-tools does elsewhere in the portal: the tool buttons are as wide as their content, not Fluent's 96px. */
+.my-tasks-tools .fui-Button {
+  min-width: auto;
+}
+
+.my-tasks-filters-count {
+  margin-inline-start: var(--spacingHorizontalXS);
+}
+
+.my-tasks-filters-surface {
+  display: grid;
+  gap: var(--spacingVerticalM);
+  width: min(20rem, calc(100vw - 2rem));
+}
+
+.my-tasks-filters {
+  display: grid;
+  gap: var(--spacingVerticalS);
+}
+
+.my-tasks-filters-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Task rows: the title leads; the effort left sits beside it on wide screens and below on narrow ones. */
+.my-tasks-list {
+  display: grid;
+  gap: var(--spacingVerticalS);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.my-task {
+  --my-tone: var(--colorNeutralStroke1);
+  display: grid;
+  grid-template-columns: 3px minmax(0, 1fr) minmax(7rem, 12rem);
+  grid-template-areas:
+    "bar title effort"
+    "bar meta effort"
+    "bar chips chips";
+  column-gap: var(--spacingHorizontalM);
+  row-gap: var(--spacingVerticalXXS);
+  padding: var(--spacingVerticalM) var(--spacingHorizontalL);
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: var(--borderRadiusXLarge);
+  background: var(--colorNeutralBackground1);
+}
+
+.my-task::before {
+  content: '';
+  grid-area: bar;
+  border-radius: var(--borderRadiusCircular);
+  background: var(--my-tone);
+}
+
+.my-task[data-tone="overdue"] {
+  --my-tone: var(--colorPaletteRedBorderActive);
+}
+
+.my-task[data-tone="today"] {
+  --my-tone: var(--colorPaletteMarigoldBorderActive);
+}
+
+.my-task[data-tone="later"] {
+  --my-tone: var(--colorBrandStroke1);
+}
+
+.my-task[data-tone="completed"] {
+  --my-tone: var(--colorPaletteGreenBorderActive);
+}
+
+.my-task .my-task-title {
+  grid-area: title;
+  margin: 0;
+  color: var(--colorNeutralForeground1);
+  font-size: var(--fontSizeBase400);
+  font-weight: var(--fontWeightSemibold);
+  line-height: var(--lineHeightBase400);
+  overflow-wrap: anywhere;
+}
+
+.my-task-meta {
+  grid-area: meta;
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  color: var(--colorNeutralForeground3);
+  font-size: var(--fontSizeBase200);
+  line-height: var(--lineHeightBase200);
+  overflow-wrap: anywhere;
+}
+
+/* The separator is drawn, not read out. */
+.my-task-meta > * + *::before {
+  content: '·' / '';
+  margin-inline: var(--spacingHorizontalXS);
+}
+
+.my-task-source[data-source="email"] {
+  color: var(--colorBrandForeground1);
+}
+
+.my-task-chips {
+  grid-area: chips;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacingVerticalXS) var(--spacingHorizontalS);
+  margin: var(--spacingVerticalXS) 0 0;
+  font-size: var(--fontSizeBase200);
+  line-height: var(--lineHeightBase200);
+}
+
+.my-task-due {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacingHorizontalXS);
+  color: var(--colorNeutralForeground3);
+}
+
+.my-task-due[data-state="overdue"],
+.my-task-due[data-state="today"],
+.my-task-due[data-state="later"] {
+  font-weight: var(--fontWeightSemibold);
+}
+
+.my-task-due[data-state="overdue"] {
+  color: var(--colorPaletteRedForeground1);
+}
+
+.my-task-due[data-state="today"] {
+  color: var(--colorPaletteMarigoldForeground2);
+}
+
+.my-task-due[data-state="later"] {
+  color: var(--colorBrandForeground1);
+}
+
+/* A chip keeps to one line until it is wider than the row (long translations), then it wraps inside the row. */
+.my-task-chip {
+  max-width: 100%;
+  padding: 1px var(--spacingHorizontalS);
+  border-radius: var(--borderRadiusMedium);
+  background: var(--colorSubtleBackgroundHover);
+  color: var(--colorNeutralForeground2);
+  overflow-wrap: anywhere;
+}
+
+.my-task-priority[data-priority="Critical"] {
+  background: var(--colorPaletteRedBackground1);
+  color: var(--colorPaletteRedForeground1);
+  box-shadow: inset 0 0 0 1px var(--colorPaletteRedBorder1);
+  font-weight: var(--fontWeightSemibold);
+}
+
+.my-task-priority[data-priority="High"] {
+  background: var(--colorPaletteDarkOrangeBackground1);
+  color: var(--colorPaletteDarkOrangeForeground1);
+  box-shadow: inset 0 0 0 1px var(--colorPaletteDarkOrangeBorder1);
+  font-weight: var(--fontWeightSemibold);
+}
+
+.my-task-scheduling[data-state="scheduled"],
+.my-task-scheduling[data-state="partly"],
+.my-task-scheduling[data-state="appointment"] {
+  background: var(--colorBrandBackground2);
+  color: var(--colorBrandForeground2);
+}
+
+.my-task-scheduling[data-state="review"] {
+  background: var(--colorPaletteMarigoldBackground1);
+  color: var(--colorPaletteMarigoldForeground2);
+  box-shadow: inset 0 0 0 1px var(--colorPaletteMarigoldBorderActive);
+}
+
+.my-task-effort {
+  grid-area: effort;
+  display: grid;
+  align-content: center;
+  justify-items: end;
+  gap: var(--spacingVerticalXS);
+  min-width: 0;
+}
+
+.my-task-effort-text,
+.my-task-finished {
+  color: var(--colorNeutralForeground3);
+  font-size: var(--fontSizeBase200);
+  line-height: var(--lineHeightBase200);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.my-task-progress {
+  width: 100%;
+}
+
+/* Loading placeholders in the rows' shape. */
+.my-task-placeholder > span {
+  display: block;
+  height: var(--lineHeightBase200);
+  border-radius: var(--borderRadiusMedium);
+  background: var(--colorNeutralStencil1);
+}
+
+.my-task-placeholder .my-task-placeholder-title {
+  grid-area: title;
+  width: 55%;
+  height: var(--lineHeightBase400);
+}
+
+.my-task-placeholder .my-task-placeholder-meta {
+  grid-area: meta;
+  width: 35%;
+}
+
+.my-task-placeholder .my-task-placeholder-chips {
+  grid-area: chips;
+  width: 45%;
+}
+
+.my-tasks-empty {
+  display: grid;
+  justify-items: start;
+  gap: var(--spacingVerticalS);
+  margin: 0;
+  padding: var(--spacingVerticalXL) var(--spacingHorizontalL);
+  border: 1px dashed var(--colorNeutralStroke2);
+  border-radius: var(--borderRadiusXLarge);
+  color: var(--colorNeutralForeground2);
+}
+
+.my-tasks-empty p {
+  margin: 0;
+}
+
+.my-tasks-more {
+  display: flex;
+  justify-content: center;
+}
+
+/* Fel's To Do panel sits in its own section below the list, behind a disclosure. */
+.my-tasks-todo {
+  margin-inline: calc(-1 * var(--spacingHorizontalS));
+  padding-top: var(--spacingVerticalS);
+  border-top: 1px solid var(--colorNeutralStroke2);
+}
+
+.my-tasks-todo-panel {
+  display: grid;
+  gap: var(--spacingVerticalS);
+  padding-block-end: var(--spacingVerticalS);
+}
+
+.my-tasks-todo-lead {
+  margin: 0;
+}
+
+@media (max-width: 40rem) {
+  .my-tasks-workspace.panel {
+    padding: var(--spacingVerticalL) var(--spacingHorizontalM);
+  }
+}
+
+@container my-tasks (max-width: 40rem) {
+  .my-tasks-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--spacingHorizontalS);
+  }
+
+  .my-tasks-card {
+    min-height: 0;
+    padding: var(--spacingVerticalS) var(--spacingHorizontalM);
+  }
+
+  /* The tool buttons keep their names (aria-label) when only their icons show. */
+  .my-tasks-tool-label {
+    display: none;
+  }
+
+  .my-tasks-tools .fui-Button {
+    --fui-Button__icon--spacing: 0;
+  }
+
+  .my-tasks-search {
+    order: 3;
+    flex-basis: 100%;
+  }
+
+  .my-task {
+    grid-template-columns: 3px minmax(0, 1fr);
+    grid-template-areas:
+      "bar title"
+      "bar meta"
+      "bar chips"
+      "effort effort";
+    padding: var(--spacingVerticalM);
+  }
+
+  .my-task-effort {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    justify-items: stretch;
+    column-gap: var(--spacingHorizontalM);
+    margin-top: var(--spacingVerticalS);
+  }
+
+  .my-task-effort .my-task-effort-text {
+    order: 2;
+  }
+}

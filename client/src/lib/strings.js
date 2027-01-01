@@ -2,6 +2,7 @@
 // The Chinese, Malay and Tamil text should be reviewed by a native speaker before release.
 import { FACTORS, ROLES, USP } from './product.js'
 import { CASE_STRINGS } from '../features/cases/caseStrings.js'
+import { TASK_STRINGS } from '../features/tasks/taskStrings.js'
 
 export const LANGUAGES = {
   en: { label: 'English', locale: 'en-SG' },
@@ -2614,4 +2615,4 @@ const ta = {
   'ws.disabledAdminBody': 'உங்கள் SyncAI நிர்வாகி அணுகல் நிறுத்தப்பட்டுள்ளது. இது தவறு என நினைத்தால் செயல்பாட்டில் உள்ள நிர்வாகியைத் தொடர்பு கொள்ளவும்.',
 }
 
-export const STRINGS = Object.fromEntries(Object.entries({ en, zh, ms, ta }).map(([lang, text]) => [lang, { ...text, ...CASE_STRINGS[lang] }]))
+export const STRINGS = Object.fromEntries(Object.entries({ en, zh, ms, ta }).map(([lang, text]) => [lang, { ...text, ...CASE_STRINGS[lang], ...TASK_STRINGS[lang] }]))
