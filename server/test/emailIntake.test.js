@@ -4,8 +4,8 @@ import { once } from 'node:events'
 import { test } from 'node:test'
 import { createApp } from '../src/app.js'
 import { createPool, createUserStore, migrate } from '../src/db.js'
-import { databaseHost } from '../src/dbTarget.js'
 import { createEmailIntake, emailIntakeConfig } from '../src/emailIntake.js'
+import { openGuardedPool, testDatabaseTarget } from '../test-support/databaseGuard.js'
 
 const secret = 'ad'.repeat(32)
 
@@ -40,13 +40,12 @@ test('email intake authenticates before parsing and rate-limits the service cred
   assert.equal(received, 1)
 })
 
-const pilotDatabaseUrl = process.env.SYNCAI_EMAIL_INTAKE_TEST_DATABASE_URL
-const skipPilot = !pilotDatabaseUrl ? 'SYNCAI_EMAIL_INTAKE_TEST_DATABASE_URL not set'
-  : !databaseHost(pilotDatabaseUrl).local || !/test/i.test(new URL(pilotDatabaseUrl).pathname)
-    ? 'Intake pilot requires a local throwaway database whose name contains test' : false
+// Same fail-closed guard as the planning suites (test-support/databaseGuard.js). The dedicated variable still wins;
+// otherwise the shared SYNCAI_TEST_DATABASE_URL is used.
+const pilotDatabase = testDatabaseTarget({ names: ['SYNCAI_EMAIL_INTAKE_TEST_DATABASE_URL', 'SYNCAI_TEST_DATABASE_URL'] })
 
-test('synthetic Outlook intake preserves reported concerns and a pending receipt across API restart', { skip: skipPilot }, async (t) => {
-  let pool = createPool(pilotDatabaseUrl)
+test('synthetic Outlook intake preserves reported concerns and a pending receipt across API restart', { skip: pilotDatabase.skip }, async (t) => {
+  let pool = await openGuardedPool(pilotDatabase, createPool)
   let server
   const close = async () => {
     if (server) {
@@ -108,7 +107,7 @@ test('synthetic Outlook intake preserves reported concerns and a pending receipt
   assert.equal((await firstApi(detailPath, 'outside-manager')).status, 404)
 
   await close()
-  pool = createPool(pilotDatabaseUrl)
+  pool = await openGuardedPool(pilotDatabase, createPool)
   const restartedApi = await start()
   assert.deepEqual(await restartedApi(delivery, secret, input),
     { status: 200, body: { ...accepted.body, duplicate: true } })

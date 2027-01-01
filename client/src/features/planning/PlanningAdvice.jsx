@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { Button, Checkbox, Field, Input, MessageBar, MessageBarBody } from '@fluentui/react-components'
-import { ArrowRight16Regular, Flag16Regular, SplitHorizontal16Regular, Target16Regular } from '@fluentui/react-icons'
+import { ArrowRight16Regular, Flag16Regular, Sparkle20Regular, SplitHorizontal16Regular, Target16Regular } from '@fluentui/react-icons'
 import { apiRequest } from '../../lib/api.js'
 import { actionableDraftInsights } from './draftReview.js'
 
@@ -78,10 +78,10 @@ export function DutyAdvice({ id, getToken, onApproved }) {
   ].filter(Boolean) : []
 
   return <details className="planning-review-disclosure planning-duty-review">
-    <summary>AI duty review</summary>
+    <summary><span className="sp-ai-heading"><span className="sp-ai-icon"><Sparkle20Regular aria-hidden="true" /></span>AI duty review</span></summary>
     <div className="planning-review-heading">
       <span className="planning-review-secondary">Approved synthetic duties only</span>
-      <Button size="small" type="button" onClick={review} disabled={busy}>
+      <Button size="small" appearance="secondary" type="button" onClick={review} disabled={busy}>
         {busy ? 'Reviewing…' : advice ? 'Refresh AI review' : 'Get AI recommendation'}
       </Button>
     </div>
@@ -109,7 +109,7 @@ export function DutyAdvice({ id, getToken, onApproved }) {
           </Field>}
         </li>)}
       </ul> : <p className="planning-review-secondary">No attribute changes suggested.</p>}
-      {advice.missing.length > 0 && <p className="planning-review-copy">
+      {advice.missing.length > 0 && <p className="planning-review-copy sp-ai-warning-panel">
         <strong>Information to check</strong> {advice.missing.map((key) => FACTOR[key]).join(', ')}
       </p>}
       <details className="planning-review-disclosure">
@@ -145,15 +145,15 @@ export function DraftAdvice({ draft, getToken }) {
     }
   }
 
-  return <section className="planning-review-section" aria-label="AI insights">
+  return <section className="planning-review-section planning-ai-review" aria-label="AI insights">
     <div className="planning-review-heading">
-      <h3>AI insights</h3>
-      <Button size="small" type="button" onClick={review} disabled={busy}>{busy ? 'Reviewing…' : 'Get AI draft highlights'}</Button>
+      <h3 className="sp-ai-heading"><span className="sp-ai-icon"><Sparkle20Regular aria-hidden="true" /></span>AI insights</h3>
+      <Button size="small" appearance="secondary" type="button" onClick={review} disabled={busy}>{busy ? 'Reviewing…' : 'Get AI draft highlights'}</Button>
     </div>
     <p className="planning-review-secondary">AI selects what to review for approved synthetic duties. Scheduling facts come from the planner.</p>
     <Status status={result?.status} />
     {result?.status === 'available' && (insights.length > 0 ? <ul className="planning-review-insights" aria-label="AI-selected follow-ups">
-      {insights.map(({ id, title, deadlineRisk }) => <li key={id}>
+      {insights.map(({ id, title, deadlineRisk }) => <li key={id} className={deadlineRisk ? 'sp-ai-warning-panel' : undefined}>
         <strong>{title}</strong>
         <p>{deadlineRisk ? 'Check the recorded deadline or SLA and decide how to handle the remaining effort.'
           : 'Review why this duty is unscheduled before accepting the draft.'}</p>

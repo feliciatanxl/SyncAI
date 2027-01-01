@@ -138,7 +138,10 @@ describe('calendar events', () => {
   })
 
   it('omits what Microsoft did not return, and drops cancelled or broken events', () => {
-    expect(toEvent({ id: 'x', start: raw.start, end: raw.end, sensitivity: 'normal' })).toMatchObject({ subject: null, showAs: null, location: null })
+    // F-53 (Phase 3D.2 Sub-batch 4B): a missing or unrecognised availability is unknown, which planning treats as busy.
+    expect(toEvent({ id: 'x', start: raw.start, end: raw.end, sensitivity: 'normal' })).toMatchObject({ subject: null, showAs: 'unknown', location: null })
+    for (const showAs of ['unknown', 'somethingNew', 42]) expect(toEvent({ ...raw, showAs }).showAs).toBe('unknown')
+    for (const showAs of ['free', 'tentative', 'busy', 'oof', 'workingElsewhere']) expect(toEvent({ ...raw, showAs }).showAs).toBe(showAs)
     expect(toEvent({ ...raw, isCancelled: true })).toBe(null)
     expect(toEvent({ ...raw, start: null })).toBe(null)
   })

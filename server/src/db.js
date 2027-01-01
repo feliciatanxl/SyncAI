@@ -4,6 +4,7 @@ import { DUTY_SCHEMA } from './dutySchema.js'
 import { RuleError, checkPlacement, staleKinds } from './teams.js'
 import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4, CASE_SCHEMA_V7, CASE_SCHEMA_V8, CASE_SCHEMA_V9, CASE_SCHEMA_V11 } from './cases.js'
 import { EMAIL_INTAKE_SCHEMA } from './emailIntake.js'
+import { EMAIL_PLANNING_SCHEMA } from './emailPlanning.js'
 export { DEFAULT_DB_RETRY, isTransientConnectionError, retryTransientDbOperation, runTransactionBeforeBeginRetry } from './dbRetry.js'
 
 const SCHEMA = `
@@ -141,6 +142,19 @@ export const MIGRATIONS = [
   { version: 9, name: 'whatsapp_shared_collaboration_v9', sql: CASE_SCHEMA_V9 },
   { version: 10, name: 'planning_duty_case_link_repair', sql: PLANNING_DUTY_CASE_LINK_SQL },
   { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11', sql: CASE_SCHEMA_V11 },
+  // Smart Planning (feature/smart-planning). Written as 7, 8 and 10 on that branch; renumbered 12, 13 and 14 on 31 Dec
+  // 2026, when main's 7–11 were merged (audit F-55). Their names, SQL and order are unchanged.
+  { version: 12, name: 'planning_email_imports', sql: EMAIL_PLANNING_SCHEMA },
+  { version: 13, name: 'planning_email_duplicate_review', sql: `
+    ALTER TABLE planning_email_imports ADD COLUMN IF NOT EXISTS duplicate_review JSONB NOT NULL DEFAULT '{}'::jsonb;
+  ` },
+  // Phase 3D.2 Sub-batch 4C.1: the travel reserved before a visit, captured with its progress when it is recorded (see
+  // dutyProgress.js). NULL means none was captured: progress recorded before this migration. Otherwise it is an object whose
+  // `reserved` list holds the intervals, so a confirmed absence of travel is an empty list, never NULL. Nothing is backfilled.
+  { version: 14, name: 'planning_progress_travel_snapshot', sql: `
+    ALTER TABLE duty_progress ADD COLUMN IF NOT EXISTS travel JSONB CONSTRAINT duty_progress_travel_snapshot
+      CHECK (travel IS NULL OR (jsonb_typeof(travel) = 'object' AND COALESCE(jsonb_typeof(travel->'reserved') = 'array', false)));
+  ` },
 ]
 
 /** Ensures a migration registry contains unique integer versions and unique names. */
@@ -298,10 +312,12 @@ const REQUIRED_TABLES = ['users', 'activity', 'teams', 'team_memberships', 'sche
   'cases', 'case_contacts', 'case_blockers', 'case_checkpoints', 'case_evidence', 'case_evidence_files', 'case_evidence_revisions',
   'case_events', 'case_event_revisions', 'case_history', 'user_notification_reads', 'case_whatsapp_messages', 'case_whatsapp_drafts',
   'whatsapp_webhook_events', 'whatsapp_conversation_routes', 'case_whatsapp_message_reads', 'whatsapp_org_settings',
-  'case_email_intake', 'case_email_intake_audit']
+  'case_email_intake', 'case_email_intake_audit', 'planning_email_imports', 'planning_email_import_sources']
 const REQUIRED_COLUMNS = [
   ['users', 'last_active_at'],
   ['duties', 'case_id'],
+  ['planning_email_imports', 'duplicate_review'],
+  ['duty_progress', 'travel'],
   ['cases', 'follow_up_due'],
   ['cases', 'version'],
   ['cases', 'created_by'],

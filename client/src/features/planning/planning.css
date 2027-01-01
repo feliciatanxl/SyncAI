@@ -1,7 +1,18 @@
+@import '../../styles/planning-task-ui.css';
+
 .planning-page {
   min-width: 0;
   container: planning / inline-size;
   background: #f5f7fb;
+}
+
+.planning-page[data-focus="true"] {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: clamp(8px, 2vw, 24px);
 }
 
 .portal-main:has(> .planning-page) {
@@ -186,7 +197,7 @@
   border-radius: 8px;
 }
 
-.planning-controls > .fui-Button,
+.planning-controls-end > .fui-Button,
 .planning-view-select .fui-Select__select {
   min-block-size: 36px;
   border-radius: 8px;
@@ -247,8 +258,10 @@
   background: var(--colorPaletteDarkOrangeForeground1);
 }
 
+/* Phase 3D.2 Sub-batch 4E: one column no wider than the page, so a long message wraps instead of running off a phone screen. */
 .planning-messages {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin-block-end: 12px;
 }
@@ -292,18 +305,189 @@
   background: var(--colorNeutralBackground1);
   --fc-monarch-background: var(--colorNeutralBackground1);
   --fc-monarch-foreground: var(--colorNeutralForeground1);
-  --fc-monarch-border: #e9eef5;
+  --fc-monarch-border: #edf1f6;
   --fc-monarch-faint: var(--colorNeutralBackground2);
   --fc-monarch-muted: var(--colorNeutralBackground3);
   --fc-monarch-muted-foreground: var(--colorNeutralForeground2);
   --fc-monarch-faint-foreground: var(--colorNeutralForeground2);
   --fc-monarch-popover: var(--colorNeutralBackground1);
   --fc-monarch-popover-foreground: var(--colorNeutralForeground1);
-  --fc-monarch-strong-border: #dde6f1;
-  --fc-monarch-highlight: #edf5fe;
+  --fc-monarch-strong-border: #e1e8f0;
+  --fc-monarch-highlight: #f0f6ff;
   --fc-monarch-now: var(--colorPaletteRedForeground1);
   --fc-monarch-outline: var(--colorBrandStroke1);
   --fc-monarch-ring-color: var(--colorStrokeFocus2);
+}
+
+.planning-calendar-grid:is([data-view="timeGridWeek"], [data-view="timeGridWorkingWeek"], [data-view="dayGridMonth"]) {
+  overflow-x: auto;
+}
+
+.planning-calendar-grid[data-view="timeGridWeek"] > * {
+  min-inline-size: 42rem;
+}
+
+.planning-calendar-grid[data-view="timeGridWorkingWeek"] > * {
+  min-inline-size: 32rem;
+}
+
+.planning-calendar-grid[data-view="dayGridMonth"] > * {
+  min-inline-size: 30rem;
+}
+
+.planning-task[data-drag-duty] {
+  cursor: grab;
+  touch-action: pan-y;
+}
+
+.planning-task[data-drag-duty]:active {
+  cursor: grabbing;
+}
+
+.planning-more-events {
+  font-weight: 650;
+  color: #174f91;
+}
+
+.planning-more-events > div {
+  background: #dbe9fc;
+  border: 1px solid #9bb9e3;
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.planning-more-events:hover > div {
+  background: #c9def8;
+  border-color: #5f91cc;
+}
+
+/* Week and day views: FullCalendar gives the overlap pill only the hidden events' height. A 10-minute meeting (about 15 px)
+   is shorter than the pill, which was squeezed and cut in half, and FullCalendar's sticky rule let it shift. The pill now
+   keeps its own height where the hidden event starts, stays put, and sits inside the card's edge. */
+.planning-calendar-grid[data-view^="timeGrid"] .planning-more-events > div {
+  position: relative !important; /* overrides FullCalendar's position: sticky !important */
+  flex-shrink: 0;
+  margin-inline-end: 4px;
+}
+
+.planning-day-lane {
+  container: planning-lane / inline-size;
+}
+
+.planning-more-word {
+  display: none;
+}
+
+@container planning-lane (min-width: 12rem) {
+  .planning-calendar-grid:is([data-view="timeGridWeek"], [data-view="timeGridWorkingWeek"]) .planning-more-word {
+    display: inline;
+  }
+}
+
+@container planning-lane (min-width: 42rem) {
+  .planning-calendar-grid[data-view="timeGridDay"] .planning-more-word {
+    display: inline;
+  }
+}
+
+.planning-overlap-popover {
+  inline-size: min(23rem, calc(100vw - 24px));
+  max-block-size: min(38rem, calc(100dvh - 24px));
+  background: var(--colorNeutralBackground1, #fff);
+  overflow: auto;
+}
+
+.planning-overlap-header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  margin-block-end: 10px;
+}
+
+.planning-overlap-header h3 {
+  margin: 0 0 2px;
+  font-size: 1rem;
+  line-height: 1.4;
+}
+
+.planning-overlap-header span {
+  color: var(--colorNeutralForeground2);
+  font-size: .75rem;
+}
+
+.planning-overlap-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.planning-event.planning-overlap-row {
+  border: 0;
+  border-inline-start: 3px solid var(--event-accent);
+  padding: var(--sp-2);
+  text-align: start;
+  cursor: pointer;
+  container-type: normal;
+  gap: 4px;
+}
+
+.planning-overlap-row:hover {
+  box-shadow: inset 0 0 0 1px var(--event-accent);
+}
+
+.planning-overlap-row:focus-visible {
+  outline: 2px solid var(--colorStrokeFocus2, #174f91);
+  outline-offset: -2px;
+}
+
+.planning-overlap-title {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+  font-size: .875rem;
+  line-height: 1.3;
+}
+
+.planning-overlap-title svg {
+  flex: none;
+  margin-block-start: 2px;
+}
+
+.planning-overlap-title strong {
+  font-weight: 600;
+}
+
+.planning-overlap-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: #42536d;
+  font-size: .75rem;
+  line-height: 1.35;
+}
+
+.planning-overlap-conflict {
+  color: #8d322c;
+  font-size: .75rem;
+  font-weight: 600;
+}
+
+.planning-offday-button {
+  align-self: flex-start;
+  margin-block-start: 6px;
+  color: var(--colorBrandForeground2);
+  text-align: start;
+}
+
+.planning-workweek-notice {
+  color: var(--colorNeutralForeground2);
+  font-size: .75rem;
 }
 
 .planning-calendar-footer {
@@ -352,15 +536,127 @@
 }
 
 .planning-lane-today {
-  background-color: #eaf2fc80;
+  background-color: #f5f8fd;
 }
 
 .planning-lane-weekend {
-  background-color: #eef3fa66;
+  background-color: #f7f9fc;
 }
 
 .planning-day[data-weekend="true"] {
   color: #526886;
+}
+
+/* Phase 3D.2 Sub-batch 4D (B012): a day's workload under its date, in the officer's own time-grid views. The words carry
+   the state (over, non-working, unverified), so colour is never the only signal. */
+.planning-day-header {
+  container: planning-day-head / inline-size;
+}
+
+.planning-day-load {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  max-inline-size: 100%;
+  color: var(--colorNeutralForeground2);
+  font-size: .6875rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.planning-day-load-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-inline-size: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.planning-day-load-short,
+.planning-day-load-extra {
+  display: none;
+}
+
+.planning-day-load-icon,
+.planning-workload-icon {
+  flex: none;
+  color: var(--colorPaletteRedForeground1);
+}
+
+.planning-day-load-unknown {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 11px;
+  block-size: 11px;
+  border: 1px dashed currentColor;
+  border-radius: 50%;
+  font-size: .5625rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.planning-day-meter {
+  display: flex;
+  inline-size: min(5.5rem, 80cqi);
+  block-size: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--colorNeutralStroke2);
+}
+
+.planning-day-meter-committed {
+  background: var(--colorBrandBackground);
+}
+
+.planning-day-meter-proposed {
+  background: repeating-linear-gradient(135deg, var(--colorBrandStroke1) 0 2px, var(--colorBrandBackground2) 2px 4px);
+}
+
+.planning-day-load[data-state="near"] {
+  color: var(--colorPaletteDarkOrangeForeground1);
+}
+
+.planning-day-load[data-state="near"] .planning-day-meter-committed {
+  background: var(--colorPaletteMarigoldBorderActive);
+}
+
+.planning-day-load[data-state="over"] {
+  color: var(--colorPaletteRedForeground1);
+  font-weight: 650;
+}
+
+.planning-day-load[data-state="over"] .planning-day-meter-committed {
+  background: var(--colorPaletteRedBackground3);
+}
+
+.planning-day-load[data-state="off"] {
+  /* No meter on a non-working day; its space is kept so every date in the header lines up. */
+  padding-block-end: 6px;
+  color: var(--colorNeutralForeground3);
+}
+
+.planning-day-load[data-outlook="unknown"] .planning-day-meter {
+  background: transparent;
+  outline: 1px dashed var(--colorNeutralForeground4);
+  outline-offset: -1px;
+}
+
+@container planning-day-head (max-width: 8.5rem) {
+  .planning-day-load-full {
+    display: none;
+  }
+
+  .planning-day-load-short {
+    display: inline;
+  }
+}
+
+@container planning-day-head (min-width: 20rem) {
+  .planning-day-load-extra {
+    display: inline;
+  }
 }
 
 .planning-calendar-grid .planning-slot-time {
@@ -390,34 +686,58 @@
 .planning-event-swatch {
   box-sizing: border-box;
   border-inline-start: 3px solid var(--event-accent);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--event-fill);
-  color: #202939;
+  color: #182a40;
 }
 
 .planning-event {
   display: grid;
-  align-content: center;
+  align-content: start;
   inline-size: 100%;
   min-inline-size: 0;
   overflow: hidden;
-  padding: 2px clamp(2px, .4vw, 6px);
+  padding: var(--sp-1) 6px;
   container: planning-event / inline-size;
-  font-size: .6875rem;
-  line-height: .75rem;
+  font-size: .8125rem;
+  line-height: 1.05rem;
 }
 
 .planning-event[data-timed="true"] {
   block-size: 100%;
   padding-block: 0;
+  container-type: size;
+}
+
+.planning-event[data-short="true"] {
+  align-content: center;
+  padding-block: 0;
+}
+
+.planning-calendar-grid .planning-event[data-timed="true"]:hover {
+  box-shadow: inset 0 0 0 1px var(--event-accent);
+  cursor: pointer;
+}
+
+.planning-calendar-grid .planning-event[data-timed="true"][data-overlapping="true"] {
+  padding-inline-end: 36px;
+}
+
+@container planning-lane (min-width: 12rem) {
+  .planning-calendar-grid .planning-event[data-timed="true"][data-overlapping="true"] {
+    padding-inline-end: 66px;
+  }
 }
 
 .planning-calendar-grid [role="button"] > :has(> .planning-event[data-timed="true"]) {
-  padding: 0 clamp(1px, .2vw, 3px);
+  padding: 0 3px;
 }
 
-.planning-event[data-brief="true"] .planning-event-content {
-  visibility: hidden;
+[role="dialog"] .planning-event[data-timed="true"] {
+  block-size: auto;
+  min-block-size: 1.5rem;
+  container-type: inline-size;
+  padding-block: var(--sp-2);
 }
 
 .planning-event-content,
@@ -430,7 +750,7 @@
 }
 
 .planning-event-main {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
 }
 
 .planning-event-name,
@@ -441,7 +761,12 @@
 }
 
 .planning-event-name {
-  font-weight: 650;
+  font-weight: 600;
+}
+
+/* The Team Calendar names each card's officer on its time line (PR review, 1 Jan 2027). */
+.planning-event-officer {
+  font-weight: 600;
 }
 
 .planning-event-part {
@@ -456,19 +781,19 @@
 
 .planning-event-icon {
   flex: none;
-  inline-size: .6875rem;
-  block-size: .6875rem;
+  inline-size: .75rem;
+  block-size: .75rem;
 }
 
 .planning-event-meta {
   display: none;
-  color: #455266;
-  font-size: .625rem;
+  color: #465870;
+  font-size: .6875rem;
   font-variant-numeric: tabular-nums;
 }
 
 .planning-event[data-source="field-visit-travel"] {
-  border-inline-start-width: 2px;
+  border-inline-start-width: 3px;
   color: #455266;
 }
 
@@ -476,24 +801,78 @@
   font-weight: 550;
 }
 
-@container planning-event (min-width: 2.75rem) {
+/* Phase 3D.2 Sub-batch 4C: travel kept with recorded work reads as history. */
+.planning-event[data-source="field-visit-travel"][data-recorded] {
+  border-inline-start-style: dashed;
+}
+
+@container planning-event (max-width: 3.5rem) {
+  .planning-event-icon {
+    display: none;
+  }
+  .planning-event-content {
+    font-size: .6875rem;
+  }
+}
+
+@container planning-event (max-height: 16px) {
+  .planning-event-content {
+    font-size: .6875rem;
+    line-height: 1;
+  }
+  .planning-event-icon {
+    inline-size: .625rem;
+    block-size: .625rem;
+  }
+}
+
+@container planning-event (max-height: 10px) {
+  .planning-event-content {
+    font-size: .625rem;
+    line-height: 1;
+  }
+}
+
+@container planning-event (min-width: 4rem) {
   .planning-event-part {
     display: inline;
   }
 }
 
-@container planning-event (min-width: 6rem) {
-  .planning-event-main {
-    font-size: .75rem;
+@container planning-event (min-width: 12rem) and (min-height: 16px) and (max-height: 31px) {
+  .planning-event[data-timed="true"] .planning-event-meta {
+    display: flex;
+    flex: none;
+    max-inline-size: 45%;
   }
+  .planning-event-secondary {
+    display: none;
+  }
+}
 
-  .planning-event[data-stacked="true"] .planning-event-content {
+@container planning-event (min-width: 5rem) and (min-height: 2rem) {
+  .planning-event[data-timed="true"] .planning-event-content {
     flex-direction: column;
     align-items: stretch;
-    gap: .1875rem;
+    gap: 2px;
   }
+  .planning-event[data-timed="true"] .planning-event-main {
+    flex: none;
+    align-items: flex-start;
+  }
+  .planning-event[data-timed="true"] .planning-event-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 5px;
+  }
+  .planning-event-secondary {
+    display: none;
+  }
+}
 
-  .planning-event[data-stacked="true"] .planning-event-name {
+@container planning-event (min-width: 6rem) and (min-height: 3.5rem) {
+  .planning-event[data-timed="true"] .planning-event-content { padding-block: 6px; }
+  .planning-event[data-timed="true"] .planning-event-name {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
@@ -501,21 +880,52 @@
     overflow-wrap: anywhere;
   }
 
-  .planning-event[data-stacked="true"] .planning-event-meta {
-    display: flex;
+  .planning-event-content {
+    font-size: .875rem;
+    line-height: 1.1rem;
+  }
+}
+
+@container planning-event (min-width: 7rem) and (min-height: 4.75rem) {
+  .planning-event-secondary {
+    display: block;
+    flex-basis: 100%;
+  }
+}
+
+@container planning-event (min-width: 8rem) and (min-height: 6rem) {
+  .planning-event[data-timed="true"] .planning-event-name {
+    -webkit-line-clamp: 3;
   }
 }
 
 @container planning-event (min-width: 15rem) {
-  .planning-event[data-stacked="false"] .planning-event-content {
-    gap: .5rem;
-  }
-
-  .planning-event[data-stacked="false"] .planning-event-meta {
+  .planning-event[data-timed="false"] .planning-event-meta {
     display: flex;
     flex: 0 1 auto;
     max-inline-size: 35%;
   }
+}
+
+[role="dialog"] .planning-event-content {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+}
+
+[role="dialog"] .planning-event-meta {
+  display: flex;
+  flex-wrap: wrap;
+  max-inline-size: none;
+}
+
+[role="dialog"] .planning-event-secondary {
+  display: block;
+}
+
+[role="dialog"] .planning-event-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .planning-event-legend {
@@ -527,6 +937,21 @@
   padding: 0;
   list-style: none;
   font-size: .6875rem;
+}
+
+.planning-legend-details {
+  min-width: 0;
+}
+
+.planning-legend-details summary {
+  cursor: pointer;
+  color: var(--colorNeutralForeground2);
+  font-size: .75rem;
+  font-weight: 500;
+}
+
+.planning-legend-details[open] .planning-event-legend {
+  margin-block-start: 8px;
 }
 
 .planning-event-legend li {
@@ -550,7 +975,7 @@
 
 .planning-backlog {
   min-width: 0;
-  padding: 12px;
+  padding: var(--sp-3);
   border: 1px solid #e0e8f2;
   border-radius: 16px;
   background: var(--colorNeutralBackground1);
@@ -591,13 +1016,13 @@
 
 .planning-task {
   display: grid;
-  gap: .2rem;
+  gap: var(--sp-1);
   width: 100%;
-  padding: .55rem .65rem;
+  padding: var(--sp-3);
   color: var(--colorNeutralForeground1);
   background: var(--colorNeutralBackground1);
   border: 1px solid var(--colorNeutralStroke2);
-  border-radius: var(--borderRadiusMedium);
+  border-radius: var(--sp-control-radius);
   cursor: pointer;
   overflow-wrap: anywhere;
   text-align: start;
@@ -663,49 +1088,13 @@
 
 .assign-duty-dialog.assign-duty-dialog,
 .planning-preferences-dialog.planning-preferences-dialog {
-  width: min(46rem, calc(100vw - 1rem));
-  max-width: min(46rem, calc(100vw - 1rem));
-  max-height: calc(100dvh - 1rem);
-  padding: 0;
-  overflow: hidden;
-  border-radius: var(--borderRadiusXLarge);
-}
-
-.assign-duty-body.assign-duty-body,
-.planning-preferences-body.planning-preferences-body {
-  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
-  gap: 0;
-  max-height: min(46rem, calc(100dvh - 1rem));
-}
-
-.assign-duty-title.assign-duty-title,
-.assign-duty-content.assign-duty-content,
-.assign-duty-actions.assign-duty-actions,
-.planning-preferences-title.planning-preferences-title,
-.planning-preferences-content.planning-preferences-content,
-.planning-preferences-actions.planning-preferences-actions {
-  grid-column: 1 / -1;
-  padding-inline: clamp(.875rem, 4vw, 1.375rem);
-}
-
-.assign-duty-title.assign-duty-title,
-.planning-preferences-title.planning-preferences-title {
-  padding-block: 1rem .75rem;
-  font-size: var(--fontSizeBase600);
-  line-height: var(--lineHeightBase600);
-}
-
-.assign-duty-content.assign-duty-content,
-.planning-preferences-content.planning-preferences-content {
-  min-height: 0;
-  padding-block: .125rem .875rem;
-  overflow: auto;
-  overscroll-behavior: contain;
+  width: min(46rem, calc(100vw - 24px));
+  max-width: min(46rem, calc(100vw - 24px));
 }
 
 .assign-duty-form,
 .assign-duty-section-fields {
-  row-gap: .625rem;
+  row-gap: var(--sp-3);
 }
 
 .assign-duty-source,
@@ -740,9 +1129,9 @@
   align-items: start;
   gap: .625rem;
   min-width: 0;
-  padding: .75rem;
+  padding: var(--sp-3);
   border: 1px solid var(--colorNeutralStroke2);
-  border-radius: var(--borderRadiusXLarge);
+  border-radius: var(--sp-card-radius);
   background: var(--colorNeutralBackground2);
   cursor: pointer;
 }
@@ -818,7 +1207,7 @@
 .assign-duty-rounded-control.assign-duty-rounded-control,
 .assign-duty-rounded-control .fui-Select__select {
   min-height: 2.5rem;
-  border-radius: var(--borderRadiusCircular);
+  border-radius: var(--sp-control-radius);
 }
 
 .assign-duty-rounded-control.assign-duty-rounded-control {
@@ -900,7 +1289,7 @@
   gap: .625rem;
   min-height: 3.75rem;
   padding: .75rem .125rem;
-  border-radius: var(--borderRadiusMedium);
+  border-radius: var(--sp-control-radius);
   cursor: pointer;
   list-style: none;
 }
@@ -974,11 +1363,23 @@ summary > .assign-duty-section-values {
   margin: 0;
 }
 
+.assign-duty-conflicts {
+  margin: .25rem 0 0;
+  padding-inline-start: 1.125rem;
+}
+
+.assign-duty-note {
+  margin: 0;
+  color: var(--colorNeutralForeground2);
+  font-size: var(--fontSizeBase200);
+  line-height: var(--lineHeightBase200);
+}
+
 .assign-duty-actions > .fui-Button,
 .planning-preferences-actions > .fui-Button {
   min-height: 2.25rem;
   padding-inline: 1rem;
-  border-radius: var(--borderRadiusCircular);
+  border-radius: var(--sp-control-radius);
 }
 
 .planning-preference-time-zone,
@@ -994,9 +1395,9 @@ summary > .assign-duty-section-values {
   justify-items: start;
   gap: 12px;
   min-width: 0;
-  padding: 12px;
+  padding: var(--sp-3);
   border: 1px solid var(--colorNeutralStroke2);
-  border-radius: var(--borderRadiusXLarge);
+  border-radius: var(--sp-card-radius);
   background: var(--colorNeutralBackground1);
 }
 
@@ -1055,7 +1456,7 @@ summary > .assign-duty-section-values {
 
 .planning-preference-fields .fui-Input {
   min-width: 0;
-  border-radius: var(--borderRadiusCircular);
+  border-radius: var(--sp-control-radius);
 }
 
 .planning-preference-focus {
@@ -1077,7 +1478,7 @@ summary > .assign-duty-section-values {
   align-items: center;
   gap: 4px;
   width: fit-content;
-  border-radius: var(--borderRadiusMedium);
+  border-radius: var(--sp-control-radius);
   color: var(--colorBrandForeground2);
   font-weight: 600;
   cursor: pointer;
@@ -1205,16 +1606,50 @@ summary > .assign-duty-section-values {
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: .3rem .55rem;
-  padding: .45rem .55rem;
+  padding: var(--sp-3);
   background: var(--colorNeutralBackground2);
   border: 1px solid var(--colorNeutralStroke2);
-  border-radius: 6px;
+  border-radius: var(--sp-control-radius);
 }
 
 .planning-review-card > svg {
   align-self: start;
   margin-top: .1rem;
   color: var(--colorNeutralForeground2);
+}
+
+.planning-duty-review .planning-review-card {
+  background: var(--sp-ai-surface);
+  border-color: var(--sp-border);
+  border-radius: var(--sp-card-radius);
+}
+
+.planning-duty-review .planning-review-card > svg {
+  color: var(--sp-ai-accent);
+}
+
+.planning-duty-review .planning-review-tag {
+  background: var(--sp-ai-warning-tint);
+  color: var(--sp-ai-warning);
+}
+
+.planning-duty-review .planning-review-copy.sp-ai-warning-panel {
+  margin-block: var(--sp-2);
+}
+
+.planning-duty-review > summary,
+.planning-ai-review .planning-review-heading > h3 {
+  min-block-size: 32px;
+}
+
+.planning-duty-review .planning-review-disclosure {
+  border-block-start: 1px solid var(--sp-border);
+  padding-block-start: var(--sp-1);
+}
+
+.planning-ai-review .planning-review-insights > li {
+  padding: var(--sp-3);
+  border-block-start: 1px solid var(--sp-border);
 }
 
 .planning-review-change {
@@ -1247,7 +1682,7 @@ summary > .assign-duty-section-values {
   gap: 1px;
   overflow: hidden;
   border: 1px solid var(--colorNeutralStroke2);
-  border-radius: 6px;
+  border-radius: var(--sp-control-radius);
   background: var(--colorNeutralStroke2);
 }
 
@@ -1255,8 +1690,8 @@ summary > .assign-duty-section-values {
   display: flex;
   flex-direction: column-reverse;
   justify-content: end;
-  gap: .2rem;
-  padding: .45rem .65rem;
+  gap: var(--sp-1);
+  padding: var(--sp-3);
   background: var(--colorNeutralBackground2);
 }
 
@@ -1277,6 +1712,112 @@ summary > .assign-duty-section-values {
 .planning-review-warnings {
   margin-block: .45rem;
   padding-inline-start: 1.125rem;
+}
+
+/* Phase 3D.2 Sub-batch 4D (B012, F-47): the review's per-day workload table and its breakdown. */
+.planning-workload {
+  margin-block: .6rem .25rem;
+}
+
+.planning-workload h4 {
+  margin: 0 0 .25rem;
+  font-size: .875rem;
+  font-weight: 650;
+}
+
+.planning-workload-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+  /* The review section breaks long words anywhere; the table's headings and figures break only between words. */
+  overflow-wrap: normal;
+}
+
+.planning-workload-table th,
+.planning-workload-table td {
+  padding: .3rem .4rem;
+  border-block-end: 1px solid var(--colorNeutralStroke2);
+  text-align: end;
+  white-space: nowrap;
+}
+
+.planning-workload-table :is(th, td):first-child {
+  padding-inline-start: 0;
+  text-align: start;
+}
+
+.planning-workload-table :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+
+.planning-workload-table tr[data-state="off"] td:last-child {
+  white-space: normal;
+}
+
+.planning-workload-table thead th {
+  color: var(--colorNeutralForeground2);
+  font-size: .75rem;
+  font-weight: 600;
+}
+
+.planning-workload-table tbody th {
+  font-weight: 600;
+}
+
+.planning-workload-table tfoot :is(th, td) {
+  border-block-end: 0;
+  font-weight: 650;
+}
+
+.planning-workload-table tr[data-state="over"] td:last-child {
+  color: var(--colorPaletteRedForeground1);
+  font-weight: 650;
+}
+
+.planning-workload-table tr[data-state="near"] td:last-child {
+  color: var(--colorPaletteDarkOrangeForeground1);
+}
+
+.planning-workload-table tr[data-state="off"] {
+  color: var(--colorNeutralForeground3);
+}
+
+@media (max-width: 30rem) {
+  .planning-workload-table {
+    font-size: .75rem;
+  }
+
+  .planning-workload-table th,
+  .planning-workload-table td {
+    padding-inline: .2rem;
+  }
+
+  .planning-workload-table thead th {
+    font-size: .6875rem;
+  }
+}
+
+.planning-workload-over {
+  margin: .4rem 0 0;
+  color: var(--colorPaletteRedForeground1);
+  font-size: .8125rem;
+}
+
+.planning-workload-note {
+  margin-block: .3rem .5rem;
+}
+
+.planning-workload-breakdown {
+  margin-block: .4rem;
+  padding-inline-start: 1.1rem;
+  color: var(--colorNeutralForeground2);
+  font-size: .8125rem;
+}
+
+.planning-workload-breakdown strong {
+  color: var(--colorNeutralForeground1);
+  font-weight: 600;
 }
 
 .planning-review-duty > summary {
@@ -1360,6 +1901,15 @@ summary > .assign-duty-section-values {
   white-space: pre-wrap;
 }
 
+.planning-dialog .planning-cancel-duty:not(:disabled):not([aria-disabled="true"]) {
+  color: var(--colorPaletteRedForeground1);
+}
+
+.planning-dialog .planning-cancel-duty:not(:disabled):not([aria-disabled="true"]):hover {
+  background: var(--colorPaletteRedBackground1);
+  color: var(--colorPaletteRedForeground2);
+}
+
 @container planning (max-width: 47rem) {
   .planning-page > .page-hero {
     padding: 12px 16px;
@@ -1412,4 +1962,325 @@ summary > .assign-duty-section-values {
     flex-basis: calc(100% - 1.375rem);
     margin-inline-start: 1.375rem;
   }
+}
+
+.planning-controls {
+  justify-content: space-between;
+  align-items: flex-start;
+}
+.planning-controls-start,
+.planning-controls-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.planning-controls-end { margin-inline-start: auto; justify-content: flex-end; }
+.planning-controls-end > .fui-Button { min-inline-size: 36px; }
+.planning-segment { padding: 2px; }
+.planning-segment .fui-Button { min-block-size: 30px; }
+.planning-segment .fui-Button,
+.planning-view-select,
+.planning-view-select .fui-Select__select { border-radius: var(--sp-control-radius); }
+
+.planning-event-name { flex: 1 1 auto; min-inline-size: 0; }
+.planning-event-content { gap: var(--sp-1); }
+.planning-event-main { gap: var(--sp-1); align-items: center; }
+.planning-event-meta > span { min-inline-size: 0; }
+.planning-event-meta > span:first-child { flex: none; }
+.planning-event-part { margin-inline-start: auto; align-self: flex-start; }
+.planning-event[data-timed="true"] .planning-event-content { padding-block: 1px; }
+@container planning-event (max-height: 16px) {
+  .planning-event[data-timed="true"] .planning-event-content { padding-block: 0; }
+}
+@container planning-event (min-width: 9rem) and (min-height: 16px) and (max-height: 31px) {
+  .planning-event[data-timed="true"] .planning-event-meta { display: flex; flex: none; max-inline-size: 48%; }
+  .planning-event-meta > span:not(:first-child) { display: none; }
+}
+@container planning-event (min-width: 5rem) and (min-height: 32px) {
+  .planning-event[data-timed="true"] .planning-event-content { padding-block: 4px; gap: 2px; }
+  .planning-event[data-timed="true"] .planning-event-main { align-items: flex-start; }
+  .planning-event[data-timed="true"] .planning-event-meta { align-items: start; }
+  .planning-event[data-timed="true"] .planning-event-meta > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+  .planning-event-icon { margin-block-start: 2px; }
+}
+@container planning-event (min-width: 6rem) and (min-height: 56px) {
+  .planning-event[data-timed="true"] .planning-event-content { padding-block: 6px; gap: var(--sp-1); }
+}
+@container planning-event (min-width: 7rem) and (min-height: 76px) {
+  .planning-event[data-timed="true"] .planning-event-meta { row-gap: 2px; }
+}
+@container planning (max-width: 35rem) {
+  .planning-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .planning-controls-start { display: contents; }
+  .planning-date-buttons, .planning-view-select { justify-self: start; }
+  .planning-segment, .planning-controls-end { justify-self: end; }
+  .planning-controls-end { margin-inline-start: 0; }
+}
+
+/* Phase 3D.2 Sub-batch 4B: conflicts with commitments are marked subtly; the explanation is in the details and summary. */
+.planning-event[data-conflict="true"] {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #b45309 55%, transparent);
+}
+
+.planning-event-conflict {
+  flex: none;
+  inline-size: .75rem;
+  block-size: .75rem;
+  color: #b45309;
+}
+
+.planning-conflicts details > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.planning-conflict-list {
+  display: grid;
+  gap: .3rem;
+  margin: .35rem 0 0;
+  padding-inline-start: 1.125rem;
+}
+
+.planning-conflicts .planning-conflict-list {
+  gap: .5rem;
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.planning-conflicts .planning-conflict-list li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: .75rem;
+}
+
+.planning-conflict-resolution,
+.planning-conflict-guidance {
+  color: var(--colorNeutralForeground2);
+}
+
+.planning-conflict-guidance {
+  margin: .35rem 0 0;
+}
+
+.planning-block-conflicts {
+  margin-block: .5rem;
+}
+
+.planning-release-confirm {
+  margin-block: .75rem 0;
+}
+
+.assign-duty-note p {
+  margin: 0 0 .4rem;
+}
+
+/* Dark theme (F-26). The light colours above are unchanged. The app records the theme it resolved (light, dark, or the
+   system setting) as the root element's color-scheme (lib/preferences.jsx), so these rules key on that. Their values are
+   Fluent's dark tokens, as in the rest of the app. */
+:root[style*="color-scheme: dark"] .planning-page,
+:root[style*="color-scheme: dark"] .portal-main:has(> .planning-page) {
+  background: var(--colorNeutralBackground2);
+}
+
+:root[style*="color-scheme: dark"] .planning-page .page-hero-aside > .fui-Button:not(.planning-primary-action) {
+  border-color: var(--colorNeutralStroke1);
+}
+
+:root[style*="color-scheme: dark"] .planning-page .page-hero-aside > .fui-Button[aria-expanded="true"] {
+  border-color: var(--colorBrandStroke1);
+  background: var(--colorNeutralBackground1Selected);
+}
+
+:root[style*="color-scheme: dark"] :is(.planning-toolbar, .planning-calendar-footer) {
+  border-color: var(--colorNeutralStroke2);
+}
+
+:root[style*="color-scheme: dark"] .planning-page .planning-date h2 {
+  color: var(--colorNeutralForeground1);
+}
+
+:root[style*="color-scheme: dark"] .planning-date-buttons {
+  border-color: var(--colorNeutralStroke2);
+}
+
+:root[style*="color-scheme: dark"] .planning-segment,
+:root[style*="color-scheme: dark"] .planning-outlook-status {
+  border-color: var(--colorNeutralStroke2);
+  background: var(--colorNeutralBackground3);
+}
+
+:root[style*="color-scheme: dark"] .planning-segment .fui-Button[aria-pressed="true"] {
+  border-color: var(--colorNeutralStroke1);
+}
+
+:root[style*="color-scheme: dark"] :is(.planning-calendar, .planning-backlog) {
+  border-color: var(--colorNeutralStroke2);
+}
+
+:root[style*="color-scheme: dark"] .planning-calendar-grid {
+  --fc-monarch-border: var(--colorNeutralStroke3);
+  --fc-monarch-strong-border: var(--colorNeutralStroke2);
+  --fc-monarch-highlight: var(--colorBrandBackground2);
+}
+
+:root[style*="color-scheme: dark"] .planning-more-events {
+  color: var(--colorBrandForeground2);
+}
+
+:root[style*="color-scheme: dark"] .planning-more-events > div {
+  background: var(--colorBrandBackground2);
+  border-color: var(--colorBrandStroke2);
+}
+
+:root[style*="color-scheme: dark"] .planning-more-events:hover > div {
+  background: var(--colorBrandBackground2Hover);
+  border-color: var(--colorBrandStroke1);
+}
+
+:root[style*="color-scheme: dark"] .planning-overlap-meta {
+  color: var(--colorNeutralForeground2);
+}
+
+:root[style*="color-scheme: dark"] .planning-overlap-conflict {
+  color: var(--colorPaletteRedForeground1);
+}
+
+:root[style*="color-scheme: dark"] .planning-lane-today {
+  background-color: color-mix(in srgb, var(--colorBrandBackground) 12%, var(--colorNeutralBackground1));
+}
+
+:root[style*="color-scheme: dark"] .planning-lane-weekend {
+  background-color: var(--colorNeutralBackground2);
+}
+
+:root[style*="color-scheme: dark"] .planning-day[data-weekend="true"] {
+  color: var(--colorNeutralForeground3);
+}
+
+/* Each card keeps its accent; its fill becomes a dark tint of that accent, with light text. */
+:root[style*="color-scheme: dark"] :is(.planning-event, .planning-event-legend li)[data-source] {
+  --event-fill: color-mix(in srgb, var(--event-accent) 24%, var(--colorNeutralBackground1));
+}
+
+:root[style*="color-scheme: dark"] :is(.planning-event, .planning-event-swatch) {
+  color: var(--colorNeutralForeground1);
+}
+
+:root[style*="color-scheme: dark"] .planning-event-meta,
+:root[style*="color-scheme: dark"] .planning-event[data-source="field-visit-travel"] {
+  color: var(--colorNeutralForeground2);
+}
+
+:root[style*="color-scheme: dark"] .planning-event[data-conflict="true"] {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--colorPaletteDarkOrangeForeground1) 55%, transparent);
+}
+
+:root[style*="color-scheme: dark"] .planning-event-conflict {
+  color: var(--colorPaletteDarkOrangeForeground1);
+}
+
+/* Phase 5A (A001 Quick Task Capture): the officer's Add task dialog, built on the Assign duty styles. Fluent tokens only,
+   so the light and dark themes both follow them. */
+.add-task-card {
+  display: grid;
+  gap: .5rem;
+  min-width: 0;
+  padding: var(--sp-3);
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: var(--sp-card-radius);
+  background: var(--colorNeutralBackground2);
+}
+
+.add-task-card-header {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-width: 0;
+}
+
+.add-task-card-header h3 {
+  margin: 0;
+  font-size: var(--fontSizeBase300);
+  font-weight: 600;
+}
+
+.add-task-card-header > span {
+  margin-inline-start: auto;
+  color: var(--colorNeutralForeground2);
+  font-size: var(--fontSizeBase200);
+}
+
+.add-task-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem .75rem;
+}
+
+.add-task-total {
+  color: var(--colorNeutralForeground2);
+  font-size: var(--fontSizeBase200);
+  font-weight: 600;
+}
+
+.add-task-case-search.add-task-case-search {
+  width: 100%;
+  min-width: 0;
+}
+
+.add-task-case-option {
+  display: flex;
+  justify-content: space-between;
+  gap: .75rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.add-task-case-option > span:first-child {
+  overflow-wrap: anywhere;
+}
+
+.add-task-case-stage {
+  flex: none;
+  color: var(--colorNeutralForeground3);
+  font-size: var(--fontSizeBase200);
+}
+
+.add-task-case-details {
+  margin: 0;
+}
+
+.add-task-case-details > span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.planning-added-by.planning-added-by {
+  margin-inline-start: .375rem;
+}
+
+.planning-backlog-filter {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  margin-block-end: .5rem;
+}
+
+.planning-backlog-filter label {
+  color: var(--colorNeutralForeground2);
+  font-size: var(--fontSizeBase200);
+  font-weight: 600;
+}
+
+.planning-backlog-filter .fui-Select {
+  flex: 1;
+  min-width: 0;
 }

@@ -68,7 +68,8 @@ export default function DutyProgressDialog({ title, maximum, reviewRequired, onS
             </Field>}
             {incomplete && <p>{reviewRequired
               ? 'Your manager needs to review and rebook the unfinished work.'
-              : 'Unfinished effort not covered by another accepted block returns to Unscheduled Tasks.'}</p>}
+              : 'Unfinished effort not covered by another accepted block returns to Unscheduled Tasks.'}
+              {' '}The block keeps its calendar time, which still counts toward that day’s workload.</p>}
             <p>Confirm the work actually done. This records the outcome for this block.</p>
             {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
           </DialogContent>

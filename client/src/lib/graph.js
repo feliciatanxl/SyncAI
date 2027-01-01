@@ -1,3 +1,5 @@
+import { parseEmailTask } from './taskEmail.js'
+
 // Small read-only Microsoft Graph client. Every call is a GET with a delegated token the caller supplies
 // (see getGraphToken in auth/msal.js); tokens are never stored, logged or sent anywhere but Graph.
 const GRAPH_BASE = 'https://graph.microsoft.com/v1.0'
@@ -121,9 +123,11 @@ export const getProfile = (getToken, signal) =>
 // Only what the list shows. Calendars.Read would also allow body, attendees and attachments, but SyncAI
 // has no use for them, so they are never requested.
 const EVENT_FIELDS = 'id,subject,start,end,isAllDay,showAs,isCancelled,location,sensitivity'
-const SHOW_AS = new Set(['free', 'tentative', 'busy', 'oof', 'workingElsewhere'])
+// Graph's own availability values. Anything else, or none, is 'unknown' and treated as busy (Phase 3D.2 Sub-batch 4B, F-53).
+const SHOW_AS = new Set(['free', 'tentative', 'busy', 'oof', 'workingElsewhere', 'unknown'])
 const SINGAPORE_OUTLOOK_ZONE = 'Singapore Standard Time'
 const EXPLICIT_OFFSET = /(Z|[+-]\d\d:\d\d)$/
+const ALL_DAY_BOUNDARY = /^\d{4}-\d\d-\d\dT00:00:00(?:\.0+)?(?:Z|[+-]\d\d:\d\d)?$/
 
 function parseDateTime(dateTime, defaultOffset = 'Z') {
   if (typeof dateTime !== 'string') return null
@@ -134,14 +138,17 @@ function parseDateTime(dateTime, defaultOffset = 'Z') {
 function eventDate(stamp, allDay) {
   if (typeof stamp?.dateTime !== 'string') return null
   const { dateTime, timeZone } = stamp
-  // All-day boundaries are dates, with an exclusive end. Keep the date returned by Outlook.
+  // All-day boundaries are dates, with an exclusive end. Keep the date returned by Outlook. Like the server's planning
+  // read (planningOutlook.js), an all-day boundary that is not midnight cannot be read.
   const isSingapore = timeZone === SINGAPORE_OUTLOOK_ZONE || timeZone === 'Asia/Singapore'
-  if (allDay) return parseDateTime(`${dateTime.slice(0, 10)}T00:00:00Z`)
+  if (allDay) return ALL_DAY_BOUNDARY.test(dateTime) ? parseDateTime(`${dateTime.slice(0, 10)}T00:00:00Z`) : null
   if (!EXPLICIT_OFFSET.test(dateTime) && timeZone && timeZone !== 'UTC' && !isSingapore) return null
   return parseDateTime(dateTime, isSingapore ? '+08:00' : 'Z')
 }
 
-// One Graph event as the UI needs it, or null if it is cancelled or has no usable times.
+// One Graph event as the UI needs it, or null if it is cancelled or has no usable times. A private event's subject and
+// location are hidden, but its availability is the officer's own and is kept, so the calendar and the planner, which
+// reads the same calendar on the server, agree on what is busy (Phase 3D.2 Sub-batch 4E).
 export function toEvent(raw) {
   if (!raw?.id || raw.isCancelled) return null
   const allDay = Boolean(raw.isAllDay)
@@ -157,7 +164,7 @@ export function toEvent(raw) {
     allDay,
     restricted,
     minutes: Math.max(0, Math.round((end - start) / 60_000)),
-    showAs: restricted ? 'busy' : SHOW_AS.has(raw.showAs) ? raw.showAs : null,
+    showAs: SHOW_AS.has(raw.showAs) ? raw.showAs : 'unknown',
     location: restricted ? null : raw.location?.displayName?.trim() || null,
   }
 }
@@ -223,7 +230,28 @@ function byOpenThenDue(a, b) {
 // shortcut: stops after maxPages x 100 tasks and reports `truncated`, raise maxPages for longer lists.
 export async function listTasks({ getToken, listId, signal, maxPages = 5 }) {
   const { items, truncated } = await graphPages(`/me/todo/lists/${encodeURIComponent(listId)}/tasks?$top=100`, { getToken, signal }, maxPages)
-  return { tasks: items.map(toTask).sort(byOpenThenDue), truncated }
+  return { tasks: items.map((raw) => {
+    const task = toTask(raw)
+    const type = String(raw.body?.contentType ?? '').toLowerCase()
+    if (typeof raw.body?.content === 'string' && (type !== 'html' || typeof document !== 'undefined') &&
+      parseEmailTask({ content: raw.body.content, contentType: type })) task.emailGenerated = true
+    return task
+  }).sort(byOpenThenDue), truncated }
+}
+
+// Load the selected task only. The list ID is part of the Graph address, not a task property.
+export async function getTaskDetails({ getToken, listId, taskId, signal }) {
+  const raw = await graphRequest(`/me/todo/lists/${encodeURIComponent(listId)}/tasks/${encodeURIComponent(taskId)}`, { getToken, signal })
+  if (!raw || raw.id !== taskId) throw new GraphError('unavailable')
+  return {
+    ...toTask(raw), listId,
+    body: {
+      content: typeof raw.body?.content === 'string' ? raw.body.content : '',
+      contentType: String(raw.body?.contentType ?? '').toLowerCase() === 'html' ? 'html' : 'text',
+    },
+    createdAt: parseDateTime(raw.createdDateTime),
+    modifiedAt: parseDateTime(raw.lastModifiedDateTime),
+  }
 }
 
 // A due date in the viewer's own timezone (or `timeZone`, for tests): To Do stores "due on the 12th" as

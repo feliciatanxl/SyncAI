@@ -1,0 +1,156 @@
+{
+  "about": "Phase 3D.2 Sub-batch 4E. Synthetic Microsoft Graph calendarView events, read by both the server's planning check (server/src/planningOutlook.js) and the officer's browser (client/src/lib/graph.js with calendarEvents.js outlookCheck). Both must agree: 'blocks' is the busy time in UTC, empty when the event holds no time; 'complete' is false when the read cannot be trusted. 'client' is how the browser reports blocked time: a confirmed 'conflict', or 'unknown' (never shown as free). 'probe' is a time an event that blocks nothing must leave free. Times are Singapore (UTC+8): Monday 28 December 2099, 09:00 SGT is 01:00 UTC.",
+  "range": { "start": "2099-12-27T16:00:00.000Z", "end": "2100-01-03T16:00:00.000Z" },
+  "cases": [
+    {
+      "name": "busy meeting",
+      "event": { "id": "busy", "subject": "SYNCAI-TEST busy", "showAs": "busy", "isAllDay": false, "isCancelled": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-28T09:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-28T10:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [["2099-12-28T01:00:00.000Z", "2099-12-28T02:00:00.000Z"]], "complete": true, "client": "conflict"
+    },
+    {
+      "name": "tentative meeting",
+      "event": { "id": "tentative", "subject": "SYNCAI-TEST tentative", "showAs": "tentative", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-28T10:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-28T10:30:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [["2099-12-28T02:00:00.000Z", "2099-12-28T02:30:00.000Z"]], "complete": true, "client": "conflict"
+    },
+    {
+      "name": "out of office",
+      "event": { "id": "oof", "subject": "SYNCAI-TEST away", "showAs": "oof", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-28T13:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-28T14:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [["2099-12-28T05:00:00.000Z", "2099-12-28T06:00:00.000Z"]], "complete": true, "client": "conflict"
+    },
+    {
+      "name": "working elsewhere",
+      "event": { "id": "elsewhere", "subject": "SYNCAI-TEST elsewhere", "showAs": "workingElsewhere", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-28T14:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-28T15:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [["2099-12-28T06:00:00.000Z", "2099-12-28T07:00:00.000Z"]], "complete": true, "client": "conflict"
+    },
+    {
+      "name": "unknown availability",
+      "event": { "id": "unknown", "subject": "SYNCAI-TEST unknown", "showAs": "unknown", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-28T15:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-28T15:30:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [["2099-12-28T07:00:00.000Z", "2099-12-28T07:30:00.000Z"]], "complete": true, "client": "unknown"
+    },
+    {
+      "name": "missing availability",
+      "event": { "id": "missing", "subject": "SYNCAI-TEST no status", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-28T15:30:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-28T16:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [["2099-12-28T07:30:00.000Z", "2099-12-28T08:00:00.000Z"]], "complete": true, "client": "unknown"
+    },
+    {
+      "name": "unrecognised availability",
+      "event": { "id": "unrecognised", "subject": "SYNCAI-TEST new status", "showAs": "somethingNew", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-28T16:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-28T16:30:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [["2099-12-28T08:00:00.000Z", "2099-12-28T08:30:00.000Z"]], "complete": true, "client": "unknown"
+    },
+    {
+      "name": "free event",
+      "event": { "id": "free", "subject": "SYNCAI-TEST free", "showAs": "free", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-28T09:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-28T10:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [], "complete": true, "probe": ["2099-12-28T01:00:00.000Z", "2099-12-28T02:00:00.000Z"]
+    },
+    {
+      "name": "cancelled meeting",
+      "event": { "id": "cancelled", "subject": "SYNCAI-TEST cancelled", "showAs": "busy", "isCancelled": true, "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-28T09:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-28T10:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [], "complete": true, "probe": ["2099-12-28T01:00:00.000Z", "2099-12-28T02:00:00.000Z"]
+    },
+    {
+      "name": "private busy event",
+      "event": { "id": "private-busy", "subject": "SYNCAI-TEST private", "showAs": "busy", "isAllDay": false, "sensitivity": "private",
+        "start": { "dateTime": "2099-12-28T11:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-28T12:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [["2099-12-28T03:00:00.000Z", "2099-12-28T04:00:00.000Z"]], "complete": true, "client": "conflict"
+    },
+    {
+      "name": "private free event",
+      "event": { "id": "private-free", "subject": "SYNCAI-TEST private free", "showAs": "free", "isAllDay": false, "sensitivity": "private",
+        "start": { "dateTime": "2099-12-28T11:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-28T12:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [], "complete": true, "probe": ["2099-12-28T03:00:00.000Z", "2099-12-28T04:00:00.000Z"]
+    },
+    {
+      "name": "all-day event",
+      "event": { "id": "all-day", "subject": "SYNCAI-TEST all day", "showAs": "busy", "isAllDay": true, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-29T00:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-30T00:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [["2099-12-28T16:00:00.000Z", "2099-12-29T16:00:00.000Z"]], "complete": true, "client": "conflict"
+    },
+    {
+      "name": "multi-day all-day leave",
+      "event": { "id": "leave", "subject": "SYNCAI-TEST leave", "showAs": "oof", "isAllDay": true, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-30T00:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2100-01-02T00:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [["2099-12-29T16:00:00.000Z", "2100-01-01T16:00:00.000Z"]], "complete": true, "client": "conflict"
+    },
+    {
+      "name": "timed event over several days",
+      "event": { "id": "course", "subject": "SYNCAI-TEST course", "showAs": "busy", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-28T15:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-30T11:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [["2099-12-28T07:00:00.000Z", "2099-12-30T03:00:00.000Z"]], "complete": true, "client": "conflict"
+    },
+    {
+      "name": "event crossing Singapore midnight",
+      "event": { "id": "night", "subject": "SYNCAI-TEST night shift", "showAs": "busy", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-28T23:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-29T01:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [["2099-12-28T15:00:00.000Z", "2099-12-28T17:00:00.000Z"]], "complete": true, "client": "conflict"
+    },
+    {
+      "name": "recurring occurrence",
+      "event": { "id": "series-1-occurrence", "type": "occurrence", "seriesMasterId": "series-1", "subject": "SYNCAI-TEST weekly", "showAs": "busy", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-29T09:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-29T09:30:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [["2099-12-29T01:00:00.000Z", "2099-12-29T01:30:00.000Z"]], "complete": true, "client": "conflict"
+    },
+    {
+      "name": "modified occurrence keeps its new time",
+      "event": { "id": "series-1-exception", "type": "exception", "seriesMasterId": "series-1", "subject": "SYNCAI-TEST weekly, moved", "showAs": "busy", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-31T14:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-31T14:30:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [["2099-12-31T06:00:00.000Z", "2099-12-31T06:30:00.000Z"]], "complete": true, "client": "conflict"
+    },
+    {
+      "name": "times given in UTC",
+      "event": { "id": "utc", "subject": "SYNCAI-TEST utc", "showAs": "busy", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-30T03:00:00.0000000", "timeZone": "UTC" }, "end": { "dateTime": "2099-12-30T04:00:00.0000000", "timeZone": "UTC" } },
+      "blocks": [["2099-12-30T03:00:00.000Z", "2099-12-30T04:00:00.000Z"]], "complete": true, "client": "conflict"
+    },
+    {
+      "name": "times with an explicit offset",
+      "event": { "id": "offset", "subject": "SYNCAI-TEST offset", "showAs": "busy", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-31T09:00:00+08:00", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-31T10:00:00+08:00", "timeZone": "Singapore Standard Time" } },
+      "blocks": [["2099-12-31T01:00:00.000Z", "2099-12-31T02:00:00.000Z"]], "complete": true, "client": "conflict"
+    },
+    {
+      "name": "zero-length event holds no time",
+      "event": { "id": "zero", "subject": "SYNCAI-TEST reminder", "showAs": "busy", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-28T10:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-28T10:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [], "complete": true, "probe": ["2099-12-28T01:30:00.000Z", "2099-12-28T02:30:00.000Z"]
+    },
+    {
+      "name": "end before start",
+      "event": { "id": "backwards", "subject": "SYNCAI-TEST backwards", "showAs": "busy", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-28T11:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-28T10:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [], "complete": false
+    },
+    {
+      "name": "unsupported time zone without an offset",
+      "event": { "id": "elsewhere-zone", "subject": "SYNCAI-TEST zone", "showAs": "busy", "isAllDay": false, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-28T09:00:00.0000000", "timeZone": "Pacific Standard Time" }, "end": { "dateTime": "2099-12-28T10:00:00.0000000", "timeZone": "Pacific Standard Time" } },
+      "blocks": [], "complete": false
+    },
+    {
+      "name": "all-day event that does not start at midnight",
+      "event": { "id": "all-day-noon", "subject": "SYNCAI-TEST odd all day", "showAs": "busy", "isAllDay": true, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-29T12:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-30T12:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [], "complete": false
+    },
+    {
+      "name": "all-day event with no length",
+      "event": { "id": "all-day-empty", "subject": "SYNCAI-TEST empty all day", "showAs": "busy", "isAllDay": true, "sensitivity": "normal",
+        "start": { "dateTime": "2099-12-29T00:00:00.0000000", "timeZone": "Singapore Standard Time" }, "end": { "dateTime": "2099-12-29T00:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [], "complete": false
+    },
+    {
+      "name": "missing start",
+      "event": { "id": "no-start", "subject": "SYNCAI-TEST no start", "showAs": "busy", "isAllDay": false, "sensitivity": "normal",
+        "end": { "dateTime": "2099-12-28T10:00:00.0000000", "timeZone": "Singapore Standard Time" } },
+      "blocks": [], "complete": false
+    }
+  ]
+}

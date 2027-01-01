@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Button, Field, MessageBar, MessageBarBody, Select, Spinner } from '@fluentui/react-components'
 import { apiRequest } from '../../lib/api.js'
-import { toPlanningInput } from './planning.js'
+import { linkableCase, toPlanningInput } from './planning.js'
 
 export default function DutyCasePicker({ linkedCase, caseId, getToken, onSelect }) {
   const [retry, setRetry] = useState(0)
@@ -11,7 +11,8 @@ export default function DutyCasePicker({ linkedCase, caseId, getToken, onSelect 
     const controller = new AbortController()
     apiRequest('/cases', { getToken, signal: controller.signal }).then(({ cases }) => {
       if (!controller.signal.aborted) setResult({
-        cases: cases.map(({ id, number, title, ownerId, deadline, stage }) => ({ id, number, title, ownerId, deadline, stage })),
+        cases: cases.map(({ id, number, title, ownerId, deadline, stage, cancelledAt, archivedAt }) =>
+          ({ id, number, title, ownerId, deadline, stage, cancelledAt, archivedAt })),
       })
     }).catch((error) => {
       if (!controller.signal.aborted) setResult({ error: error.message })
@@ -21,7 +22,7 @@ export default function DutyCasePicker({ linkedCase, caseId, getToken, onSelect 
 
   const cases = result?.cases ?? []
   const selected = cases.find(({ id }) => id === caseId) ?? (linkedCase?.id === caseId ? linkedCase : null)
-  const available = cases.filter(({ stage }) => stage !== 'closed')
+  const available = cases.filter(linkableCase)
 
   return (
     <div className="assign-duty-case">

@@ -299,6 +299,9 @@ test('MIGRATIONS preserves V5 planning, V6 email intake, and moves V3 complete C
     { version: 9, name: 'whatsapp_shared_collaboration_v9' },
     { version: 10, name: 'planning_duty_case_link_repair' },
     { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
+    { version: 12, name: 'planning_email_imports' },
+    { version: 13, name: 'planning_email_duplicate_review' },
+    { version: 14, name: 'planning_progress_travel_snapshot' },
   ])
   assert.equal(MIGRATIONS[6].sql, CASE_SCHEMA_V7)
   assert.equal(MIGRATIONS[7].sql, CASE_SCHEMA_V8)
@@ -409,6 +412,9 @@ test('migration validation detects duplicate registry definitions and version-na
     { version: 9, name: 'whatsapp_shared_collaboration_v9' },
     { version: 10, name: 'planning_duty_case_link_repair' },
     { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
+    { version: 12, name: 'planning_email_imports' },
+    { version: 13, name: 'planning_email_duplicate_review' },
+    { version: 14, name: 'planning_progress_travel_snapshot' },
   ])
 
   // Upgrading a V1..V6 database with reconciled MIGRATIONS skips V1..V6 and applies V7 + V8 + V9 cleanly
@@ -437,6 +443,9 @@ test('migration validation detects duplicate registry definitions and version-na
     { version: 9, name: 'whatsapp_shared_collaboration_v9' },
     { version: 10, name: 'planning_duty_case_link_repair' },
     { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
+    { version: 12, name: 'planning_email_imports' },
+    { version: 13, name: 'planning_email_duplicate_review' },
+    { version: 14, name: 'planning_progress_travel_snapshot' },
   ])
   assert.equal(res.skipped.length, 6)
   assert.ok(executedSql.some((s) => s.includes('case_evidence_revisions')))

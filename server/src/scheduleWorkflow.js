@@ -4,7 +4,7 @@ import { outlookAvailabilityMessage } from './planningOutlook.js'
 import { editProposal, generateSchedule, proposalFits, scheduleRange } from './smartSchedule.js'
 import { listExceptions } from './planningExceptions.js'
 import { RuleError } from './teams.js'
-import { effortBalance, progressColumns, progressJoins } from './dutyProgress.js'
+import { actualByDay, completedBlocks, effortBalance, historicalVisits, progressColumns, progressJoins } from './dutyProgress.js'
 
 export async function lockOfficer(db, id) {
   await db.query("SELECT pg_advisory_xact_lock(hashtextextended('planning:' || $1::text, 0))", [id])
@@ -19,7 +19,7 @@ export async function acceptedEntries(db, officerId, { start, end }, includeHist
       CASE WHEN p.id IS NULL THEN d.location ELSE e.details->>'location' END AS location, e.details, holds.travel,
       CASE WHEN p.id IS NOT NULL THEN jsonb_build_object(
         'completedMinutes', p.completed_minutes, 'plannedMinutes', p.planned_minutes, 'recordedAt', p.recorded_at
-      ) END AS progress
+      ) END AS progress, p.travel AS "progressTravel"
     FROM schedule_entries e
     JOIN duty_assignments a ON a.id = e.assignment_id
     JOIN duties d ON d.id = a.duty_id
@@ -27,16 +27,34 @@ export async function acceptedEntries(db, officerId, { start, end }, includeHist
     LEFT JOIN LATERAL (
       SELECT jsonb_agg(block) AS travel
       FROM jsonb_array_elements(COALESCE(e.details->'travel', '[]'::jsonb)) block
-      JOIN duty_assignments origin ON origin.id = (block->>'originId')::uuid
+      LEFT JOIN duty_assignments origin ON origin.id = (block->>'originId')::uuid
       JOIN duty_assignments destination ON destination.id = (block->>'destinationId')::uuid
       LEFT JOIN schedule_entries previous ON previous.assignment_id = origin.id AND previous.active
       LEFT JOIN schedule_entries next ON next.assignment_id = destination.id AND next.active
-      WHERE origin.officer_id = a.officer_id AND destination.officer_id = a.officer_id
-        AND origin.cancelled_at IS NULL AND destination.cancelled_at IS NULL
-        AND origin.revision = COALESCE((block->>'originRevision')::integer, origin.revision)
+      WHERE destination.officer_id = a.officer_id AND destination.cancelled_at IS NULL
         AND destination.revision = COALESCE((block->>'destinationRevision')::integer, destination.revision)
-        AND COALESCE(origin.end_at, previous.end_at) = (block->>'originEndAt')::timestamptz
         AND COALESCE(destination.start_at, next.start_at) = (block->>'endAt')::timestamptz
+        -- A recorded visit whose progress captured its travel keeps exactly that (Sub-batch 4C.1). The legs stored into it
+        -- that were held when it was recorded are part of it, so they are not held again beside it.
+        AND NOT EXISTS (
+          SELECT 1 FROM duty_progress captured WHERE captured.assignment_id = destination.id AND captured.actor_id = a.officer_id
+            AND captured.travel IS NOT NULL AND captured.start_at = (block->>'endAt')::timestamptz)
+        -- A leg before the day's first visit has no origin (Phase 3D.2 Batch 4A); any other leg needs its origin unchanged,
+        -- unless the work at this visit is recorded: its travel is then history, kept as reserved (Sub-batch 4C).
+        AND (block->>'originId' IS NULL OR p.id IS NOT NULL OR (
+          origin.officer_id = a.officer_id AND origin.cancelled_at IS NULL
+          AND origin.revision = COALESCE((block->>'originRevision')::integer, origin.revision)
+          AND COALESCE(origin.end_at, previous.end_at) = (block->>'originEndAt')::timestamptz)
+          -- Or a recorded visit of this officer no longer in the plan, with its travel kept (Sub-batch 4C): the next visit
+          -- keeps the leg it holds from that site. Since migration 14 its progress record shows it (Sub-batch 4C.1); before
+          -- that, the copy a change kept in its history row.
+          OR EXISTS (
+            SELECT 1 FROM duty_progress kept WHERE kept.assignment_id = (block->>'originId')::uuid AND kept.actor_id = a.officer_id
+              AND (kept.travel->>'fieldVisit')::boolean AND kept.end_at = (block->>'originEndAt')::timestamptz)
+          OR EXISTS (
+            SELECT 1 FROM duty_assignment_history h CROSS JOIN LATERAL jsonb_array_elements(h.details->'recordedVisits') kept
+            WHERE h.assignment_id = (block->>'originId')::uuid AND h.details ? 'recordedVisits'
+              AND kept->>'officerId' = a.officer_id::text AND (kept->>'endAt')::timestamptz = (block->>'originEndAt')::timestamptz))
     ) holds ON e.active
     WHERE ((a.officer_id = $1 AND e.active AND a.cancelled_at IS NULL) OR ($4 AND p.actor_id = $1))
       AND ((e.start_at < $3 AND e.end_at > $2) OR EXISTS (
@@ -49,7 +67,7 @@ export async function acceptedEntries(db, officerId, { start, end }, includeHist
 }
 
 export const acceptedCommitments = (entries) => entries.map((entry) => ({
-  ...entry, id: entry.assignmentId, start: entry.startAt, end: entry.endAt,
+  ...entry, id: entry.assignmentId, entryId: entry.id, start: entry.startAt, end: entry.endAt,
 }))
 
 async function draftEntries(db, id) {
@@ -66,6 +84,14 @@ async function draftEntries(db, id) {
     else entries.push(entry)
   }
   return { entries, omittedSegments }
+}
+
+// The officer's open draft and the blocks it proposes, or null (Phase 3D.2 Sub-batch 4D: the workload view shows them as
+// proposed, apart from what is committed).
+export async function openDraftEntries(db, officerId) {
+  const { rows: [draft] } = await db.query(
+    "SELECT id, mode, selected_date::text AS date, edit_revision FROM schedule_drafts WHERE officer_id = $1 AND status = 'draft'", [officerId])
+  return draft ? { id: draft.id, mode: draft.mode, date: draft.date, revision: draft.edit_revision, entries: (await draftEntries(db, draft.id)).entries } : null
 }
 
 async function draftView(db, row) {
@@ -94,6 +120,8 @@ export function createScheduleWorkflow({ transaction, activePlanner, getPreferen
     const preferences = await getPreferences(db, actor.id)
     const fixed = await fixedCommitments(db, actor.id, range)
     const accepted = await acceptedEntries(db, actor.id, range)
+    const completed = await completedBlocks(db, actor.id, range, { fixed, accepted })
+    const historical = await historicalVisits(db, actor.id, range, { fixed, accepted })
     const exceptions = await listExceptions(db, actor.id, range)
     const { rows } = await db.query(`
       SELECT a.id, a.revision, a.type, d.title, d.deadline, ${progressColumns} AS effort,
@@ -111,15 +139,13 @@ export function createScheduleWorkflow({ transaction, activePlanner, getPreferen
       .map((task) => ({ ...task, durationMinutes: task.unscheduledMinutes }))
     const fields = ['completedMinutes', 'remainingMinutes', 'futureMinutes', 'awaitingMinutes', 'unscheduledMinutes']
     const progress = Object.fromEntries(fields.map((key) => [key, balances.reduce((sum, duty) => sum + duty[key], 0)]))
-    const { rows: [period] } = await db.query(`
-      SELECT COALESCE(sum(completed_minutes), 0)::int AS "periodCompletedMinutes"
-      FROM duty_progress WHERE actor_id = $1 AND start_at >= $2 AND start_at < $3
-    `, [actor.id, range.start, range.end])
+    const actual = await actualByDay(db, actor.id, range)
+    const period = { periodCompletedMinutes: Object.values(actual).reduce((sum, minutes) => sum + minutes, 0) }
     const outlook = await readOutlook(actor.id, range, auth)
     const availability = { ...buildAvailability({
-      range, preferences, fixed, outlook, exceptions, accepted: acceptedCommitments(accepted),
+      range, preferences, fixed, outlook, exceptions, accepted: acceptedCommitments(accepted), completed, historical,
       travel: accepted.flatMap(({ travel }) => travel),
-    }), progress: { ...progress, ...period } }
+    }), progress: { ...progress, ...period }, actual }
     const commitments = [...new Set(availability.commitments.map((block) => JSON.stringify(block)))].sort()
     const inputs = createHash('sha256').update(JSON.stringify({
       preferences, tasks, commitments, accepted, visits: availability.visits, balances,

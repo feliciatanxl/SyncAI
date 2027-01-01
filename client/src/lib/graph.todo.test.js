@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GRAPH_SCOPES, getGraphToken, loginRequest } from '../auth/msal.js'
-import { errorKind, formatDue, listTaskLists, listTasks, remembered, toTask } from './graph.js'
+import { errorKind, formatDue, getTaskDetails, listTaskLists, listTasks, remembered, toTask } from './graph.js'
 
 const account = { homeAccountId: 'home-1', username: 'officer@example.com' }
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -140,6 +140,30 @@ describe('listTasks', () => {
 })
 
 describe('To Do requests', () => {
+  it('retrieves full details for only the selected task and encodes both IDs', async () => {
+    const fetchMock = vi.fn(async () => json({
+      id: 'task/1', title: 'Synthetic task', body: { content: '<p>Issue: Broken light</p>', contentType: 'html' },
+      createdDateTime: '2026-12-14T04:00:00Z', lastModifiedDateTime: '2026-12-14T05:00:00Z',
+      importance: 'normal', status: 'notStarted',
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const detail = await getTaskDetails({ getToken, listId: 'list/1', taskId: 'task/1' })
+    expect(detail).toMatchObject({ id: 'task/1', listId: 'list/1', body: { content: '<p>Issue: Broken light</p>', contentType: 'html' },
+      createdAt: new Date('2026-12-14T04:00:00Z'), modifiedAt: new Date('2026-12-14T05:00:00Z'), due: null })
+    expect(fetchMock.mock.calls[0][0]).toBe(`${LISTS}/list%2F1/tasks/task%2F1`)
+    expect(fetchMock.mock.calls[0][1].method).toBeUndefined()
+  })
+
+  it.each([401, 403, 503])('surfaces a task detail Graph failure (%i)', async (status) => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ error: { code: 'ErrorAccessDenied' } }, status)))
+    await expect(getTaskDetails({ getToken, listId: 'list', taskId: 'task' })).rejects.toMatchObject({ status })
+  })
+
+  it('handles an empty task body and rejects a mismatching task ID', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ id: 'task' })))
+    expect(await getTaskDetails({ getToken, listId: 'list', taskId: 'task' })).toMatchObject({ body: { content: '', contentType: 'text' } })
+    await expect(getTaskDetails({ getToken, listId: 'list', taskId: 'other' })).rejects.toMatchObject({ kind: 'unavailable' })
+  })
   it('are sent once per account until the person asks again', async () => {
     const fetchMock = vi.fn(async () => json({ error: { code: 'ErrorAccessDenied' } }, 403))
     vi.stubGlobal('fetch', fetchMock)

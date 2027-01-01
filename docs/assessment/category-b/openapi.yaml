@@ -1,0 +1,4825 @@
+openapi: 3.0.3
+info:
+  title: SyncAI Category B — Smart Planning API
+  version: 1.0.0
+  description: |-
+    REST API for the EM Services SyncAI Smart Planning feature (Category B), written for NYP IT2134 by Team 24 for the
+    client EM Services. It covers My Plan and the Team Calendar, schedule preferences and availability exceptions,
+    schedule drafts, manager duty assignment, officer quick task capture (A001), progress and release, the Phase 2D
+    AI-assisted review, the email-to-planning import with duplicate review (A003, A007), the Power Automate case email
+    intake and the email task intelligence routes.
+
+    **Source.** Derived by reading the code on branch `feature/smart-planning` at commit `3b1babe`, which is the merge of
+    `main` at `ae8abf6`, on 31 Dec 2026. No server, test or database was run to write this description. Citations such
+    as `server/src/app.js:333` are `path:line` from the repository root at that commit. A statement marked
+    *code-derived* was read from the code and has not been confirmed by a test run.
+
+    **Extensions on every operation.**
+    - `x-syncai-endpoint`: the E01–E35 number in the code-derived endpoint catalogue.
+    - `x-syncai-status`: `implemented-verified-locally` (implemented and verified locally in the running app),
+      `implemented-synthetic-pilot-only` (implemented, but usable only with the approved synthetic fixtures in this
+      pilot) or `implemented-no-client-caller` (implemented on the server; the React client never calls it).
+    - `x-syncai-requirements`: the requirement IDs the operation serves (B011–B020, A001, A003, A007–A010, `Phase2D`
+      for the Phase 2D AI-assisted review, and `CaseEmailIntake` for the Power Automate case email intake).
+
+    My Tasks (Phase 5B) is a proposal and has no endpoints.
+
+    **Behaviour shared by every route.**
+    - Every response carries `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+      `Referrer-Policy: no-referrer`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`,
+      `Strict-Transport-Security` and `Cross-Origin-Resource-Policy: same-origin` (`server/src/app.js:158-169`).
+    - A global limit of 300 requests per 15 minutes per client IP (the default; `server/src/index.js` does not change
+      it) applies to every `/api` request. All limiters use the in-memory store, so counters are per process
+      (`server/src/app.js:146, 170-179`).
+    - POST, PUT and PATCH bodies must be `application/json` (otherwise 415) and at most 100 kB (otherwise 413). The only
+      exception is `POST /integrations/email-intake`, which is mounted earlier with its own 48 kB parser
+      (`server/src/app.js:181-193`). Malformed JSON gives 400 "The request body is not valid JSON." (`app.js:1083`).
+    - Errors are JSON `{ "message": "..." }`. Rule errors add `code` and route-specific extra fields
+      (`server/src/app.js:24, 1079-1109`). Unexpected errors give 500 "Something went wrong on our side.", except on
+      `/planning/email-imports*`, `/integrations/email-intake` and `/case-intake*`, which answer 503 instead.
+    - A documented path called with a method it does not list answers 405 `{ "message": "Method not allowed." }` with an
+      `Allow` header (`server/src/app.js:30-139, 1069-1075`). Because 405 is never the answer to a documented method, it
+      is defined once as `components/responses/MethodNotAllowed` and not repeated on each operation. Unknown paths
+      answer 404 `{ "message": "Not found." }` (`app.js:1078`).
+    - The server sets no CORS headers. Local development avoids CORS through the Vite proxy from `/api` to
+      `http://localhost:3000` (`client/vite.config.js:11-12`).
+    - Times are ISO 8601 UTC strings, **except** that `GET /planning/availability` returns its availability intervals
+      as epoch milliseconds (numbers).
+    - Roles and account status are read from the database on every request, never from the browser. Only active
+      `member` and `manager` accounts reach planning routes, and admins are refused on every planning route.
+
+    All examples are synthetic: `example.test` addresses, "Demo Block A" locations and "TEST" titles.
+servers:
+  - url: https://api.syncai.example.test/api
+    description: SyncAI Main Express API (placeholder origin; set per deployment)
+  - url: http://localhost:3000/api
+    description: Local Express development server (reached through the Vite /api proxy)
+tags:
+  - name: Calendar
+    description: My Plan and Team Calendar data.
+  - name: Preferences
+    description: The caller's recurring working pattern.
+  - name: Availability Exceptions
+    description: The caller's unavailable periods and temporary working hours.
+  - name: Availability
+    description: Working windows, commitments and the workload view.
+  - name: Drafts
+    description: Daily and weekly schedule proposals (B011, B012).
+  - name: Assignments
+    description: Manager duty assignment and editing.
+  - name: Officer Tasks
+    description: Phase 5A A001 Quick Task Capture by officers.
+  - name: Progress and Release
+    description: Recording effort and returning accepted blocks.
+  - name: Planning AI
+    description: Phase 2D AI-assisted review on approved synthetic fixtures.
+  - name: Email Imports
+    description: Email-to-planning duty requests (A003).
+  - name: Duplicate Review
+    description: Duplicate issue detection on the email-import path (A007).
+  - name: Case Email Intake
+    description: Power Automate email delivery and the manager intake queue.
+  - name: Task Intelligence
+    description: AI review of approved synthetic email tasks.
+security:
+  - EntraBearerAuth: []
+components:
+  securitySchemes:
+    EntraBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |-
+        Microsoft Entra ID v2.0 access token for the scope `api://<ENTRA_CLIENT_ID>/access_as_user`, sent as
+        `Authorization: Bearer <token>`. The server requires RS256, a `tid` claim (from the optional tenant allow-list),
+        the issuer `https://login.microsoftonline.com/<tid>/v2.0` and the audience `<clientId>` or `api://<clientId>`,
+        checked against the Entra JWKS (`server/src/auth.js:197-277`).
+
+        Roles and account status are **read from the database on every request**, never from the token or the browser
+        (`server/src/app.js:226-254`). Only **active `member` and `manager`** accounts may use planning routes. A pending
+        or disabled account gets 403 "Your account is waiting for approval.", and **admins are refused on every planning
+        route** with 403 "You do not have access to this.", because no planning route lists `admin` (`app.js:250-254`).
+        Many store methods re-check `status='active' AND role IN ('member','manager')` in the database and answer 403
+        `planning_forbidden` (`server/src/dutyStore.js:138-144`).
+    EmailIntakeServiceBearer:
+      type: http
+      scheme: bearer
+      description: |-
+        Server-to-server secret used only by `POST /integrations/email-intake`: `Authorization: Bearer <64 hexadecimal
+        characters>`, compared in constant time with the configured `EMAIL_INTAKE_SECRET`
+        (`server/src/emailIntake.js:192-200`). No user signs in on this route.
+  parameters:
+    ExceptionId:
+      name: id
+      in: path
+      required: true
+      description: Availability exception id. A malformed id answers 404 "Availability exception not found." (app.js:355).
+      schema:
+        type: string
+        format: uuid
+    ExceptionRevision:
+      name: revision
+      in: query
+      required: true
+      description: The exception's current revision, an integer of at least 1. Otherwise 400 "Provide the current exception revision." (app.js:356-357).
+      schema:
+        type: integer
+        minimum: 1
+    DraftId:
+      name: id
+      in: path
+      required: true
+      description: Schedule draft id.
+      schema:
+        type: string
+        format: uuid
+    DraftEntryAssignmentId:
+      name: assignmentId
+      in: path
+      required: true
+      description: The duty assignment whose draft segment is edited.
+      schema:
+        type: string
+        format: uuid
+    AssignmentId:
+      name: id
+      in: path
+      required: true
+      description: Duty assignment id. A malformed id answers 404.
+      schema:
+        type: string
+        format: uuid
+    TaskId:
+      name: id
+      in: path
+      required: true
+      description: The duty assignment id of the officer's own task. A malformed id answers 404 "Duty assignment not found." (app.js:466).
+      schema:
+        type: string
+        format: uuid
+    EmailImportId:
+      name: id
+      in: path
+      required: true
+      description: >-
+        Email import request id. A malformed id answers **400** "Invalid review reference.", not 404
+        (app.js:431, 440, 444).
+      schema:
+        type: string
+        format: uuid
+    DuplicateDutyId:
+      name: id
+      in: path
+      required: true
+      description: Duty assignment id. A malformed id answers 404 "Duty assignment not found." (app.js:448).
+      schema:
+        type: string
+        format: uuid
+    IntakeId:
+      name: id
+      in: path
+      required: true
+      description: Case email intake item id. A malformed id answers 404 "Intake item not found." (app.js:1064-1066).
+      schema:
+        type: string
+        format: uuid
+    RangeStart:
+      name: start
+      in: query
+      required: true
+      description: >-
+        Range start, a strict UTC instant `YYYY-MM-DDTHH:MM:SS(.sss)?Z` that must round-trip exactly
+        (server/src/duties.js:25-35). Otherwise 400 `invalid_duty` "Range start must be a valid UTC timestamp."
+      schema:
+        type: string
+        format: date-time
+        example: '2027-01-03T16:00:00.000Z'
+    RangeEnd:
+      name: end
+      in: query
+      required: true
+      description: >-
+        Range end, the same format as `start`, with `0 < end - start <= 62 days`. Otherwise 400 `invalid_duty`
+        "Range end must be a valid UTC timestamp." or "Select a calendar range of up to 62 days." (duties.js:37-43).
+      schema:
+        type: string
+        format: date-time
+        example: '2027-01-10T16:00:00.000Z'
+  schemas:
+    Error:
+      type: object
+      description: >-
+        Error body. `fail()` sends `message` only (app.js:24); a rule error adds `code` and its extra fields
+        (app.js:1081; server/src/teams.js:6-14).
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: A plain-language message for the person using the app.
+        code:
+          type: string
+          description: Machine-readable rule code, for example `invalid_duty` or `outlook_unverified`.
+        conflicts:
+          type: array
+          description: Booking conflicts (409 on bookings) or release travel conflicts (409 `release_travel_gap`).
+          items:
+            $ref: '#/components/schemas/Conflict'
+        suggestions:
+          type: array
+          description: Up to three alternative ISO start times for a 409 `proposal_conflict` draft edit (server/src/smartSchedule.js:301-312).
+          maxItems: 3
+          items:
+            type: string
+            format: date-time
+        fields:
+          type: array
+          description: The fields a task may not set (400 `task_field_not_allowed`, server/src/duties.js:129-137).
+          items:
+            type: string
+        taskIndex:
+          type: integer
+          minimum: 0
+          description: Zero-based index of the refused task when a batch of more than one task is refused (duties.js:159-167).
+        matches:
+          type: array
+          description: Potential related duties and requests (409 `duplicate_review_required`).
+          items:
+            $ref: '#/components/schemas/DuplicateMatch'
+        reviewToken:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: Server-computed SHA-256 review token to send back in `duplicateReview.reviewToken`.
+        ai:
+          type: array
+          description: AI duplicate comparisons, added only by `POST /planning/email-imports` (app.js:418-421).
+          items:
+            $ref: '#/components/schemas/DuplicateComparison'
+      example:
+        code: invalid_duty
+        message: Choose a duty category.
+    IdRevision:
+      type: object
+      required: [id, revision]
+      properties:
+        id:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          minimum: 1
+      example:
+        id: '00000000-0000-4000-8000-0000000000a1'
+        revision: 2
+    ClockPeriod:
+      type: object
+      description: A Singapore wall-clock period `HH:MM` to `HH:MM`.
+      required: [start, end]
+      properties:
+        start:
+          type: string
+          pattern: '^(?:[01]\d|2[0-3]):[0-5]\d$'
+        end:
+          type: string
+          pattern: '^(?:[01]\d|2[0-3]):[0-5]\d$'
+    PreferencesInput:
+      type: object
+      description: |-
+        The caller's recurring working pattern, validated by `preferencesInput` (`server/src/planningAvailability.js:17-55`).
+        Every error is 400 `invalid_schedule_preferences`. Preferences always belong to the caller: a body with an
+        `officerId` property is refused with 400 "Schedule preferences apply to your own account." (app.js:342). Any
+        other unknown field is dropped from what is stored.
+      required: [days, workStart, workEnd, maxMinutes]
+      not:
+        required: [officerId]
+      properties:
+        days:
+          type: array
+          description: ISO weekdays (1 = Monday ... 7 = Sunday). Duplicates are removed and the list is sorted.
+          minItems: 1
+          items:
+            type: integer
+            minimum: 1
+            maximum: 7
+        workStart:
+          type: string
+          pattern: '^(?:[01]\d|2[0-3]):[0-5]\d$'
+          description: Must be before `workEnd`.
+        workEnd:
+          type: string
+          pattern: '^(?:[01]\d|2[0-3]):[0-5]\d$'
+        lunchStart:
+          type: string
+          pattern: '^(?:(?:[01]\d|2[0-3]):[0-5]\d)?$'
+          default: ''
+          description: Both lunch fields empty means no lunch. Otherwise both are set, start before end, inside working hours.
+        lunchEnd:
+          type: string
+          pattern: '^(?:(?:[01]\d|2[0-3]):[0-5]\d)?$'
+          default: ''
+        lunchByDay:
+          type: object
+          description: >-
+            Per-weekday lunch overrides keyed by weekday number ('1' to '7'). Only working days are read. An override
+            equal to the default lunch is dropped, and `{ "start": "", "end": "" }` stores no override.
+          additionalProperties:
+            type: object
+            properties:
+              start:
+                type: string
+                pattern: '^(?:(?:[01]\d|2[0-3]):[0-5]\d)?$'
+              end:
+                type: string
+                pattern: '^(?:(?:[01]\d|2[0-3]):[0-5]\d)?$'
+          default: {}
+        focus:
+          type: array
+          description: Focus periods inside working hours that overlap neither each other nor lunch on any working day. Sorted by start.
+          default: []
+          items:
+            $ref: '#/components/schemas/ClockPeriod'
+        maxMinutes:
+          type: integer
+          minimum: 1
+          maximum: 1440
+          description: Daily workload limit in minutes.
+      example:
+        days: [1, 2, 3, 4, 5]
+        workStart: '08:30'
+        workEnd: '17:30'
+        lunchStart: '12:30'
+        lunchEnd: '13:30'
+        lunchByDay:
+          '5':
+            start: '13:00'
+            end: '14:00'
+        focus:
+          - start: '09:00'
+            end: '10:30'
+        maxMinutes: 480
+    Preferences:
+      type: object
+      description: >-
+        Stored, normalised preferences. When none are stored the defaults are returned: weekdays 1-5, 08:30-17:30,
+        lunch 12:30-13:30, no overrides, no focus periods and 480 minutes (server/src/planningAvailability.js:5-8).
+      required: [days, workStart, workEnd, lunchStart, lunchEnd, lunchByDay, focus, maxMinutes]
+      properties:
+        days:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+            maximum: 7
+        workStart:
+          type: string
+        workEnd:
+          type: string
+        lunchStart:
+          type: string
+        lunchEnd:
+          type: string
+        lunchByDay:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ClockPeriod'
+        focus:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClockPeriod'
+        maxMinutes:
+          type: integer
+      example:
+        days: [1, 2, 3, 4, 5]
+        workStart: '08:30'
+        workEnd: '17:30'
+        lunchStart: '12:30'
+        lunchEnd: '13:30'
+        lunchByDay: {}
+        focus: []
+        maxMinutes: 480
+    ExceptionInput:
+      type: object
+      description: |-
+        An unavailable period or temporary working hours, validated by `exceptionInput`
+        (`server/src/planningAvailability.js:85-104`). `startAt` and `endAt` are `planningInstant` values:
+        `YYYY-MM-DDTHH:MM:SS(.000)?Z` on a whole minute, not year 0000, otherwise 400 `invalid_planning_time` "Choose a
+        valid date and time to the nearest minute.". A bad kind, `endAt <= startAt`, a span over 366 days, or `hours`
+        that do not fit in one Singapore day give 400 `invalid_exception`.
+      required: [kind, startAt, endAt]
+      properties:
+        kind:
+          type: string
+          enum: [unavailable, hours]
+        startAt:
+          type: string
+          format: date-time
+        endAt:
+          type: string
+          format: date-time
+      example:
+        kind: unavailable
+        startAt: '2027-01-05T01:00:00.000Z'
+        endAt: '2027-01-05T04:00:00.000Z'
+    PlanningException:
+      type: object
+      required: [id, kind, date, start, end, revision]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum: [unavailable, hours]
+        date:
+          type: string
+          format: date
+          description: The Singapore date the exception starts on (`YYYY-MM-DD`, server/src/planningExceptions.js:3).
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+        revision:
+          type: integer
+          minimum: 1
+    DraftCreate:
+      type: object
+      description: >-
+        Generates a new proposal. `date` is a Singapore date; in `week` mode the Monday-to-Sunday week containing it
+        is planned (server/src/smartSchedule.js:16-24). A bad date or mode gives 400 `invalid_schedule_range`.
+      required: [date, mode]
+      properties:
+        date:
+          type: string
+          format: date
+          pattern: '^\d{4}-\d{2}-\d{2}$'
+        mode:
+          type: string
+          enum: [day, week]
+        previousDraftId:
+          type: string
+          format: uuid
+          nullable: true
+          default: null
+          description: >-
+            The open draft this request replaces, or null when the caller has none. Otherwise 400 "Provide a valid
+            previous draft ID." (app.js:381-383).
+        revision:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: The open draft's `revision`, treated as 1 when omitted (server/src/scheduleWorkflow.js:187-190).
+      example:
+        date: '2027-01-04'
+        mode: week
+        previousDraftId: null
+    DraftResolve:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [accept, discard]
+        revision:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: The draft's current `revision`, treated as 1 when omitted.
+      example:
+        action: accept
+        revision: 3
+    DraftEntryEdit:
+      type: object
+      required: [revision, startAt]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+          description: The draft's current `revision`. Otherwise 400 "Provide the current draft revision." (app.js:402).
+        startAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: >-
+            New segment start as a `planningInstant` (whole minute, UTC). `null` removes the segment from the draft.
+            A missing or invalid value gives 400 `invalid_planning_time` (app.js:404).
+        segmentIndex:
+          type: integer
+          minimum: 1
+          maximum: 1440
+          default: 1
+          description: Which segment of a split duty. Otherwise 400 "Choose a valid duty segment." (app.js:403).
+      example:
+        revision: 2
+        startAt: '2027-01-05T02:00:00.000Z'
+        segmentIndex: 1
+    DutyInput:
+      type: object
+      description: |-
+        A complete duty, validated by `dutyInput` (`server/src/duties.js:45-119`). Every error is **400 `invalid_duty`**,
+        checked in this order: officer, case, previous case, category, type, duration, location sharing, rebooking,
+        AI fixture, field visit and travel, factors, splitting, segment minimum, booked time, Outlook requirement,
+        appointment window, deadline and SLA, priority, focus, then the cross-field rules:
+        - the appointment window must fit the duration before the earlier of `deadline` and `slaDue`
+          ("The appointment window must fit the estimated duration before the deadline.", duties.js:94-96);
+        - a fixed booking must be at least `durationMinutes` long ("The booked time is shorter than the estimated
+          duration.", duties.js:97), stay inside the window (duties.js:98) and end by the deadline or SLA (duties.js:101);
+        - `title`, `description`, `location` and `remarks` are trimmed text with no NUL character (duties.js:17-23, 106-109).
+
+        Unknown fields are ignored. Strict UTC instants use `YYYY-MM-DDTHH:MM:SS(.sss)?Z` and must round-trip exactly
+        (duties.js:25-35).
+      required: [officerId, category, type, durationMinutes, title]
+      properties:
+        officerId:
+          type: string
+          format: uuid
+          description: The officer, an active member of a team the caller manages. "Choose an officer." (duties.js:53).
+        caseId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Optional linked case on the officer's team. "Choose a valid case." (duties.js:54).
+        previousCaseId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Optional optimistic check of the current case link. "Choose a valid previous case." (duties.js:55).
+        category:
+          type: string
+          enum: [Inspection, Resident Feedback, Cleaning, Horticulture, Contractor, Maintenance, Admin, Other]
+          description: '"Choose a duty category." (duties.js:5, 56).'
+        type:
+          type: string
+          enum: [flexible, fixed]
+          description: '"Choose Flexible or Fixed time." (duties.js:57).'
+        durationMinutes:
+          type: integer
+          minimum: 1
+          maximum: 1440
+          description: Estimated effort. "Estimated duration must be between 1 and 1440 minutes." (duties.js:58-60).
+        shareLocation:
+          type: boolean
+          default: false
+          description: Whether teammates who see the booking may also see its location (dutyStore.js:23).
+        approveRebooking:
+          type: boolean
+          default: false
+          description: Whether unfinished work can be rebooked.
+        aiFixture:
+          type: string
+          enum: [corridor, report, null]
+          nullable: true
+          default: null
+          description: >-
+            Approved synthetic AI example. When set, `title`, `description` and `category` must equal the fixture
+            exactly, otherwise "Use an unchanged synthetic example or clear the synthetic example designation."
+            (duties.js:63-66).
+        fieldVisit:
+          type: boolean
+          default: false
+        travelMinutes:
+          type: integer
+          minimum: 0
+          maximum: 1440
+          default: 0
+          description: >-
+            Travel buffer. Required, from 1 to 1440, for a field visit; must be 0 (the default) otherwise
+            (duties.js:67-70).
+        factors:
+          type: object
+          default: {}
+          description: >-
+            Priority factors as an object (not an array). Only the keys below are kept, each text of at most 500
+            characters; other keys are dropped (duties.js:71, 110).
+          properties:
+            service:
+              type: string
+              maxLength: 500
+              nullable: true
+            safety:
+              type: string
+              maxLength: 500
+              nullable: true
+            residents:
+              type: string
+              maxLength: 500
+              nullable: true
+            concern:
+              type: string
+              maxLength: 500
+              nullable: true
+        splittable:
+          type: boolean
+          default: false
+          description: Only a flexible duty that is not a field visit may be split (duties.js:73-75).
+        minSegmentMinutes:
+          type: integer
+          minimum: 1
+          maximum: 1440
+          nullable: true
+          default: null
+          description: >-
+            When `splittable`, an integer from 1 to `durationMinutes`; otherwise it must be null (duties.js:76-79).
+        startAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: >-
+            Fixed duties only, required, with `endAt` after it. A flexible duty with a booked time gives
+            "Flexible duties cannot have a booked time." (duties.js:80-83).
+        endAt:
+          type: string
+          format: date-time
+          nullable: true
+        requiresOutlook:
+          type: boolean
+          default: false
+          description: >-
+            Fixed duties only ("Outlook verification applies only to fixed appointments.", duties.js:84). Note that a
+            manager booking with `requiresOutlook: true` is always refused with 409 `outlook_unverified` (see the
+            booking operations).
+        windowStart:
+          type: string
+          format: date-time
+          nullable: true
+          description: Appointment window start. Both window ends or neither (duties.js:85-87).
+        windowEnd:
+          type: string
+          format: date-time
+          nullable: true
+        deadline:
+          type: string
+          format: date-time
+          nullable: true
+        slaDue:
+          type: string
+          format: date-time
+          nullable: true
+        priority:
+          type: string
+          enum: [Critical, High, Medium, Low, null]
+          nullable: true
+          default: null
+          description: Manual priority. "Choose a valid manual priority." (duties.js:91).
+        requiresFocus:
+          type: boolean
+          default: false
+        title:
+          type: string
+          minLength: 1
+          maxLength: 160
+        description:
+          type: string
+          maxLength: 4000
+          nullable: true
+        location:
+          type: string
+          maxLength: 250
+          nullable: true
+        remarks:
+          type: string
+          maxLength: 2000
+          nullable: true
+      example:
+        officerId: '00000000-0000-4000-8000-000000000001'
+        category: Inspection
+        type: flexible
+        durationMinutes: 90
+        title: TEST Demo Block A corridor inspection
+        description: TEST synthetic duty for documentation only.
+        location: Demo Block A, Level 2
+        factors:
+          service: TEST service impact note
+          safety: ''
+          residents: ''
+          concern: ''
+        priority: Medium
+        deadline: '2027-01-08T09:00:00.000Z'
+        requiresFocus: false
+        fieldVisit: true
+        travelMinutes: 15
+        splittable: false
+        minSegmentMinutes: null
+        shareLocation: false
+        approveRebooking: false
+        aiFixture: null
+        caseId: null
+    AssignmentChange:
+      description: |-
+        Body of `PATCH /planning/assignments/{id}`, read by `dutyChange` (`server/src/duties.js:186-191`). Either an
+        edit, which is DutyInput plus `revision`, `cancel` and `previousCaseId`, or a cancellation. When `cancel` is true
+        every other field is ignored.
+      oneOf:
+        - title: Edit
+          allOf:
+            - $ref: '#/components/schemas/DutyInput'
+            - type: object
+              required: [revision]
+              properties:
+                revision:
+                  type: integer
+                  minimum: 1
+                  maximum: 2147483646
+                  description: >-
+                    The current assignment revision. Otherwise 400 `invalid_duty` "Provide the current assignment
+                    revision." (duties.js:188).
+                cancel:
+                  type: boolean
+                  enum: [false]
+                  description: Omitted or false for an edit. Any non-boolean gives "Cancel must be true or false." (duties.js:189).
+                caseId:
+                  type: string
+                  format: uuid
+                  nullable: true
+                  description: Omitted keeps the link, null removes it, a UUID relinks.
+                previousCaseId:
+                  type: string
+                  format: uuid
+                  nullable: true
+                  description: >-
+                    Optional optimistic check against the current link; a mismatch gives 409 `duty_case_changed`
+                    (dutyStore.js:907-909).
+        - title: Cancel
+          type: object
+          required: [revision, cancel]
+          properties:
+            revision:
+              type: integer
+              minimum: 1
+              maximum: 2147483646
+            cancel:
+              type: boolean
+              enum: [true]
+      example:
+        revision: 4
+        cancel: true
+    OwnTask:
+      type: object
+      description: |-
+        One task an officer adds to their own plan (Phase 5A, A001). Only these fields are allowed; any other field gives
+        400 `task_field_not_allowed` with `fields` (`server/src/duties.js:125-137`). The server forces the officer to be
+        the caller, `type: flexible`, `factors: {}`, `slaDue: null`, `requiresOutlook: false`, `shareLocation: false`,
+        `approveRebooking: false` and `aiFixture: null`, then applies every DutyInput rule (duties.js:139-145).
+      required: [title, category, durationMinutes]
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 160
+        description:
+          type: string
+          maxLength: 4000
+          nullable: true
+        category:
+          type: string
+          enum: [Inspection, Resident Feedback, Cleaning, Horticulture, Contractor, Maintenance, Admin, Other]
+        durationMinutes:
+          type: integer
+          minimum: 1
+          maximum: 1440
+        priority:
+          type: string
+          enum: [Critical, High, Medium, Low, null]
+          nullable: true
+        deadline:
+          type: string
+          format: date-time
+          nullable: true
+        windowStart:
+          type: string
+          format: date-time
+          nullable: true
+        windowEnd:
+          type: string
+          format: date-time
+          nullable: true
+        requiresFocus:
+          type: boolean
+          default: false
+        splittable:
+          type: boolean
+          default: false
+        minSegmentMinutes:
+          type: integer
+          minimum: 1
+          maximum: 1440
+          nullable: true
+        fieldVisit:
+          type: boolean
+          default: false
+        travelMinutes:
+          type: integer
+          minimum: 0
+          maximum: 1440
+          description: 1 to 1440 for a field visit, otherwise 0.
+        location:
+          type: string
+          maxLength: 250
+          nullable: true
+        remarks:
+          type: string
+          maxLength: 2000
+          nullable: true
+    OwnTaskBatch:
+      type: object
+      description: >-
+        Body of `POST /planning/tasks` (`ownTaskBatch`, server/src/duties.js:153-171). Only `tasks` and `caseId` are
+        allowed at the top level. With more than one task, an error message is prefixed "Task N: " and `taskIndex` is
+        added. Either every task is saved or none is.
+      required: [tasks]
+      additionalProperties: false
+      properties:
+        tasks:
+          type: array
+          minItems: 1
+          maxItems: 10
+          description: '"Add 1 to 10 tasks at a time." (duties.js:127, 156).'
+          items:
+            $ref: '#/components/schemas/OwnTask'
+        caseId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Optional link to one of the caller's own open cases on their team, shared by every task.
+      example:
+        caseId: null
+        tasks:
+          - title: TEST Photograph Demo Block A lobby
+            category: Inspection
+            durationMinutes: 30
+            fieldVisit: true
+            travelMinutes: 10
+            location: Demo Block A, Level 1
+          - title: TEST Write Demo Block A summary
+            category: Admin
+            durationMinutes: 45
+            priority: Low
+    OwnTaskChange:
+      description: |-
+        Body of `PATCH /planning/tasks/{id}` (`ownTaskChange`, `server/src/duties.js:175-184`). An edit sends the whole
+        task with its revision; a deletion sends only `revision` and `cancel: true`, otherwise "Send only the revision to
+        delete a task.". `revision` must be an integer from 1 to 2147483646 ("Provide the current task revision.").
+      oneOf:
+        - title: Edit
+          type: object
+          required: [revision, title, category, durationMinutes]
+          additionalProperties: false
+          properties:
+            revision:
+              type: integer
+              minimum: 1
+              maximum: 2147483646
+            cancel:
+              type: boolean
+              enum: [false]
+            caseId:
+              type: string
+              format: uuid
+              nullable: true
+              description: Omitted keeps the link, null removes it, a UUID relinks.
+            title:
+              type: string
+              minLength: 1
+              maxLength: 160
+            description:
+              type: string
+              maxLength: 4000
+              nullable: true
+            category:
+              type: string
+              enum: [Inspection, Resident Feedback, Cleaning, Horticulture, Contractor, Maintenance, Admin, Other]
+            durationMinutes:
+              type: integer
+              minimum: 1
+              maximum: 1440
+            priority:
+              type: string
+              enum: [Critical, High, Medium, Low, null]
+              nullable: true
+            deadline:
+              type: string
+              format: date-time
+              nullable: true
+            windowStart:
+              type: string
+              format: date-time
+              nullable: true
+            windowEnd:
+              type: string
+              format: date-time
+              nullable: true
+            requiresFocus:
+              type: boolean
+            splittable:
+              type: boolean
+            minSegmentMinutes:
+              type: integer
+              minimum: 1
+              maximum: 1440
+              nullable: true
+            fieldVisit:
+              type: boolean
+            travelMinutes:
+              type: integer
+              minimum: 0
+              maximum: 1440
+            location:
+              type: string
+              maxLength: 250
+              nullable: true
+            remarks:
+              type: string
+              maxLength: 2000
+              nullable: true
+        - title: Delete
+          type: object
+          required: [revision, cancel]
+          additionalProperties: false
+          properties:
+            revision:
+              type: integer
+              minimum: 1
+              maximum: 2147483646
+            cancel:
+              type: boolean
+              enum: [true]
+      example:
+        revision: 1
+        cancel: true
+    ProgressInput:
+      type: object
+      description: Validated by `progressInput` (server/src/dutyProgress.js:56-64); errors are 400 `invalid_progress`.
+      required: [completedMinutes]
+      properties:
+        entryId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The accepted block. Null or omitted means the fixed booking itself. A non-UUID gives 404 (app.js:471-474).
+        completedMinutes:
+          type: integer
+          minimum: 0
+          maximum: 1440
+          description: Actual effort. "Enter the actual completed effort as whole minutes from 0 to 1440."
+        assignmentRevision:
+          type: integer
+          minimum: 1
+          description: >-
+            The assignment revision. Required in effect for fixed bookings; a mismatch gives 409 `assignment_changed`
+            (dutyProgress.js:85-87).
+      example:
+        entryId: '00000000-0000-4000-8000-0000000000e1'
+        completedMinutes: 60
+    ReleaseInput:
+      type: object
+      required: [entryId]
+      properties:
+        entryId:
+          type: string
+          format: uuid
+          description: The accepted block to return. A missing or non-UUID value gives 404 "This block was not found in your plan." (app.js:480-483).
+      example:
+        entryId: '00000000-0000-4000-8000-0000000000e1'
+    AiApprovalInput:
+      type: object
+      description: Otherwise 400 "Select the recommended changes to approve." (app.js:512-517).
+      required: [recommendationId, changes]
+      properties:
+        recommendationId:
+          type: string
+          format: uuid
+          description: The `recommendation.id` returned by `POST /planning/assignments/{id}/ai-review`.
+        changes:
+          type: array
+          minItems: 1
+          maxItems: 3
+          uniqueItems: true
+          items:
+            type: string
+            enum: [priority, focus, split]
+        minSegmentMinutes:
+          type: integer
+          description: >-
+            Segment minimum when enabling splitting; an invalid value gives 400 `invalid_ai_approval`
+            (dutyStore.js:537-539).
+      example:
+        recommendationId: '00000000-0000-4000-8000-0000000000c1'
+        changes: [priority, focus]
+    EmailSource:
+      type: object
+      description: >-
+        The Microsoft To Do task the request came from. The server checks it with Microsoft Graph using this delegated
+        token, which it does not store (server/src/emailPlanning.js:91-117). A bad reference gives 400 `invalid_source`
+        "A current Microsoft task reference is required.".
+      required: [graphToken, listId, taskId, version]
+      properties:
+        graphToken:
+          type: string
+          maxLength: 20000
+          description: Delegated Graph token with `User.Read` and `Tasks.Read`, acquired by the browser.
+        listId:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        taskId:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        version:
+          type: string
+          format: date-time
+          description: The task's `lastModifiedDateTime` as the browser saw it. A mismatch gives 409 `source_changed`.
+    EmailImportDuty:
+      type: object
+      description: |-
+        The officer-reviewed duty of an email import, validated by `reviewedEmailDuty` (`server/src/emailPlanning.js:119-125`)
+        and then by every DutyInput rule (400 `invalid_duty`). Email imports are standalone: a truthy `caseId`,
+        `aiFixture` or `slaDue` gives 400 `invalid_import` "Email imports are standalone duties with manually reviewed
+        scheduling details.". `officerId` may be omitted but, when present, must be the submitting officer, otherwise 403
+        `import_officer_mismatch`. The field-visit fixtures (handrail, handrail-followup, routine, leak) need
+        `fieldVisit`, a location and a travel buffer, otherwise 400 `invalid_import` (emailPlanning.js:77, 123).
+      required: [category, type, durationMinutes, title]
+      properties:
+        officerId:
+          type: string
+          format: uuid
+        category:
+          type: string
+          enum: [Inspection, Resident Feedback, Cleaning, Horticulture, Contractor, Maintenance, Admin, Other]
+        type:
+          type: string
+          enum: [flexible, fixed]
+        durationMinutes:
+          type: integer
+          minimum: 1
+          maximum: 1440
+        shareLocation:
+          type: boolean
+          default: false
+        approveRebooking:
+          type: boolean
+          default: false
+        fieldVisit:
+          type: boolean
+          default: false
+        travelMinutes:
+          type: integer
+          minimum: 0
+          maximum: 1440
+          default: 0
+        factors:
+          type: object
+          default: {}
+          properties:
+            service:
+              type: string
+              maxLength: 500
+              nullable: true
+            safety:
+              type: string
+              maxLength: 500
+              nullable: true
+            residents:
+              type: string
+              maxLength: 500
+              nullable: true
+            concern:
+              type: string
+              maxLength: 500
+              nullable: true
+        splittable:
+          type: boolean
+          default: false
+        minSegmentMinutes:
+          type: integer
+          minimum: 1
+          maximum: 1440
+          nullable: true
+        startAt:
+          type: string
+          format: date-time
+          nullable: true
+        endAt:
+          type: string
+          format: date-time
+          nullable: true
+        requiresOutlook:
+          type: boolean
+          default: false
+        windowStart:
+          type: string
+          format: date-time
+          nullable: true
+        windowEnd:
+          type: string
+          format: date-time
+          nullable: true
+        deadline:
+          type: string
+          format: date-time
+          nullable: true
+        priority:
+          type: string
+          enum: [Critical, High, Medium, Low, null]
+          nullable: true
+        requiresFocus:
+          type: boolean
+          default: false
+        title:
+          type: string
+          minLength: 1
+          maxLength: 160
+        description:
+          type: string
+          maxLength: 4000
+          nullable: true
+        location:
+          type: string
+          maxLength: 250
+          nullable: true
+        remarks:
+          type: string
+          maxLength: 2000
+          nullable: true
+    DuplicateReviewInput:
+      type: object
+      description: >-
+        Required when potential related duties exist. `reviewToken` must equal the current server token and the
+        trimmed `justification` must be 1-500 characters, otherwise 409 `duplicate_review_required`
+        (server/src/duplicateIssues.js:122-133).
+      required: [reviewToken, justification]
+      properties:
+        reviewToken:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        justification:
+          type: string
+          minLength: 1
+          maxLength: 500
+      example:
+        reviewToken: '0000000000000000000000000000000000000000000000000000000000000000'
+        justification: TEST The earlier request concerns a different level of Demo Block A.
+    EmailImportSubmit:
+      type: object
+      description: Body of `POST /planning/email-imports`.
+      required: [source, duty]
+      properties:
+        source:
+          $ref: '#/components/schemas/EmailSource'
+        duty:
+          $ref: '#/components/schemas/EmailImportDuty'
+        duplicateReview:
+          $ref: '#/components/schemas/DuplicateReviewInput'
+    EmailImportDecision:
+      description: >-
+        The manager-edited duty with an optional `duplicateReview`, sent flat at the top level. Used to re-check
+        duplicates, to approve and to reject as a duplicate. `POST .../duplicates` ignores `duplicateReview`.
+      allOf:
+        - $ref: '#/components/schemas/EmailImportDuty'
+        - type: object
+          properties:
+            duplicateReview:
+              $ref: '#/components/schemas/DuplicateReviewInput'
+    EmailRejection:
+      description: |-
+        Body of `POST /planning/email-imports/{id}/reject`, read by `managerRejection` (`server/src/emailPlanning.js:131-152`).
+        - **General rejection:** a `rejection` object of exactly `{ type: 'general', reason }`. Anything else inside it gives
+          400 `invalid_rejection` "Choose a valid rejection type.". `reason` is trimmed (CRLF becomes LF) and must be 1-500
+          characters with no control characters other than newline and tab, otherwise 400 `invalid_rejection_reason`.
+        - **Duplicate rejection:** no `rejection` key; the duty fields plus `duplicateReview`.
+      oneOf:
+        - title: General rejection
+          type: object
+          required: [rejection]
+          properties:
+            rejection:
+              type: object
+              required: [type, reason]
+              additionalProperties: false
+              properties:
+                type:
+                  type: string
+                  enum: [general]
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+        - title: Duplicate rejection
+          allOf:
+            - $ref: '#/components/schemas/EmailImportDecision'
+            - not:
+                required: [rejection]
+      example:
+        rejection:
+          type: general
+          reason: TEST Not an estate matter for Demo Block A.
+    EmailIntakeDelivery:
+      type: object
+      description: |-
+        One email delivered by the Power Automate flow (`server/src/emailIntake.js:83-104`). Only these fields are
+        allowed. Every validation error is 400 `invalid_email_intake` "Provide a valid <field>." (emailIntake.js:71).
+        `subject` and `bodyText` have control and bidirectional-override characters removed and are trimmed; `subject`
+        also has its whitespace collapsed. The extraction stored with the email is deterministic only (emailIntake.js:106-126).
+      required: [sourceMailbox, messageId, subject, bodyText, receivedAt]
+      additionalProperties: false
+      properties:
+        sourceMailbox:
+          type: string
+          format: email
+          maxLength: 254
+          description: Lowercased. Must be a configured intake mailbox, otherwise 403 `mailbox_not_allowed`.
+        messageId:
+          type: string
+          pattern: '^[\x21-\x7e]{1,1024}$'
+          description: Printable ASCII, 1-1024 characters. Repeats of the same mailbox and message id are de-duplicated.
+        subject:
+          type: string
+          maxLength: 512
+        bodyText:
+          type: string
+          maxLength: 16000
+        receivedAt:
+          type: string
+          format: date-time
+          description: ISO 8601 with `Z` or `+hh:mm`, optionally 1-7 fractional digits, a valid calendar date, not year 0000.
+        senderAddress:
+          type: string
+          format: email
+          nullable: true
+        conversationId:
+          type: string
+          pattern: '^[\x21-\x7e]{1,1024}$'
+          nullable: true
+      example:
+        sourceMailbox: intake@example.test
+        messageId: '<TEST-0001@example.test>'
+        subject: TEST Demo Block A corridor obstruction
+        bodyText: |-
+          Issue: TEST obstruction in the corridor.
+          Location: Demo Block A, Level 2.
+        receivedAt: '2027-01-04T01:00:00Z'
+        senderAddress: resident@example.test
+        conversationId: TEST-CONVERSATION-0001
+    EmailTaskReviewInput:
+      type: object
+      description: >-
+        Exactly one field, the SHA-256 digest of an approved synthetic email task, as listed by
+        `GET /task-intelligence/ai-fixtures` (server/src/emailTaskAi.js:44-48).
+      required: [digest]
+      additionalProperties: false
+      properties:
+        digest:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+      example:
+        digest: '0000000000000000000000000000000000000000000000000000000000000000'
+    Conflict:
+      type: object
+      description: >-
+        A commitment conflict. Booking refusals carry `{ code, message }` (server/src/planningBooking.js:11-12, 30-78);
+        calendar conflicts also carry `date`, `refs`, `officerId` and optional `action`, `actionRef` and `resolution`
+        (planningBooking.js:119-125). The shape of `release_travel_gap` conflicts is code-derived and not fully
+        catalogued, so other properties may appear.
+      required: [code, message]
+      additionalProperties: true
+      properties:
+        code:
+          type: string
+          description: >-
+            For bookings one of `non_working_day`, `outside_hours`, `unavailable`, `lunch`, `outlook_busy`,
+            `protected_overlap`, `travel_gap`, `travel_overlap` or `daily_limit`.
+        message:
+          type: string
+        date:
+          type: string
+          format: date
+        refs:
+          type: array
+          items: {}
+        action:
+          type: string
+        actionRef:
+          type: string
+        resolution:
+          type: string
+        officerId:
+          type: string
+          format: uuid
+    EffortBalance:
+      type: object
+      description: Effort balance of a duty (server/src/dutyProgress.js:39-50).
+      properties:
+        requiredMinutes:
+          type: integer
+        completedMinutes:
+          type: integer
+        remainingMinutes:
+          type: integer
+        futureMinutes:
+          type: integer
+        awaitingMinutes:
+          type: integer
+        unscheduledMinutes:
+          type: integer
+        recorded:
+          type: integer
+          description: Number of progress records.
+        carryOver:
+          type: boolean
+        reviewRequired:
+          type: boolean
+        status:
+          type: string
+          enum: [completed, review, in_progress, outstanding]
+    CalendarAssignment:
+      type: object
+      description: |-
+        One assignment on the calendar (`server/src/dutyStore.js:15-56, 648-658`). Fields other than id, officer, type,
+        times, title, category and status are null unless the caller has full details (the officer, or the team's
+        manager). `location` is also given when the booking shares its location.
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+          format: uuid
+        officerId:
+          type: string
+          format: uuid
+        officerName:
+          type: string
+        type:
+          type: string
+          enum: [flexible, fixed]
+        startAt:
+          type: string
+          format: date-time
+          nullable: true
+        endAt:
+          type: string
+          format: date-time
+          nullable: true
+        title:
+          type: string
+        category:
+          type: string
+        cancelledAt:
+          type: string
+          format: date-time
+          nullable: true
+        status:
+          type: string
+          enum: [cancelled, protected, scheduled, unscheduled, completed, review]
+          description: >-
+            `cancelled|protected|scheduled|unscheduled` from SQL; for flexible rows with full details it is recomputed as
+            `completed|review|unscheduled|scheduled` (dutyStore.js:19-22, 651-653).
+        location:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        deadline:
+          type: string
+          format: date-time
+          nullable: true
+        durationMinutes:
+          type: integer
+          nullable: true
+        shareLocation:
+          type: boolean
+          nullable: true
+        factors:
+          type: object
+          nullable: true
+          additionalProperties:
+            type: string
+        remarks:
+          type: string
+          nullable: true
+        windowStart:
+          type: string
+          format: date-time
+          nullable: true
+        windowEnd:
+          type: string
+          format: date-time
+          nullable: true
+        requiresOutlook:
+          type: boolean
+          nullable: true
+        slaDue:
+          type: string
+          format: date-time
+          nullable: true
+        priority:
+          type: string
+          enum: [Critical, High, Medium, Low, null]
+          nullable: true
+        requiresFocus:
+          type: boolean
+          nullable: true
+        fieldVisit:
+          type: boolean
+          nullable: true
+        travelMinutes:
+          type: integer
+          nullable: true
+        splittable:
+          type: boolean
+          nullable: true
+        minSegmentMinutes:
+          type: integer
+          nullable: true
+        aiFixture:
+          type: string
+          enum: [corridor, report, null]
+          nullable: true
+        linkedCase:
+          type: object
+          nullable: true
+          description: >-
+            Shown to the team's manager, or to a member for their own assignment when the case is theirs on the same
+            team (dutyStore.js:41-43).
+          properties:
+            id:
+              type: string
+              format: uuid
+            number:
+              type: string
+            title:
+              type: string
+            deadline:
+              type: string
+              format: date-time
+              nullable: true
+            stage:
+              type: string
+        progressRevision:
+          type: integer
+          nullable: true
+          description: Only for the officer, on their own fixed booking.
+        teamId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Only for the team's manager.
+        revision:
+          type: integer
+          nullable: true
+          description: Only for the team's manager.
+        canManage:
+          type: boolean
+        addedByOfficer:
+          type: boolean
+          nullable: true
+        ownTask:
+          type: string
+          enum: [own, changed, other_team, null]
+          nullable: true
+          description: For a task the viewer added to their own plan (dutyStore.js:620-629).
+        taskRevision:
+          type: integer
+          nullable: true
+          description: Set only while `ownTask` is `own`.
+        progress:
+          $ref: '#/components/schemas/EffortBalance'
+        progressHistory:
+          type: array
+          description: Recorded progress for the duty (full details only).
+          items:
+            type: object
+            additionalProperties: true
+        blockProgress:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: The progress record of this fixed booking, if any.
+    CalendarResponse:
+      type: object
+      description: Response of `GET /planning/calendar` (server/src/dutyStore.js:676-679).
+      required: [officers, assignments, fixedHistory, conflicts, accepted, recordedTravel, bookingTravel, exceptions, categories, priorityFactors]
+      properties:
+        officers:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+              teamId:
+                type: string
+                format: uuid
+                nullable: true
+                description: Filled in only for managers.
+        assignments:
+          type: array
+          items:
+            $ref: '#/components/schemas/CalendarAssignment'
+        fixedHistory:
+          type: array
+          description: The caller's recorded fixed-booking progress that no longer matches a current booking (dutyStore.js:638-647).
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              assignmentId:
+                type: string
+                format: uuid
+              title:
+                type: string
+              startAt:
+                type: string
+                format: date-time
+              endAt:
+                type: string
+                format: date-time
+              category:
+                type: string
+              status:
+                type: string
+                enum: [protected]
+              durationMinutes:
+                type: integer
+              blockProgress:
+                type: object
+                properties:
+                  completedMinutes:
+                    type: integer
+                  plannedMinutes:
+                    type: integer
+                  recordedAt:
+                    type: string
+                    format: date-time
+        conflicts:
+          type: array
+          items:
+            $ref: '#/components/schemas/Conflict'
+        accepted:
+          type: array
+          description: Accepted blocks, including recorded history (server/src/scheduleWorkflow.js:13-67). Code-derived shape.
+          items:
+            type: object
+            additionalProperties: true
+        recordedTravel:
+          type: array
+          description: Recorded travel legs (dutyStore.js:398-418). Code-derived shape.
+          items:
+            type: object
+            additionalProperties: true
+        bookingTravel:
+          type: array
+          description: Travel legs of bookings (dutyStore.js:398-418). Code-derived shape.
+          items:
+            type: object
+            additionalProperties: true
+        exceptions:
+          type: array
+          description: The caller's availability exceptions overlapping the range.
+          items:
+            $ref: '#/components/schemas/PlanningException'
+        categories:
+          type: array
+          items:
+            type: string
+        priorityFactors:
+          type: array
+          items:
+            type: object
+            properties:
+              key:
+                type: string
+                enum: [service, safety, residents, concern]
+              label:
+                type: string
+    EpochInterval:
+      type: object
+      description: An interval as **epoch milliseconds** (numbers), used only by `GET /planning/availability`.
+      required: [start, end]
+      additionalProperties: true
+      properties:
+        start:
+          type: integer
+          format: int64
+        end:
+          type: integer
+          format: int64
+        kind:
+          type: string
+          description: >-
+            For commitments one of `outlook`, `fixed`, `accepted`, `completed`, `travel` or `exception`; protected periods
+            on a day may also be `lunch`.
+        recorded:
+          type: boolean
+    AvailabilityDay:
+      type: object
+      description: One working Singapore day; non-working days are left out (server/src/planningAvailability.js:152-175).
+      properties:
+        date:
+          type: string
+          format: date
+        maxMinutes:
+          type: integer
+        working:
+          $ref: '#/components/schemas/EpochInterval'
+        temporary:
+          type: boolean
+          description: True when temporary working hours apply.
+        protected:
+          type: array
+          items:
+            $ref: '#/components/schemas/EpochInterval'
+        confirmedFree:
+          type: array
+          description: Free windows; empty unless Outlook is confirmed.
+          items:
+            $ref: '#/components/schemas/EpochInterval'
+        unverifiedWindows:
+          type: array
+          description: Free windows while Outlook is unknown.
+          items:
+            $ref: '#/components/schemas/EpochInterval'
+        focus:
+          type: array
+          items:
+            $ref: '#/components/schemas/EpochInterval'
+    WorkloadDay:
+      type: object
+      description: One day of the workload view (server/src/planningWorkload.js:74-94). Minutes are integers.
+      properties:
+        date:
+          type: string
+          format: date
+        recordedMinutes:
+          type: integer
+        travelMinutes:
+          type: integer
+        bookedMinutes:
+          type: integer
+        plannedMinutes:
+          type: integer
+        outlookMinutes:
+          type: integer
+        committedMinutes:
+          type: integer
+        recordedTravelMinutes:
+          type: integer
+        proposedMinutes:
+          type: integer
+          description: The open draft's blocks, counted as proposed and never as committed.
+        proposedTravelMinutes:
+          type: integer
+        actualMinutes:
+          type: integer
+        outlook:
+          type: string
+          enum: [confirmed, unknown]
+        working:
+          type: boolean
+        hours:
+          type: object
+          nullable: true
+          description: The day's working hours as ISO strings, or null on a non-working day.
+          properties:
+            startAt:
+              type: string
+              format: date-time
+            endAt:
+              type: string
+              format: date-time
+            temporary:
+              type: boolean
+        workingMinutes:
+          type: integer
+        unavailableMinutes:
+          type: integer
+        limitMinutes:
+          type: integer
+          nullable: true
+        remainingMinutes:
+          type: integer
+          nullable: true
+        excessMinutes:
+          type: integer
+        freeMinutes:
+          type: integer
+          nullable: true
+          description: Null when Outlook is not confirmed or the day is not a working day.
+    WorkloadPeriod:
+      type: object
+      description: Totals over the requested period (server/src/planningWorkload.js:100-114).
+      properties:
+        workingDays:
+          type: integer
+        limitMinutes:
+          type: integer
+        committedMinutes:
+          type: integer
+        proposedMinutes:
+          type: integer
+        remainingMinutes:
+          type: integer
+        excessMinutes:
+          type: integer
+        overLimit:
+          type: array
+          items:
+            type: object
+            properties:
+              date:
+                type: string
+                format: date
+              excessMinutes:
+                type: integer
+        freeMinutes:
+          type: integer
+          nullable: true
+          description: Null if any working day is unverified.
+        actualMinutes:
+          type: integer
+        outlook:
+          type: string
+          enum: [confirmed, unknown]
+    AvailabilityResponse:
+      type: object
+      description: |-
+        Result of `buildAvailability` (`server/src/planningAvailability.js:129-190`) plus `workload`
+        (`server/src/dutyStore.js:566-585`). **Intervals in `commitments`, `days`, `bookings` and `recordedWork` are epoch
+        milliseconds**, while every other route uses ISO strings. `workload.days[].hours` uses ISO strings.
+      properties:
+        timeZone:
+          type: string
+          enum: ['Asia/Singapore']
+        outlookStatus:
+          type: string
+          enum: [confirmed, unknown]
+        outlookIssue:
+          type: string
+          description: Present only when `outlookStatus` is `unknown` and the Outlook reader reported an issue (server/src/planningOutlook.js:5-18).
+          enum: [setup_required, credential_rejected, consent_required, sign_in_required, mailbox_unavailable, calendar_access_denied, incomplete, upstream_unavailable]
+        visits:
+          type: array
+          description: The period's field visits. Code-derived shape.
+          items:
+            type: object
+            additionalProperties: true
+        travel:
+          type: array
+          description: Travel legs, including kept recorded travel. Code-derived shape.
+          items:
+            type: object
+            additionalProperties: true
+        commitments:
+          type: array
+          items:
+            $ref: '#/components/schemas/EpochInterval'
+        days:
+          type: array
+          items:
+            $ref: '#/components/schemas/AvailabilityDay'
+        bookings:
+          type: array
+          description: Bookings and accepted blocks that start in the range (planningAvailability.js:178-182).
+          items:
+            type: object
+            properties:
+              start:
+                type: integer
+                format: int64
+              end:
+                type: integer
+                format: int64
+              kind:
+                type: string
+                enum: [fixed, accepted]
+              assignmentId:
+                type: string
+                format: uuid
+              entryId:
+                type: string
+                format: uuid
+                nullable: true
+              title:
+                type: string
+                nullable: true
+              fieldVisit:
+                type: boolean
+              recorded:
+                type: boolean
+        recordedWork:
+          type: array
+          items:
+            $ref: '#/components/schemas/EpochInterval'
+        maxMinutes:
+          type: integer
+        workload:
+          type: object
+          properties:
+            days:
+              type: array
+              items:
+                $ref: '#/components/schemas/WorkloadDay'
+            period:
+              $ref: '#/components/schemas/WorkloadPeriod'
+            outlookStatus:
+              type: string
+              enum: [confirmed, unknown]
+            proposal:
+              type: object
+              nullable: true
+              description: The open draft counted as proposed, or null.
+              properties:
+                draftId:
+                  type: string
+                  format: uuid
+                revision:
+                  type: integer
+                mode:
+                  type: string
+                  enum: [day, week]
+                date:
+                  type: string
+                  format: date
+    DraftEntry:
+      type: object
+      description: |-
+        One proposed block (`server/src/smartSchedule.js:87-96, 153-154, 199-203`; `server/src/scheduleWorkflow.js:81-82`).
+        Field-visit and split fields appear only where they apply.
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+          format: uuid
+        assignmentId:
+          type: string
+          format: uuid
+        title:
+          type: string
+        startAt:
+          type: string
+          format: date-time
+        endAt:
+          type: string
+          format: date-time
+        durationMinutes:
+          type: integer
+        factors:
+          type: object
+          additionalProperties: true
+        placement:
+          type: string
+        priority:
+          type: string
+          nullable: true
+        priorityReason:
+          type: string
+        deadline:
+          type: string
+          format: date-time
+          nullable: true
+        slaDue:
+          type: string
+          format: date-time
+          nullable: true
+        windowStart:
+          type: string
+          format: date-time
+          nullable: true
+        windowEnd:
+          type: string
+          format: date-time
+          nullable: true
+        carryOver:
+          type: boolean
+        fieldVisit:
+          type: boolean
+        travelMinutes:
+          type: integer
+        location:
+          type: string
+        assignmentRevision:
+          type: integer
+        segmentIndex:
+          type: integer
+        segmentCount:
+          type: integer
+        requiredMinutes:
+          type: integer
+        splitReason:
+          type: string
+        travel:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+    DraftSummary:
+      type: object
+      description: >-
+        Summary stored when the draft is generated or edited (server/src/smartSchedule.js:204-215). Nested `days`,
+        `period`, `warnings` and `conflicts` are code-derived and only partly catalogued.
+      additionalProperties: true
+      properties:
+        availableMinutes:
+          type: integer
+        scheduledMinutes:
+          type: integer
+        scheduledDuties:
+          type: integer
+        scheduledSegments:
+          type: integer
+        unscheduledMinutes:
+          type: integer
+        progress:
+          type: object
+          additionalProperties: true
+        incompleteDuties:
+          type: integer
+        remainingMinutes:
+          type: integer
+        protectedMinutes:
+          type: integer
+        travelMinutes:
+          type: integer
+        fixedTravel:
+          type: object
+          additionalProperties: true
+        outlookStatus:
+          type: string
+          enum: [confirmed, unknown]
+        warnings:
+          type: array
+          items: {}
+        conflicts:
+          type: array
+          items: {}
+        unscheduled:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              title:
+                type: string
+              unscheduledMinutes:
+                type: integer
+              incomplete:
+                type: boolean
+              deadlineRisk:
+                type: boolean
+              reason:
+                type: string
+        days:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        period:
+          type: object
+          additionalProperties: true
+    Draft:
+      type: object
+      description: The caller's open schedule draft (server/src/scheduleWorkflow.js:73-102). There is at most one per officer.
+      required: [id, date, mode, status, summary, revision, entries, omittedSegments]
+      properties:
+        id:
+          type: string
+          format: uuid
+        date:
+          type: string
+          format: date
+        mode:
+          type: string
+          enum: [day, week]
+        status:
+          type: string
+          enum: [draft]
+        summary:
+          $ref: '#/components/schemas/DraftSummary'
+        revision:
+          type: integer
+          minimum: 1
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/DraftEntry'
+        omittedSegments:
+          type: array
+          description: Segments removed from the draft by an edit with `startAt` null, in the same shape as `entries` (server/src/scheduleWorkflow.js:73-87).
+          items:
+            $ref: '#/components/schemas/DraftEntry'
+    AdviceResponse:
+      type: object
+      description: >-
+        Common AI advice envelope. `disabled` means no Groq key is configured and no call was made; `busy`, `timeout`
+        and `unavailable` map upstream failures (server/src/planningAdvisor.js:105-120). The HTTP status stays 200
+        except for the 403 `restricted` answer of `POST /task-intelligence/ai-review`.
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [available, disabled, restricted, invalid, busy, timeout, unavailable]
+    DutyRecommendation:
+      type: object
+      description: Advisory duty recommendation (server/src/planningAdvisor.js:7-31, 159-160). It never changes the duty by itself.
+      properties:
+        priority:
+          type: string
+          enum: [Critical, High, Medium, Low, unchanged]
+        factors:
+          type: array
+          items:
+            type: string
+            enum: [service, safety, residents, concern]
+        rationale:
+          type: string
+          enum: [service, safety, residents, concern, unclear]
+        risks:
+          type: array
+          items:
+            type: string
+            enum: [safety, service, residents, information_gap]
+        focus:
+          type: string
+          enum: [leave, suggest]
+        split:
+          type: string
+          enum: [leave, suggest]
+        missing:
+          type: array
+          items:
+            type: string
+            enum: [service, safety, residents, concern, deadline, sla]
+        uncertainty:
+          type: string
+          enum: [review, limited_information]
+        assignmentId:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+        id:
+          type: string
+          format: uuid
+          description: Random id to quote in `POST /planning/assignments/{id}/ai-approval`.
+    EmailTaskRecommendation:
+      type: object
+      description: >-
+        Advisory email task recommendation, validated on the server (server/src/emailTaskAi.js:50-96). Text must not
+        contain prompt-injection text, dates or "within N hours" phrases, and any "Block N" must be in the fixture's
+        location.
+      properties:
+        title:
+          type: string
+          maxLength: 160
+        category:
+          type: string
+          enum: [Inspection, Resident Feedback, Cleaning, Horticulture, Contractor, Maintenance, Admin, Other]
+        priority:
+          type: string
+          enum: [High, Medium, Low, unchanged]
+          description: Never `Critical`.
+        priorityExplanation:
+          type: string
+          maxLength: 300
+        effortMinutes:
+          type: integer
+          minimum: 1
+          maximum: 1440
+        effortScope:
+          type: string
+          enum: [initial inspection, initial assessment, administrative follow-up]
+        effortExplanation:
+          type: string
+          maxLength: 300
+        dutyType:
+          type: string
+          enum: [flexible]
+        requiresFocus:
+          type: boolean
+        steps:
+          type: array
+          minItems: 1
+          maxItems: 5
+          items:
+            type: string
+            maxLength: 200
+        missingInformation:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+            maxLength: 200
+        operationalConcerns:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+            maxLength: 200
+    PlanningAiFixture:
+      type: object
+      description: An approved synthetic AI example (server/src/planningAiFixtures.js:1-10).
+      properties:
+        id:
+          type: string
+          enum: [corridor, report]
+        title:
+          type: string
+        category:
+          type: string
+        description:
+          type: string
+      example:
+        id: corridor
+        title: TEST AI — Corridor obstruction
+        category: Inspection
+        description: TEST synthetic description.
+    EmailImportStatus:
+      type: object
+      description: The caller's own submission for a Microsoft To Do task (server/src/dutyStore.js:742-760).
+      properties:
+        id:
+          type: string
+          format: uuid
+        imported:
+          type: boolean
+        duplicateDecision:
+          type: string
+          enum: [continue_as_new, no_matches, null]
+          nullable: true
+        rejected:
+          type: boolean
+        rejectionType:
+          type: string
+          enum: [general, duplicate, null]
+          nullable: true
+        rejectionReason:
+          type: string
+          nullable: true
+        rejectedAt:
+          type: string
+          format: date-time
+          nullable: true
+        assignmentId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Only while the assignment is the caller's and not cancelled.
+        startAt:
+          type: string
+          format: date-time
+          nullable: true
+    EmailImportResult:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The email import request id.
+        assignmentId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Null until a manager approves the request.
+        rejected:
+          type: boolean
+        rejectionType:
+          type: string
+          enum: [general, duplicate]
+    EmailImportQueueItem:
+      type: object
+      description: A pending request in the manager's queue (server/src/dutyStore.js:802-816).
+      properties:
+        id:
+          type: string
+          format: uuid
+        reviewed:
+          type: object
+          additionalProperties: true
+          description: The full normalised duty the officer reviewed, including `officerId`.
+        facts:
+          type: object
+          additionalProperties: true
+          description: Facts of the approved synthetic source email, plus `fieldVisit`. Code-derived shape.
+        submittedAt:
+          type: string
+          format: date-time
+        duplicateReview:
+          type: object
+          additionalProperties: true
+          description: The officer's duplicate decision record. Code-derived shape.
+        officerName:
+          type: string
+    DuplicateMatch:
+      type: object
+      description: >-
+        A potential related duty (`kind: duty`) or pending request (`kind: request`). `description` and `facts` are
+        never returned (server/src/duplicateIssues.js:59-114).
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum: [duty, request]
+        title:
+          type: string
+        category:
+          type: string
+        officerName:
+          type: string
+          description: Duty matches only.
+        durationMinutes:
+          type: integer
+          nullable: true
+          description: Duty matches only; null when the caller may not see it.
+        location:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [cancelled, completed, protected, scheduled, unscheduled, pending review]
+        startAt:
+          type: string
+          format: date-time
+          nullable: true
+        endAt:
+          type: string
+          format: date-time
+          nullable: true
+        slots:
+          type: array
+          maxItems: 20
+          description: Duty matches only; active accepted blocks.
+          items:
+            type: object
+            properties:
+              startAt:
+                type: string
+                format: date-time
+              endAt:
+                type: string
+                format: date-time
+        reasons:
+          type: array
+          items:
+            type: string
+        historical:
+          type: boolean
+          description: True for cancelled or completed duties.
+    DuplicateComparison:
+      type: object
+      description: >-
+        Advisory Groq comparison of an approved synthetic fixture pair (server/src/planningAdvisor.js:123-137). It
+        never confirms a duplicate.
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The matched duty or request id.
+        status:
+          type: string
+          enum: [available, disabled, restricted, invalid, busy, timeout, unavailable]
+        recommendation:
+          type: object
+          properties:
+            assessment:
+              type: string
+              enum: [potentially related, different issues, insufficient evidence]
+    DuplicateReviewResult:
+      type: object
+      required: [matches, reviewToken, ai]
+      properties:
+        matches:
+          type: array
+          items:
+            $ref: '#/components/schemas/DuplicateMatch'
+        reviewToken:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        ai:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/DuplicateComparison'
+    DuplicateDutyDetail:
+      type: object
+      description: One duty as the caller may see it (server/src/duplicateIssues.js:59-93). `facts` is removed.
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum: [duty]
+        title:
+          type: string
+        category:
+          type: string
+        description:
+          type: string
+          nullable: true
+          description: Given to managers and the officer only.
+        officerName:
+          type: string
+        durationMinutes:
+          type: integer
+          nullable: true
+          description: Given to managers and the officer only.
+        location:
+          type: string
+          nullable: true
+          description: Given to managers, the officer, or when the location is shared.
+        status:
+          type: string
+          enum: [cancelled, completed, protected, scheduled, unscheduled]
+        startAt:
+          type: string
+          format: date-time
+          nullable: true
+        endAt:
+          type: string
+          format: date-time
+          nullable: true
+        slots:
+          type: array
+          items:
+            type: object
+            properties:
+              startAt:
+                type: string
+                format: date-time
+              endAt:
+                type: string
+                format: date-time
+    IntakeReceipt:
+      type: object
+      required: [id, status, duplicate]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [pending]
+        duplicate:
+          type: boolean
+          description: False for a new email (201), true for a repeat of the same mailbox and message id (200).
+      example:
+        id: '00000000-0000-4000-8000-0000000000f1'
+        status: pending
+        duplicate: false
+    IntakeSummary:
+      type: object
+      required: [id, subject, receivedAt, createdAt, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        teamId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Null when the mailbox has no team route; such items are visible only to configured triage managers.
+        subject:
+          type: string
+        receivedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [pending]
+    IntakeExtraction:
+      type: object
+      description: >-
+        Deterministic extraction stored with the email (server/src/emailIntake.js:106-126). No AI is used. Read from
+        the code; other properties may appear.
+      additionalProperties: true
+      properties:
+        method:
+          type: string
+          enum: [deterministic]
+        reported:
+          type: object
+          additionalProperties: true
+          properties:
+            subject:
+              type: string
+              nullable: true
+            issue:
+              type: string
+              nullable: true
+            location:
+              type: string
+              nullable: true
+            operationalConcerns:
+              type: array
+              items:
+                type: string
+        suggested:
+          type: object
+          additionalProperties: true
+          properties:
+            title:
+              type: string
+              nullable: true
+            category:
+              type: string
+              nullable: true
+            operationalConcerns:
+              type: array
+              items:
+                type: string
+        missingInformation:
+          type: array
+          items:
+            type: string
+            enum: [title, issue, location, category]
+    IntakeDetail:
+      description: An intake item with its body and extraction (server/src/emailIntake.js:174-188).
+      allOf:
+        - $ref: '#/components/schemas/IntakeSummary'
+        - type: object
+          properties:
+            sourceMailbox:
+              type: string
+              format: email
+            messageId:
+              type: string
+            bodyText:
+              type: string
+            senderAddress:
+              type: string
+              format: email
+              nullable: true
+            conversationId:
+              type: string
+              nullable: true
+            extraction:
+              $ref: '#/components/schemas/IntakeExtraction'
+  responses:
+    BadRequest:
+      description: >-
+        The request is invalid. Rule errors carry a `code`; checks in the route handler send only `message`. Malformed
+        JSON gives "The request body is not valid JSON." (app.js:1083).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: |-
+        - Missing or malformed bearer token: `auth_required` "Sign in to continue." (app.js:198-201).
+        - A token that fails verification: `token_invalid`, `token_expired`, `token_not_before`, `invalid_audience`,
+          `invalid_issuer` or `token_version_unsupported` (server/src/auth.js:139-231; app.js:206-224).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: auth_required
+            message: Sign in to continue.
+    Forbidden:
+      description: |-
+        - `tenant_not_allowed`: the Microsoft account or organisation is not authorised for SyncAI (server/src/auth.js:233-246).
+        - "Your account is waiting for approval." (no code): the account is pending or disabled (app.js:251).
+        - "You do not have access to this." (no code): the role may not use this route. **Admins always get this on
+          planning routes** (app.js:252).
+        - `planning_forbidden`: the store's own database re-check of an active member or manager, where the route uses it
+          (server/src/dutyStore.js:138-144, 588-589).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: You do not have access to this.
+    NotFound:
+      description: The resource does not exist or is outside the caller's scope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    MethodNotAllowed:
+      description: >-
+        Returned for any method a documented path does not list, never for a documented method:
+        `{ "message": "Method not allowed." }` with an `Allow` header (app.js:30-139, 1069-1075).
+      headers:
+        Allow:
+          description: The methods the path accepts, for example `GET, PUT`.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: A rule conflict or a stale revision.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PayloadTooLarge:
+      description: >-
+        The body is over the parser limit (100 kB, or 48 kB on email intake): "The request body is too large."
+        (app.js:190-193, 1084; server/src/emailIntake.js:208).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UnsupportedMediaType:
+      description: >-
+        A POST, PUT or PATCH body that is not `application/json`: "Send the request body as application/json."
+        (app.js:183-189).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooManyRequests:
+      description: >-
+        The global per-IP limit (by default 300 requests per 15 minutes, in-memory per process): "Too many requests.
+        Wait a few minutes and try again." (app.js:146, 170-179).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    AiRateLimited:
+      description: |-
+        - The AI limiter, **one shared counter per user across `POST /planning/drafts/{id}/ai-review`,
+          `POST /planning/assignments/{id}/ai-review` and `POST /task-intelligence/ai-review`**, 12 requests per 10
+          minutes: `{ "status": "busy", "message": "AI review is busy. The schedule remains available." }`
+          (app.js:149-153). It runs after sign-in and role checks, so refused requests do not count.
+        - Or the global per-IP limit (see TooManyRequests).
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [message]
+            properties:
+              status:
+                type: string
+                enum: [busy]
+              message:
+                type: string
+    ServiceUnavailable:
+      description: |-
+        - `auth_service_unavailable`: Microsoft sign-in verification is unreachable (server/src/auth.js:123-137).
+        - `database_unavailable`: the user record could not be read because PostgreSQL is unavailable (app.js:195, 228-241).
+        - On `/planning/*` only: `planning_schema_unavailable` (PostgreSQL `42P01` or `42703`) or
+          `planning_database_unavailable` (connection errors) (app.js:1091-1102).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    EmailImportUnavailable:
+      description: |-
+        The ServiceUnavailable cases, plus any other unexpected error under `/planning/email-imports*`: "Email duty import
+        is temporarily unavailable. Retry shortly." (app.js:1103-1106). These routes never answer 500.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    IntakeUnavailable:
+      description: |-
+        - "Email intake is not enabled." when no intake secret is configured (app.js:1055-1058).
+        - "Email intake is temporarily unavailable. Retry shortly." for any unexpected error (app.js:1085-1090).
+        - `auth_service_unavailable` or `database_unavailable` during sign-in.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalError:
+      description: 'An unexpected error: "Something went wrong on our side." (app.js:1107-1108).'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+paths:
+  /planning/calendar:
+    get:
+      tags: [Calendar]
+      operationId: getPlanningCalendar
+      summary: Read My Plan or the Team Calendar for a date range
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:333`); admins are refused. The store re-checks the role
+        in the database and answers 403 `planning_forbidden` "You do not have access to this." (`server/src/dutyStore.js:588-589`).
+
+        **Team scope:**
+        - `officers`: the caller plus active members who share a team where the caller holds a membership of their own
+          role kind; `teamId` is filled in only for managers (dutyStore.js:591-601).
+        - `assignments`: the caller's own plus those on the caller's teams whose officer is still an active member there
+          (dutyStore.js:609-615, 630). Full details go only to the officer or the team's manager (dutyStore.js:616-619).
+          Others see a fixed booking's id, officer, type, times, title, category and status, plus `location` when shared
+          (dutyStore.js:16-23). Flexible and cancelled duties appear only with full details (dutyStore.js:631, 634).
+        - Fixed bookings are filtered by overlap with the range; flexible duties are not (dutyStore.js:633-634).
+        - `revision` and `teamId` are set, and `canManage` is true, only for the team's manager (dutyStore.js:47-49).
+          `progressRevision` goes only to the officer on their own fixed booking, and `taskRevision` only while `ownTask`
+          is `own` (dutyStore.js:46, 54-55).
+        - `conflicts` cover the caller's own commitments from now to their last commitment, and for a manager the
+          bookings they manage in the range, worded for the manager (dutyStore.js:662-674).
+
+        **Rules:** `start` and `end` are strict UTC instants, at most 62 days apart (server/src/duties.js:37-43). The read
+        runs in a `REPEATABLE READ READ ONLY` transaction with no side effects (dutyStore.js:680). Outlook is not read.
+      parameters:
+        - $ref: '#/components/parameters/RangeStart'
+        - $ref: '#/components/parameters/RangeEnd'
+      x-syncai-endpoint: E01
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B011, B012, B013, B014, B016, B019]
+      responses:
+        '200':
+          description: The calendar for the range.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarResponse'
+        '400':
+          description: '`invalid_duty`: a bad range start, range end, or a range over 62 days.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: invalid_duty
+                message: Select a calendar range of up to 62 days.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/preferences:
+    get:
+      tags: [Preferences]
+      operationId: getSchedulePreferences
+      summary: Read the caller's schedule preferences
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:337`), plus the store's `activePlanner` check
+        (`server/src/dutyStore.js:549-554`). **Scope:** always the caller's own preferences. Returns the stored object or
+        the defaults (`server/src/planningAvailability.js:5-8`). Read-only (`REPEATABLE READ READ ONLY`, dutyStore.js:553).
+      x-syncai-endpoint: E02
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B017, B020]
+      responses:
+        '200':
+          description: The caller's preferences.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Preferences'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    put:
+      tags: [Preferences]
+      operationId: saveSchedulePreferences
+      summary: Save the caller's schedule preferences
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:341-344`), plus `activePlanner` with `FOR SHARE` and the
+        per-officer advisory lock (`server/src/dutyStore.js:555-565`).
+
+        **Rules:** preferences always belong to the caller, so a body with `officerId` is refused with 400 "Schedule
+        preferences apply to your own account." (app.js:342). The body is validated by `preferencesInput`
+        (`server/src/planningAvailability.js:17-55`), and errors are 400 `invalid_schedule_preferences`. Saving upserts
+        `schedule_preferences`; any open draft becomes stale through its inputs hash, so it must be regenerated.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PreferencesInput'
+      x-syncai-endpoint: E03
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B017, B020]
+      responses:
+        '200':
+          description: The normalised preferences as stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Preferences'
+        '400':
+          description: >-
+            "Schedule preferences apply to your own account." (no code), `invalid_schedule_preferences` (for example
+            "Focus periods must be separate from each other."), or malformed JSON.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/exceptions:
+    get:
+      tags: [Availability Exceptions]
+      operationId: listAvailabilityExceptions
+      summary: List all of the caller's availability exceptions
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:346-348`), plus `activePlanner`
+        (`server/src/planningExceptions.js:16-21`). **Scope:** the caller's own exceptions only. **All** of them are
+        returned, with no date-range filter, ordered by start and id (planningExceptions.js:5-12, 19). Read-only.
+      x-syncai-endpoint: E04
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B013, B020]
+      responses:
+        '200':
+          description: The caller's exceptions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [exceptions]
+                properties:
+                  exceptions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PlanningException'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      tags: [Availability Exceptions]
+      operationId: createAvailabilityException
+      summary: Add an unavailable period or temporary working hours
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:350-352`), plus `activePlanner` with `FOR SHARE` and the
+        per-officer advisory lock (`server/src/planningExceptions.js:22-49`). **Scope:** always the caller's own.
+
+        **Rules:** validated by `exceptionInput` (`server/src/planningAvailability.js:95-104`). Only one `hours` exception
+        may exist per officer and Singapore date: otherwise 409 `hours_already_set`, also enforced by a unique index
+        (`server/src/dutySchema.js:103`). The insert makes any open draft stale.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExceptionInput'
+      x-syncai-endpoint: E05
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B013, B020]
+      responses:
+        '201':
+          description: The new exception, with revision 1.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanningException'
+        '400':
+          description: '`invalid_planning_time`, `invalid_exception`, or malformed JSON.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: '`hours_already_set` "Temporary working hours already exist for this date. Edit that exception instead."'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/exceptions/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ExceptionId'
+      - $ref: '#/components/parameters/ExceptionRevision'
+    patch:
+      tags: [Availability Exceptions]
+      operationId: updateAvailabilityException
+      summary: Change one of the caller's availability exceptions
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:354-364`), plus `activePlanner` with `FOR SHARE` and the
+        per-officer advisory lock. **Scope:** only the caller's own exceptions; any other id is 404 `exception_not_found`
+        (`server/src/planningExceptions.js:27-28`).
+
+        **Rules:** the `revision` query parameter must match, otherwise 409 `exception_changed` (planningExceptions.js:29).
+        The body is validated before the exception is looked up (app.js:363). The `hours_already_set` check excludes this
+        exception itself. The response is the updated row with `revision + 1`. The update makes any open draft stale.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExceptionInput'
+      x-syncai-endpoint: E06
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B013, B020]
+      responses:
+        '200':
+          description: The updated exception.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanningException'
+        '400':
+          description: >-
+            "Provide the current exception revision." (no code), `invalid_planning_time`, `invalid_exception`, or
+            malformed JSON.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '"Availability exception not found." for a malformed id (no code) or `exception_not_found`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`exception_changed` "This exception changed. Reopen availability exceptions and try again." or `hours_already_set`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Availability Exceptions]
+      operationId: deleteAvailabilityException
+      summary: Delete one of the caller's availability exceptions
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:366-369`), plus `activePlanner` with `FOR SHARE` and the
+        per-officer advisory lock. **Scope:** only the caller's own exceptions. Same id and `revision` checks as the PATCH,
+        with the same 404 `exception_not_found` and 409 `exception_changed` (`server/src/planningExceptions.js:27-34`).
+        No body is needed. Deleting makes any open draft stale.
+      x-syncai-endpoint: E07
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B013, B020]
+      responses:
+        '204':
+          description: Deleted. No body.
+        '400':
+          description: '"Provide the current exception revision." (no code).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '"Availability exception not found." for a malformed id (no code) or `exception_not_found`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`exception_changed`: the revision is not current.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/availability:
+    get:
+      tags: [Availability]
+      operationId: getPlanningAvailability
+      summary: Read the caller's working windows, commitments and workload
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:371-373`), plus `activePlanner`
+        (`server/src/dutyStore.js:566-585`). **Scope:** the caller's own availability only.
+
+        **Time format:** the availability intervals (`commitments`, `days`, `bookings`, `recordedWork`) are **epoch
+        milliseconds** (numbers) (`server/src/planningAvailability.js:60-63`), while the other routes use ISO strings.
+
+        **Rules:** `start` and `end` as for the calendar (at most 62 days). Outlook is read on behalf of the caller with
+        their own sign-in, up to two reads per request (the range, and the whole Singapore days it touches when that
+        differs; dutyStore.js:571, 577-578). If Outlook fails, `outlookStatus` is `unknown` with `outlookIssue` and the
+        request still succeeds. The open draft's blocks are counted as proposed, never as committed (dutyStore.js:579-581).
+        Read-only (`REPEATABLE READ READ ONLY`, dutyStore.js:584).
+      parameters:
+        - $ref: '#/components/parameters/RangeStart'
+        - $ref: '#/components/parameters/RangeEnd'
+      x-syncai-endpoint: E08
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B012, B013, B014]
+      responses:
+        '200':
+          description: Availability and workload for the range.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AvailabilityResponse'
+        '400':
+          description: '`invalid_duty`: a bad range start, range end, or a range over 62 days.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/drafts:
+    get:
+      tags: [Drafts]
+      operationId: getActiveDraft
+      summary: Read the caller's open schedule draft
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:375-377`), plus `activePlanner`
+        (`server/src/scheduleWorkflow.js:175-182`). **Scope:** only the caller's own open draft; there is at most one per
+        officer, enforced by a unique index (`server/src/dutySchema.js:90`). `draft` is null when there is none. Read-only.
+      x-syncai-endpoint: E09
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B011, B012]
+      responses:
+        '200':
+          description: The open draft, or null.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [draft]
+                properties:
+                  draft:
+                    description: The open draft, or null when there is none.
+                    anyOf:
+                      - $ref: '#/components/schemas/Draft'
+                      - type: object
+                        nullable: true
+                        enum: [null]
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      tags: [Drafts]
+      operationId: generateDraft
+      summary: Generate a daily or weekly schedule proposal
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:379-387`), plus `activePlanner` with `FOR SHARE` and the
+        per-officer advisory lock (`server/src/scheduleWorkflow.js:166-172, 184-201`). **Scope:** the caller's own plan.
+
+        **Rules:**
+        - Validation order: `previousDraftId`, then `revision`, then the date and mode (400 `invalid_schedule_range`),
+          then 400 `past_schedule` "Choose today or a future planning period." (scheduleWorkflow.js:186).
+        - 409 `draft_changed` when the open draft is not `previousDraftId` or its revision is not `revision` (default 1)
+          (scheduleWorkflow.js:187-190).
+        - The snapshot holds preferences, fixed commitments, accepted entries, recorded blocks, visits, exceptions and
+          Outlook. The tasks are the caller's non-cancelled flexible assignments with unscheduled minutes, ordered by the
+          earliest deadline or SLA, then manual priority, then id (scheduleWorkflow.js:119-155; smartSchedule.js:79-85).
+        - Writes: discards any open draft, inserts the new draft with its inputs hash and summary, and inserts inactive
+          `schedule_entries` (scheduleWorkflow.js:193-198).
+        - Outlook is read on behalf of the caller. If it is unknown the draft is **still created** but has no blocks;
+          the warnings carry the Outlook message and each unscheduled reason reads "Outlook availability is unverified."
+          (smartSchedule.js:166, 183).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DraftCreate'
+      x-syncai-endpoint: E10
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B011, B012, B013, B014, B015, B016, B017, B018, B019]
+      responses:
+        '201':
+          description: The new draft.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [draft]
+                properties:
+                  draft:
+                    $ref: '#/components/schemas/Draft'
+        '400':
+          description: >-
+            "Provide a valid previous draft ID." or "Provide the current draft revision." (no code),
+            `invalid_schedule_range`, `past_schedule`, or malformed JSON.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: '`draft_changed` "Your active draft changed in another session. Reopen My Plan before generating again."'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/drafts/{id}:
+    parameters:
+      - $ref: '#/components/parameters/DraftId'
+    patch:
+      tags: [Drafts]
+      operationId: resolveDraft
+      summary: Accept or discard the caller's open draft
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:389-396`), plus `activePlanner` with `FOR SHARE` and the
+        per-officer advisory lock (`server/src/scheduleWorkflow.js:229-255`). **Scope:** only the caller's own open draft;
+        a malformed id gives 404 "Schedule draft not found." (app.js:390).
+
+        **Rules:**
+        - Opening the draft: 404 `draft_not_found`, 409 `draft_resolved`, or 409 `draft_changed` when `revision` (default 1)
+          is not current (scheduleWorkflow.js:157-164).
+        - **Accept only:** a fresh snapshot is taken, including Outlook, then 409 `outlook_unverified`, 409 `stale_schedule`
+          (inputs changed, or `proposalFits` re-validation fails), 409 `incomplete_schedule` or 409 `empty_schedule`
+          (scheduleWorkflow.js:234-248; smartSchedule.js:221-272).
+        - Writes: on accept, activates the non-omitted entries; in both cases sets the draft's status and `resolved_at`
+          (scheduleWorkflow.js:249-252). Discard reads nothing external.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DraftResolve'
+      x-syncai-endpoint: E11
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B011, B012, B014]
+      responses:
+        '200':
+          description: The draft's outcome.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum: [accepted, discarded]
+        '400':
+          description: >-
+            "Choose whether to accept or discard the draft." or "Provide the current draft revision." (no code), or
+            malformed JSON.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '"Schedule draft not found." for a malformed id (no code) or `draft_not_found`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: >-
+            `draft_resolved`, `draft_changed`, `outlook_unverified`, `stale_schedule`, `incomplete_schedule` or
+            `empty_schedule`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: stale_schedule
+                message: Duty progress, tasks, preferences, commitments or time have changed. Regenerate before accepting.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/drafts/{id}/entries/{assignmentId}:
+    parameters:
+      - $ref: '#/components/parameters/DraftId'
+      - $ref: '#/components/parameters/DraftEntryAssignmentId'
+    put:
+      tags: [Drafts]
+      operationId: editDraftEntry
+      summary: Move or remove one segment in the caller's open draft
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:398-406`), plus `activePlanner` with `FOR SHARE` and the
+        per-officer advisory lock (`server/src/scheduleWorkflow.js:203-227`; `server/src/smartSchedule.js:274-314`).
+        **Scope:** only the caller's own open draft; a malformed id gives 404 "Draft or duty not found." (app.js:400).
+
+        **Rules:**
+        - The `openDraft` errors (404 `draft_not_found`, 409 `draft_resolved`, 409 `draft_changed`).
+        - 409 `outlook_unverified`, **even when removing** a segment (scheduleWorkflow.js:207-210), and 409
+          `stale_schedule` when the inputs changed (scheduleWorkflow.js:211).
+        - 404 `proposal_duty_not_found` or `proposal_segment_not_found` (smartSchedule.js:276-281).
+        - 409 `proposal_conflict` with up to three `suggestions`, for example "This slot overlaps another scheduled duty."
+          or "This change exceeds the daily workload limit." (smartSchedule.js:227-256, 301-312; planningTravel.js:5, 88).
+        - Writes: upserts the entry (or marks it omitted when `startAt` is null) and bumps the draft's revision
+          (scheduleWorkflow.js:217-224).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DraftEntryEdit'
+      x-syncai-endpoint: E12
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B011, B012, B013, B016, B018]
+      responses:
+        '200':
+          description: The draft with its new revision.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [draft]
+                properties:
+                  draft:
+                    $ref: '#/components/schemas/Draft'
+        '400':
+          description: >-
+            "Provide the current draft revision." or "Choose a valid duty segment." (no code), `invalid_planning_time`,
+            or malformed JSON.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: >-
+            "Draft or duty not found." for a malformed id (no code), `draft_not_found`, `proposal_duty_not_found` or
+            `proposal_segment_not_found`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: >-
+            `draft_resolved`, `draft_changed`, `outlook_unverified`, `stale_schedule`, or `proposal_conflict` with
+            `suggestions`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: proposal_conflict
+                message: This slot overlaps another scheduled duty.
+                suggestions: ['2027-01-05T03:00:00.000Z', '2027-01-05T06:30:00.000Z']
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/drafts/{id}/ai-review:
+    parameters:
+      - $ref: '#/components/parameters/DraftId'
+    post:
+      tags: [Planning AI]
+      operationId: reviewDraftWithAi
+      summary: Ask the AI to highlight signals in the caller's open draft
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:524-529`), then the shared AI limiter (12 per 10 minutes
+        per user, shared with the other two AI review routes), then `activePlanner` through `activeDraft`
+        (`server/src/dutyStore.js:505-516`). **Scope:** only the caller's own open draft.
+
+        **Rules:**
+        - A malformed id gives 404 "Schedule draft not found."; a different open draft gives 404 `draft_not_found`.
+        - `revision` in the body must equal the draft's revision exactly, otherwise 409 "The draft changed. Reopen it before
+          requesting AI review." with no code (app.js:527). In effect `revision` is required.
+        - Only the caller's non-cancelled duties with an approved `ai_fixture` are eligible; with none, the answer is
+          `restricted` (server/src/planningAdvisor.js:173-175).
+        - Groq receives at most 8 `{ dutyId: 'duty-N', signals }` rows and nothing else: no titles, descriptions or times
+          (planningAdvisor.js:15, 74-89). Results are cached in process by draft, revision and duty set. No database writes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision]
+              properties:
+                revision:
+                  type: integer
+                  minimum: 1
+            example:
+              revision: 2
+      x-syncai-endpoint: E13
+      x-syncai-status: implemented-synthetic-pilot-only
+      x-syncai-requirements: [Phase2D]
+      responses:
+        '200':
+          description: >-
+            Advice. With `status: available`, `highlights` holds at most four `{ assignmentId, signal }` pairs
+            (planningAdvisor.js:183-193).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/AdviceResponse'
+                  - type: object
+                    properties:
+                      highlights:
+                        type: array
+                        maxItems: 4
+                        items:
+                          type: object
+                          properties:
+                            assignmentId:
+                              type: string
+                              format: uuid
+                            signal:
+                              type: string
+                              enum: [priority, slot, split, travel, carry_over, unscheduled, deadline_risk]
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '"Schedule draft not found." for a malformed id (no code) or `draft_not_found`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '"The draft changed. Reopen it before requesting AI review." (no code).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/AiRateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/ai/fixtures:
+    get:
+      tags: [Planning AI]
+      operationId: listPlanningAiFixtures
+      summary: List the approved synthetic AI duty examples
+      description: |-
+        **Roles:** active `manager` only (`server/src/app.js:487-489`). Returns the two server-owned synthetic fixtures,
+        `corridor` and `report`, that a manager may load into Assign Duty (`server/src/planningAiFixtures.js:1-10`). No
+        database access and no external calls.
+      x-syncai-endpoint: E14
+      x-syncai-status: implemented-synthetic-pilot-only
+      x-syncai-requirements: [Phase2D]
+      responses:
+        '200':
+          description: The fixtures.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [fixtures]
+                properties:
+                  fixtures:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PlanningAiFixture'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/assignments:
+    post:
+      tags: [Assignments]
+      operationId: createAssignment
+      summary: Assign a duty to an officer on a team the caller manages
+      description: |-
+        **Roles:** active `manager` only (`server/src/app.js:451-453`).
+
+        **Team scope:** `authorisedTeam` requires the caller to be an active manager with a manager membership and the
+        officer to be an active member with a member membership **in the same team**, taken `FOR SHARE`; otherwise 403
+        `officer_out_of_scope` "Choose an active officer on a team you manage." (`server/src/dutyStore.js:62-79, 212`). A
+        linked case must be on that team and still active: 404 `duty_case_unavailable`, or 409 `duty_case_archived`,
+        `duty_case_cancelled` (a cancellation time or the cancelled stage) or `duty_case_closed` (dutyStore.js:81-86,
+        996-1007).
+
+        **Rules:**
+        - The body is a full DutyInput; every validation error is 400 `invalid_duty` (`server/src/duties.js:45-119`).
+        - Fixed bookings are checked against the officer's commitments under the advisory lock (dutyStore.js:214, 285-302).
+          A conflict gives 409 with the first conflict's code, every message joined, and `conflicts`
+          (`server/src/planningBooking.js:11-12, 30-78, 217`).
+        - **Outlook policy:** a fixed booking with `requiresOutlook: true` is always refused with 409 `outlook_unverified`,
+          because the booking check reads Outlook without the officer's sign-in, so its status is always `unknown`
+          (dutyStore.js:298; `server/src/planningOutlook.js:44`; planningBooking.js:218-220). This is the documented
+          policy (no cross-mailbox checks, tracker Q2), not a defect.
+        - Writes: a `duties` row, a `duty_assignments` row and a `created` history row; the officer's open draft becomes
+          stale (dutyStore.js:221-230). No external calls.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DutyInput'
+      x-syncai-endpoint: E15
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B014, B015, B016, B017, B018]
+      responses:
+        '201':
+          description: The new assignment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdRevision'
+        '400':
+          description: '`invalid_duty`, or malformed JSON.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The Forbidden cases, or `officer_out_of_scope`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '`duty_case_unavailable` "Choose a case from the assigned officer’s team."'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: >-
+            `duty_case_archived`, `duty_case_cancelled` or `duty_case_closed`; a booking conflict (`non_working_day`,
+            `outside_hours`, `unavailable`, `lunch`,
+            `outlook_busy`, `protected_overlap`, `travel_gap`, `travel_overlap` or `daily_limit`) with `conflicts`; or
+            `outlook_unverified`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/assignments/{id}:
+    parameters:
+      - $ref: '#/components/parameters/AssignmentId'
+    patch:
+      tags: [Assignments]
+      operationId: updateAssignment
+      summary: Edit, reassign or cancel a duty on a team the caller manages
+      description: |-
+        **Roles:** active `manager` only (`server/src/app.js:455-458`); a malformed id gives 404 "Duty assignment not found.".
+
+        **Team scope:** the assignment is found through the caller's manager membership on its team, otherwise 404
+        `assignment_not_found` (`server/src/dutyStore.js:878-892`). A new officer must be an active member of the **same**
+        team, otherwise 403 `officer_out_of_scope`; there is no cross-team reassignment (dutyStore.js:896-898).
+
+        **Rules (in order):**
+        - Advisory locks on the old and new officer, then the row `FOR UPDATE`; 409 `assignment_changed` when the revision
+          differs, the assignment is cancelled or the officer changed (dutyStore.js:884-895).
+        - 409 `duty_case_changed` when `previousCaseId` is stale; a relink runs the same 404/409 case checks as creation
+          (dutyStore.js:907-913). A change of only the case link on a duty with recorded progress returns `{ id, revision }`
+          with no revision bump and no history row (dutyStore.js:920-922).
+        - 409 `progress_effort_locked`, `rebooking_required` or `progress_travel_locked` (dutyStore.js:930-958). A save that
+          changes nothing returns `{ id, revision }` and writes nothing (dutyStore.js:940-943).
+        - Every active accepted block of the duty is deactivated, so it returns to the backlog (dutyStore.js:962-964).
+          `cancel: true` sets `cancelled_at` and writes a `cancelled` history row (dutyStore.js:965-971).
+        - A changed booking is checked again, with the same conflicts and the same **Outlook policy** as creation: a fixed
+          booking with `requiresOutlook: true` is always refused with 409 `outlook_unverified` (no cross-mailbox checks,
+          tracker Q2; dutyStore.js:972-977). This is the documented policy, not a defect.
+        - Any history row by someone other than the officer ends the officer's own-task rights (dutyStore.js:256-276).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssignmentChange'
+      x-syncai-endpoint: E16
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B014, B015, B016, B019]
+      responses:
+        '200':
+          description: The assignment with its current revision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdRevision'
+        '400':
+          description: '`invalid_duty` (including "Provide the current assignment revision."), or malformed JSON.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The Forbidden cases, or `officer_out_of_scope`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '"Duty assignment not found." for a malformed id (no code), `assignment_not_found`, or `duty_case_unavailable`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: >-
+            `assignment_changed`, `duty_case_changed`, `duty_case_archived`, `duty_case_cancelled`, `duty_case_closed`,
+            `progress_effort_locked`,
+            `rebooking_required`, `progress_travel_locked`, a booking conflict with `conflicts`, or `outlook_unverified`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: assignment_changed
+                message: This assignment has changed. Refresh the calendar and try again.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/tasks:
+    post:
+      tags: [Officer Tasks]
+      operationId: createOwnTasks
+      summary: Add 1 to 10 flexible tasks to the caller's own plan (A001)
+      description: |-
+        **Roles:** active `member` only (`server/src/app.js:460-464`); managers and admins get 403.
+
+        **Team scope:** the caller must be an active member with a member membership, taken `FOR SHARE`, otherwise 403
+        `task_team_required` (`server/src/dutyStore.js:238-246`). A `caseId` must be one of the caller's own open cases on
+        their team, otherwise 404 `task_case_unavailable` (also for an archived case, which is hidden from its officer),
+        409 `duty_case_cancelled` or 409 `duty_case_closed` (dutyStore.js:248-254, 996-1007).
+
+        **Rules:** the body is validated by `ownTaskBatch` (`server/src/duties.js:153-171`); the officer is always the
+        caller and the request never names one. Each task becomes a duty, an assignment (assigned by the caller) and a
+        `created` history row with `{ source: 'officer_task' }`, all in one transaction under the advisory lock
+        (dutyStore.js:690-699). Nothing is scheduled; the open draft becomes stale. No AI and no external calls.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnTaskBatch'
+      x-syncai-endpoint: E17
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [A001]
+      responses:
+        '201':
+          description: The new tasks, in request order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tasks]
+                properties:
+                  tasks:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/IdRevision'
+        '400':
+          description: >-
+            `task_field_not_allowed` with `fields`, `invalid_duty` (with a "Task N: " prefix and `taskIndex` in a batch of
+            more than one), or malformed JSON.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: task_field_not_allowed
+                message: A task you add is flexible work for you only. It can’t set the assigned officer, a booked time, Outlook verification, an SLA deadline, EM Services priority factors, location sharing, rebooking approval or an AI example.
+                fields: [officerId]
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The Forbidden cases (managers included), or `task_team_required`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '`task_case_unavailable` "Choose one of your own open cases. This case isn’t available to you."'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`duty_case_cancelled` or `duty_case_closed`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/tasks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    patch:
+      tags: [Officer Tasks]
+      operationId: changeOwnTask
+      summary: Edit or delete one of the caller's own tasks (A001)
+      description: |-
+        **Roles:** active `member` only (`server/src/app.js:465-468`).
+
+        **Scope:** 403 `task_team_required` without an active member membership; the row is read `FOR UPDATE` under the
+        advisory lock, and 404 `assignment_not_found` when it is not the caller's (`server/src/dutyStore.js:259-271, 705-708`).
+        A task stays the caller's own only while they assigned it and no one else has written history for it, otherwise
+        403 `task_not_own` (dutyStore.js:261-274, 713).
+
+        **Rules:** 409 `assignment_changed` for a stale revision, 409 `task_progress_locked` once work is recorded, and
+        409 `task_scheduled` while it is in the accepted schedule (dutyStore.js:710-717). A relink gives 404
+        `task_case_unavailable`, 409 `duty_case_cancelled` or 409 `duty_case_closed`; keeping the same case, or leaving
+        `caseId` out, is not a relink. A delete sets `cancelled_at`; an edit updates the duty and
+        **always** bumps the revision, even if nothing changed. Both write history with `{ source: 'officer_task' }`
+        (dutyStore.js:718-738).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnTaskChange'
+      x-syncai-endpoint: E18
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [A001]
+      responses:
+        '200':
+          description: The task with its new revision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdRevision'
+        '400':
+          description: '`invalid_duty` (including "Send only the revision to delete a task."), `task_field_not_allowed`, or malformed JSON.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The Forbidden cases, `task_team_required`, or `task_not_own`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '"Duty assignment not found." for a malformed id (no code), `assignment_not_found`, or `task_case_unavailable`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`assignment_changed`, `task_progress_locked`, `task_scheduled`, `duty_case_cancelled` or `duty_case_closed`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/assignments/{id}/progress:
+    parameters:
+      - $ref: '#/components/parameters/AssignmentId'
+    put:
+      tags: [Progress and Release]
+      operationId: recordAssignmentProgress
+      summary: Record actual effort for one block or fixed booking
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:470-476`), plus `activePlanner` with `FOR SHARE` and the
+        per-officer advisory lock (`server/src/dutyStore.js:439-445`). A malformed id or `entryId` gives 404 "Scheduled duty
+        not found.".
+
+        **Scope:** the assignment's officer must be the caller and it must not be cancelled, otherwise 404
+        `progress_target_not_found` (`server/src/dutyProgress.js:80-84`). Assignments are only created for members, so a
+        manager would normally get 404 (code-derived).
+
+        **Rules:** 409 `assignment_changed` for a stale fixed-booking revision, 409 `progress_already_recorded` for a
+        different value, 409 `progress_not_active`, and 400 `invalid_progress` when the effort exceeds the block or the
+        remaining effort (dutyProgress.js:85-106). Recording the same `completedMinutes` again returns the existing record,
+        so a retry is safe. Writes a `duty_progress` row (with a travel snapshot for field visits) and deactivates a
+        non-visit accepted block; the assignment revision is not bumped and the open draft becomes stale.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProgressInput'
+      x-syncai-endpoint: E19
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B019]
+      responses:
+        '200':
+          description: The progress record.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, completedMinutes]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  completedMinutes:
+                    type: integer
+        '400':
+          description: '`invalid_progress`, or malformed JSON.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '"Scheduled duty not found." for a malformed id (no code) or `progress_target_not_found`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`assignment_changed`, `progress_already_recorded` or `progress_not_active`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/assignments/{id}/release:
+    parameters:
+      - $ref: '#/components/parameters/AssignmentId'
+    post:
+      tags: [Progress and Release]
+      operationId: releaseAssignmentBlock
+      summary: Return one of the caller's accepted blocks to Unscheduled Tasks
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:478-485`), plus `activePlanner` with `FOR SHARE`, the
+        per-officer advisory lock and the assignment row `FOR UPDATE` (`server/src/dutyStore.js:454-498`). A malformed id
+        or `entryId` gives 404 "This block was not found in your plan.".
+
+        **Scope:** only blocks in the caller's own accepted plan, otherwise 404 `release_not_found` (dutyStore.js:460-467).
+
+        **Rules:** 409 `release_not_active` when the block is no longer active; 409 `release_not_allowed` for a block with
+        recorded progress, a fixed appointment, a block that has started, or a field visit awaiting rebooking review; 409
+        `release_travel_gap` with `conflicts` when another visit would lose its travel time, and nothing is saved
+        (dutyStore.js:469-490). Writes: the entry is deactivated, the revision bumped and history written with
+        `{ source: 'officer_release', ... }`; open drafts and managers' editors become stale (dutyStore.js:482-495).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReleaseInput'
+      x-syncai-endpoint: E20
+      x-syncai-status: implemented-verified-locally
+      x-syncai-requirements: [B011, B014]
+      responses:
+        '200':
+          description: The assignment's new revision and the minutes returned.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, revision, releasedMinutes]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  revision:
+                    type: integer
+                  releasedMinutes:
+                    type: integer
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '"This block was not found in your plan." for a malformed id (no code) or `release_not_found`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`release_not_active`, `release_not_allowed`, or `release_travel_gap` with `conflicts`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: release_not_allowed
+                message: Fixed appointments stay protected. Ask your manager to move or reassign it.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/assignments/{id}/ai-review:
+    parameters:
+      - $ref: '#/components/parameters/AssignmentId'
+    post:
+      tags: [Planning AI]
+      operationId: reviewAssignmentWithAi
+      summary: Ask the AI for an advisory recommendation on one synthetic duty
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:500-508`), then the shared AI limiter, then
+        `activePlanner` (`server/src/dutyStore.js:422-434, 499-504`). A malformed id gives 404 "Duty assignment not found.".
+
+        **Scope:** the caller must be the duty's officer or a manager authorised for the officer's team, and the duty must
+        not be cancelled, otherwise 404 `assignment_not_found` (dutyStore.js:431-433).
+
+        **Rules:** only a duty whose `ai_fixture` is set and whose title, description and category still equal the server
+        fixture is eligible; otherwise `restricted` (`server/src/planningAdvisor.js:58-62, 153-154`). Groq receives only the
+        server's fixture text and derived flags (planningAdvisor.js:63-71). The result is cached in process under
+        `duty:<id>:<revision>` for every user (planningAdvisor.js:91, 155). With `available`, the response adds `current`
+        and `canApprove`, which is true for a manager who is not the officer, on an unbooked flexible duty. No database
+        writes; the request body is not read.
+      x-syncai-endpoint: E21
+      x-syncai-status: implemented-synthetic-pilot-only
+      x-syncai-requirements: [Phase2D]
+      responses:
+        '200':
+          description: Advice for the duty.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/AdviceResponse'
+                  - type: object
+                    properties:
+                      recommendation:
+                        $ref: '#/components/schemas/DutyRecommendation'
+                      current:
+                        type: object
+                        properties:
+                          priority:
+                            type: string
+                            nullable: true
+                          requiresFocus:
+                            type: boolean
+                          minSegmentMinutes:
+                            type: integer
+                            nullable: true
+                      canApprove:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '"Duty assignment not found." for a malformed id (no code) or `assignment_not_found`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/AiRateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/assignments/{id}/ai-approval:
+    parameters:
+      - $ref: '#/components/parameters/AssignmentId'
+    post:
+      tags: [Planning AI]
+      operationId: approveAssignmentAiAdvice
+      summary: Apply selected changes from a cached AI recommendation
+      description: |-
+        **Roles:** active `manager` only (`server/src/app.js:510-522`). The shared AI limiter does **not** apply. A
+        malformed id gives 404 "Duty assignment not found.".
+
+        **Scope:** the caller must be authorised for the officer's team, otherwise 404 `assignment_not_found`, plus
+        `activePlanner` (`server/src/dutyStore.js:431-432`).
+
+        **Rules:**
+        - **Depends on the in-process cache:** the recommendation is looked up in the advisor's in-memory cache (at most
+          256 entries, kept 10 minutes) for the duty's current revision. When it is missing the answer is 409
+          `ai_recommendation_expired`, which also happens after a restart or on another instance (code-derived;
+          `server/src/planningAdvisor.js:16-17, 95-119, 164-168`). Groq is not called again.
+        - Under the advisory lock: 409 `assignment_changed`, 409 `ai_duty_booked`, or 400 `invalid_ai_approval`
+          (dutyStore.js:519-539).
+        - Writes the selected priority, focus and segment minimum, bumps the revision and writes history with
+          `{ source: 'planning_ai', recommendationId, before, after }` (dutyStore.js:540-546).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiApprovalInput'
+      x-syncai-endpoint: E22
+      x-syncai-status: implemented-synthetic-pilot-only
+      x-syncai-requirements: [Phase2D]
+      responses:
+        '200':
+          description: The duty's new revision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdRevision'
+        '400':
+          description: '"Select the recommended changes to approve." (no code), `invalid_ai_approval`, or malformed JSON.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '"Duty assignment not found." for a malformed id (no code) or `assignment_not_found`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`ai_recommendation_expired`, `assignment_changed` or `ai_duty_booked`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: ai_recommendation_expired
+                message: The recommendation expired or the duty changed. Request a new review.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /planning/email-imports/status:
+    get:
+      tags: [Email Imports]
+      operationId: getEmailImportStatus
+      summary: Check whether the caller already submitted a Microsoft To Do task
+      description: |-
+        **Roles:** active `member` only (`server/src/app.js:408-412`); there is no `activePlanner` check. **Scope:** only the
+        caller's own submissions (`server/src/dutyStore.js:742-760`). `assignmentId` and `startAt` are given only while the
+        assignment is the caller's and not cancelled. Read-only.
+      parameters:
+        - name: listId
+          in: query
+          required: true
+          description: Microsoft To Do list id, 1-1024 characters. Otherwise 400 "Invalid task reference.".
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+        - name: taskId
+          in: query
+          required: true
+          description: Microsoft To Do task id, 1-1024 characters.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+      x-syncai-endpoint: E23
+      x-syncai-status: implemented-synthetic-pilot-only
+      x-syncai-requirements: [A003]
+      responses:
+        '200':
+          description: The submission, or null.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [import]
+                properties:
+                  import:
+                    description: The caller's submission for this task, or null when there is none.
+                    anyOf:
+                      - $ref: '#/components/schemas/EmailImportStatus'
+                      - type: object
+                        nullable: true
+                        enum: [null]
+        '400':
+          description: '"Invalid task reference." (no code).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/EmailImportUnavailable'
+
+  /planning/email-imports:
+    get:
+      tags: [Email Imports]
+      operationId: listEmailImportQueue
+      summary: List pending email duty requests from the caller's teams
+      description: |-
+        **Roles:** active `manager` only (`server/src/app.js:426-428`); there is no `activePlanner` check. **Team scope:**
+        pending requests (not approved, not rejected) from active members of teams the caller leads, oldest first
+        (`server/src/dutyStore.js:802-816`). Read-only.
+      x-syncai-endpoint: E25
+      x-syncai-status: implemented-synthetic-pilot-only
+      x-syncai-requirements: [A003]
+      responses:
+        '200':
+          description: The queue.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [imports]
+                properties:
+                  imports:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/EmailImportQueueItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/EmailImportUnavailable'
+    post:
+      tags: [Email Imports]
+      operationId: submitEmailImport
+      summary: Submit an approved synthetic email task for manager review
+      description: |-
+        **Roles:** active `member` only (`server/src/app.js:414-424`).
+
+        **Source check with Microsoft Graph** (`server/src/emailPlanning.js:91-117`), using the delegated token the browser
+        sends (not on-behalf-of), with a 12-second timeout and no redirects:
+        - 400 `invalid_source`; then `GET /me`: a network failure is 503 `source_unavailable`, and a non-OK answer is 401,
+          404 or 403 `source_unavailable` "Microsoft task access could not be verified. Reconnect and retry.";
+        - 403 `source_account_mismatch`, 403 `source_not_owned`, 409 `source_changed` (the task's `lastModifiedDateTime`
+          is not `version`);
+        - the task body must match an **approved synthetic fixture**, otherwise 403 `source_restricted` "Only approved
+          synthetic email tasks can be imported in this pilot." (emailPlanning.js:44-78, 113-114).
+
+        **Team scope:** the caller must be an active member with a team membership, otherwise 403 `import_team_required`
+        (`server/src/dutyStore.js:763-765`). The duty stays assigned to the caller.
+
+        **Rules:** a repeat of the same list and task, or of the same message through another task, replays the existing
+        request, including a rejection (dutyStore.js:769-798). A new request runs duplicate detection; unreviewed matches
+        give 409 `duplicate_review_required` with `matches`, `reviewToken` and `ai` (Groq comparisons of up to three
+        approved fixture pairs, cached, under the duplicate-comparison limit: 12 per person in 10 minutes, past which a pair is `busy`) (app.js:418-421; `server/src/duplicateIssues.js:95-133`).
+        Writes the request and its source alias; **no duty or assignment is created** and the Graph token is not stored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailImportSubmit'
+      x-syncai-endpoint: E24
+      x-syncai-status: implemented-synthetic-pilot-only
+      x-syncai-requirements: [A003, A007]
+      responses:
+        '201':
+          description: >-
+            The request (new or replayed). `assignmentId` stays null until approval; a replay of a rejected request also
+            carries `rejected` and `rejectionType`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailImportResult'
+        '400':
+          description: '`invalid_source`, `invalid_import`, `invalid_duty`, or malformed JSON.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: The Unauthorized cases, or `source_unavailable` when Microsoft Graph answers 401.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: >-
+            The Forbidden cases, `source_unavailable`, `source_account_mismatch`, `source_not_owned`,
+            `source_restricted`, `import_team_required` or `import_officer_mismatch`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '`source_unavailable` when Microsoft Graph answers 404.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`source_changed`, or `duplicate_review_required` with `matches`, `reviewToken` and `ai`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          description: >-
+            The EmailImportUnavailable cases, or `source_unavailable` "Microsoft task verification is temporarily
+            unavailable." when Graph cannot be reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /planning/email-imports/{id}/duplicates:
+    parameters:
+      - $ref: '#/components/parameters/EmailImportId'
+    get:
+      tags: [Duplicate Review]
+      operationId: getEmailImportDuplicates
+      summary: Review potential related duties for a pending email request
+      description: |-
+        **Roles:** active `manager` only (`server/src/app.js:430-436`). A malformed id gives **400** "Invalid review
+        reference.", not 404 (app.js:431).
+
+        **Team scope:** 404 `assignment_not_found` "Duty assignment not found." when the request is missing or the caller
+        is not authorised for its officer and team (`server/src/dutyStore.js:818-826`). 409 `import_decided` once decided.
+
+        **Rules:** uses the stored reviewed duty. Candidates come from at most 120 duties and 80 pending requests on the
+        team; `description` and `facts` are never returned (`server/src/duplicateIssues.js:59-114`). Groq compares up to
+        three approved fixture pairs; the client calls this automatically when a manager opens a request, so the AI call
+        is not tied to a button. Results are cached, and the duplicate-comparison limit: 12 per person in 10 minutes, past which a pair is `busy`, without blocking the review
+        (planningAdvisor.js:199-222). No database writes.
+      x-syncai-endpoint: E26
+      x-syncai-status: implemented-synthetic-pilot-only
+      x-syncai-requirements: [A007]
+      responses:
+        '200':
+          description: Matches, the review token and AI comparisons.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DuplicateReviewResult'
+        '400':
+          description: '"Invalid review reference." (no code).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '`assignment_not_found` "Duty assignment not found."'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`import_decided` "This request has already been decided."'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/EmailImportUnavailable'
+    post:
+      tags: [Duplicate Review]
+      operationId: recheckEmailImportDuplicates
+      summary: Re-check potential related duties against the manager's edited duty
+      description: |-
+        **Roles:** active `manager` only (`server/src/app.js:430-437`). A malformed id gives **400** "Invalid review
+        reference.", not 404.
+
+        **Team scope and rules:** as the GET, but the body is the manager's edited duty, validated by `reviewedEmailDuty`
+        (403 `import_officer_mismatch`, 400 `invalid_import`, 400 `invalid_duty`) (`server/src/dutyStore.js:823`). Any
+        `duplicateReview` in the body is ignored. Groq compares up to three approved fixture pairs, under
+        the duplicate-comparison limit: 12 per person in 10 minutes, past which a pair is `busy`.
+        No database writes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailImportDecision'
+      x-syncai-endpoint: E27
+      x-syncai-status: implemented-synthetic-pilot-only
+      x-syncai-requirements: [A007]
+      responses:
+        '200':
+          description: Matches, the review token and AI comparisons.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DuplicateReviewResult'
+        '400':
+          description: '"Invalid review reference." (no code), `invalid_import`, `invalid_duty`, or malformed JSON.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The Forbidden cases, or `import_officer_mismatch`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '`assignment_not_found` "Duty assignment not found."'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`import_decided` "This request has already been decided."'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/EmailImportUnavailable'
+
+  /planning/email-imports/{id}/approve:
+    parameters:
+      - $ref: '#/components/parameters/EmailImportId'
+    post:
+      tags: [Email Imports]
+      operationId: approveEmailImport
+      summary: Approve an email request and create the duty
+      description: |-
+        **Roles:** active `manager` only (`server/src/app.js:439-442`). A malformed id gives **400** "Invalid review
+        reference.", not 404.
+
+        **Team scope:** the request row is read `FOR UPDATE`; 404 `assignment_not_found` unless the caller is authorised
+        for its officer and team (`server/src/dutyStore.js:832-835`). The officer is forced to be the submitting officer.
+
+        **Rules:**
+        - 409 `import_rejected` once rejected. An already approved request returns 200 `{ id, assignmentId }`, so a retry
+          is safe (dutyStore.js:836-837).
+        - The body passes `reviewedEmailDuty`, then duplicate review: 409 `duplicate_review_required` with `matches` and
+          `reviewToken` (this route adds no `ai`) (dutyStore.js:838-839).
+        - `createAssignment` then applies every creation rule: 403 `officer_out_of_scope`, the booking conflicts and the
+          **Outlook policy**: a fixed booking with `requiresOutlook: true` is always refused with 409 `outlook_unverified`
+          (no cross-mailbox checks, tracker Q2; this is the documented policy, not a defect) (dutyStore.js:840).
+        - Writes the duty, assignment and `created` history, and records the approval on the request (dutyStore.js:841-842).
+          No external calls.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailImportDecision'
+      x-syncai-endpoint: E28
+      x-syncai-status: implemented-synthetic-pilot-only
+      x-syncai-requirements: [A003, A007]
+      responses:
+        '200':
+          description: The request and its new (or existing) assignment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailImportResult'
+        '400':
+          description: '"Invalid review reference." (no code), `invalid_import`, `invalid_duty`, or malformed JSON.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The Forbidden cases, `import_officer_mismatch` or `officer_out_of_scope`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '`assignment_not_found` "Duty assignment not found."'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: >-
+            `import_rejected`, `duplicate_review_required` with `matches` and `reviewToken`, a booking conflict with
+            `conflicts`, or `outlook_unverified`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/EmailImportUnavailable'
+
+  /planning/email-imports/{id}/reject:
+    parameters:
+      - $ref: '#/components/parameters/EmailImportId'
+    post:
+      tags: [Email Imports]
+      operationId: rejectEmailImport
+      summary: Reject an email request, generally or as a duplicate
+      description: |-
+        **Roles:** active `manager` only (`server/src/app.js:443-446`). A malformed id gives **400** "Invalid review
+        reference.", not 404.
+
+        **Team scope:** the row is read `FOR UPDATE`, and 404 `assignment_not_found` unless the caller is authorised for
+        its officer and team. This check runs before the body is read, so other teams learn nothing about the request
+        (`server/src/dutyStore.js:846-851`).
+
+        **Rules (in order):** body validation (`server/src/emailPlanning.js:131-152`); 409 `import_approved`.
+        - **General rejection:** an identical retry returns 200; a request decided any other way gives 409
+          `import_decided`; otherwise the reason and actor are recorded (dutyStore.js:856-866).
+        - **Duplicate rejection:** a request already rejected as a duplicate returns 200; a general rejection gives 409
+          `import_decided`; then `reviewedEmailDuty` and 409 `duplicate_review_required` ("No current equivalent duty is
+          available. Review the request again." or the token and justification message) (dutyStore.js:868-872;
+          `server/src/duplicateIssues.js:125-130`).
+
+        No external calls and no AI.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailRejection'
+      x-syncai-endpoint: E29
+      x-syncai-status: implemented-synthetic-pilot-only
+      x-syncai-requirements: [A003, A007]
+      responses:
+        '200':
+          description: The request is rejected (or was already rejected the same way).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, rejected, rejectionType]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  rejected:
+                    type: boolean
+                    enum: [true]
+                  rejectionType:
+                    type: string
+                    enum: [general, duplicate]
+        '400':
+          description: >-
+            "Invalid review reference." (no code), `invalid_rejection`, `invalid_rejection_reason`, `invalid_import`,
+            `invalid_duty`, or malformed JSON.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The Forbidden cases, or `import_officer_mismatch`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '`assignment_not_found` "Duty assignment not found."'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`import_approved`, `import_decided` or `duplicate_review_required`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/EmailImportUnavailable'
+
+  /planning/duplicate-duties/{id}:
+    parameters:
+      - $ref: '#/components/parameters/DuplicateDutyId'
+    get:
+      tags: [Duplicate Review]
+      operationId: getDuplicateDuty
+      summary: Read one potential related duty as the caller may see it
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:447-450`); there is no `activePlanner` check.
+
+        **Visibility** (`server/src/duplicateIssues.js:59-93`): the caller must hold a membership on the assignment's team
+        (kind `manager` for managers, `member` for members) and the officer must be an active member. Members see their own
+        assignments and teammates' fixed bookings; cancelled duties are visible only to managers and their own officer.
+        `description` and `durationMinutes` go only to managers and the officer, and `location` also when it is shared.
+        Anything else is 404 `assignment_not_found`.
+      x-syncai-endpoint: E30
+      x-syncai-status: implemented-synthetic-pilot-only
+      x-syncai-requirements: [A007]
+      responses:
+        '200':
+          description: The duty.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [duty]
+                properties:
+                  duty:
+                    $ref: '#/components/schemas/DuplicateDutyDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '"Duty assignment not found." for a malformed id (no code) or `assignment_not_found`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /integrations/email-intake:
+    post:
+      tags: [Case Email Intake]
+      operationId: receiveEmailIntake
+      summary: Receive one email from the Power Automate intake flow
+      description: |-
+        **Caller:** a server-to-server integration with the intake secret; **no user signs in** (`server/src/app.js:181`;
+        `server/src/emailIntake.js:192-214`). It is mounted before the JSON-only check and the 100 kB parser.
+
+        **Processing order:**
+        1. The global `/api` rate limit (app.js:170-179).
+        2. 503 "Email intake is not enabled." when no secret is configured (emailIntake.js:196).
+        3. 401 "Email intake credentials are required." unless `Authorization: Bearer <64 hex>` equals the secret
+           (constant-time comparison, emailIntake.js:197-200).
+        4. The intake limiter: 60 deliveries per minute with **one shared key** for every caller (emailIntake.js:203-204).
+        5. 415 unless the body is JSON; an empty body also gets 415 (code-derived) (emailIntake.js:205-207).
+        6. A 48 kB JSON parser with no decompression (emailIntake.js:208).
+
+        **Rules:** only the listed fields; 403 `mailbox_not_allowed` for a mailbox with no route (emailIntake.js:144).
+        Writes `case_email_intake` (team from the mailbox route) and a `received` audit row; a repeat of the same mailbox
+        and message id inserts nothing (emailIntake.js:145-155). The response is **201** for a new receipt and **200**
+        for a duplicate. No AI and no external calls.
+      security:
+        - EmailIntakeServiceBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailIntakeDelivery'
+      x-syncai-endpoint: E31
+      x-syncai-status: implemented-no-client-caller
+      x-syncai-requirements: [CaseEmailIntake]
+      responses:
+        '201':
+          description: A new receipt (`duplicate` is false).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntakeReceipt'
+        '200':
+          description: A repeat of an email already received (`duplicate` is true).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntakeReceipt'
+              example:
+                id: '00000000-0000-4000-8000-0000000000f1'
+                status: pending
+                duplicate: true
+        '400':
+          description: >-
+            `invalid_email_intake` "Provide a valid <field>.", "The request body is not valid JSON.", or "The request
+            body is invalid." (app.js:1083-1087).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: '"Email intake credentials are required." The intake secret is missing or wrong.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: '`mailbox_not_allowed` "This mailbox is not configured for intake."'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          description: >-
+            "Send the request body as application/json." (not JSON, or no body), or "Use uncompressed JSON encoded as
+            UTF-8." (a compressed body or an unsupported charset) (app.js:1086).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: >-
+            "Too many email deliveries. Retry shortly." (the intake limiter), or the global per-IP limit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: >-
+            "Email intake is not enabled.", `email_intake_retry` "Intake is temporarily unavailable. Retry shortly."
+            (emailIntake.js:160), or "Email intake is temporarily unavailable. Retry shortly." (app.js:1089).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /case-intake:
+    get:
+      tags: [Case Email Intake]
+      operationId: listCaseIntake
+      summary: List the manager's pending case email intake items
+      description: |-
+        **Roles:** active `manager` only, and 503 "Email intake is not enabled." when intake is not configured
+        (`server/src/app.js:1055-1063`).
+
+        **Team scope:** the caller must be an active manager with a manager membership of the item's team. Items with no
+        team are visible only to the configured triage managers (`server/src/emailIntake.js:64-68, 128-138`).
+
+        **Rules:** pages of 50, newest first; `nextBefore` is the cursor for the next page (emailIntake.js:11, 164-172). A
+        cursor that does not exist or is not visible gives an empty page (code-derived). Read-only. Unexpected errors give
+        503, not 500.
+      parameters:
+        - name: before
+          in: query
+          required: false
+          description: Cursor from `nextBefore`. Otherwise 400 "Provide a valid queue cursor." (app.js:1061).
+          schema:
+            type: string
+            format: uuid
+      x-syncai-endpoint: E32
+      x-syncai-status: implemented-no-client-caller
+      x-syncai-requirements: [CaseEmailIntake]
+      responses:
+        '200':
+          description: One page of intake items.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextBefore]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      $ref: '#/components/schemas/IntakeSummary'
+                  nextBefore:
+                    type: string
+                    format: uuid
+                    nullable: true
+        '400':
+          description: '"Provide a valid queue cursor." (no code).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/IntakeUnavailable'
+
+  /case-intake/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IntakeId'
+    get:
+      tags: [Case Email Intake]
+      operationId: getCaseIntakeItem
+      summary: Open one case email intake item
+      description: |-
+        **Roles:** as the list (`server/src/app.js:1064-1067`). **Team scope:** as the list; an item that is not visible,
+        or a malformed id, is 404 "Intake item not found.". **Side effect:** every successful read inserts an `opened`
+        audit row with the caller as actor (`server/src/emailIntake.js:174-188`).
+      x-syncai-endpoint: E33
+      x-syncai-status: implemented-no-client-caller
+      x-syncai-requirements: [CaseEmailIntake]
+      responses:
+        '200':
+          description: The item with its body and deterministic extraction.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntakeDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: '"Intake item not found." (no code).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/IntakeUnavailable'
+
+  /task-intelligence/ai-fixtures:
+    get:
+      tags: [Task Intelligence]
+      operationId: listEmailTaskAiFixtures
+      summary: List the digests of the approved synthetic email tasks
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:491-493`). Returns whether the AI advisor is configured
+        and the SHA-256 digests of the approved synthetic email tasks (`server/src/planningAdvisor.js:138-140`;
+        `server/src/emailTaskAi.js:40-43`). No database access and no external calls.
+      x-syncai-endpoint: E34
+      x-syncai-status: implemented-synthetic-pilot-only
+      x-syncai-requirements: [A003]
+      responses:
+        '200':
+          description: The configuration flag and digests.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [configured, digests]
+                properties:
+                  configured:
+                    type: boolean
+                  digests:
+                    type: array
+                    items:
+                      type: string
+                      pattern: '^[a-f0-9]{64}$'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /task-intelligence/ai-review:
+    post:
+      tags: [Task Intelligence]
+      operationId: reviewEmailTaskWithAi
+      summary: Ask the AI for an advisory task recommendation for a synthetic email
+      description: |-
+        **Roles:** active `member` or `manager` (`server/src/app.js:495-498`), then the shared AI limiter (one counter per
+        user with the two planning AI review routes).
+
+        **Rules:** the body is exactly `{ digest }`. A digest that is not approved, or whose fixture facts fail the
+        guardrails, gets **HTTP 403 `{ "status": "restricted" }`** with no `message` (app.js:497;
+        `server/src/planningAdvisor.js:142-146`). Otherwise the answer is 200 with the advice status. Groq receives only the
+        server-owned fixture facts; results are cached in process per caller and fixture (planningAdvisor.js:147-153). The
+        recommendation is validated on the server before it is returned (`server/src/emailTaskAi.js:77-96`). No database
+        writes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailTaskReviewInput'
+      x-syncai-endpoint: E35
+      x-syncai-status: implemented-synthetic-pilot-only
+      x-syncai-requirements: [A003, A008, A009, A010]
+      responses:
+        '200':
+          description: >-
+            Advice with status `disabled`, `available`, `invalid`, `busy`, `timeout` or `unavailable`; `recommendation`
+            is present when `available`.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/AdviceResponse'
+                  - type: object
+                    properties:
+                      recommendation:
+                        $ref: '#/components/schemas/EmailTaskRecommendation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: >-
+            The Forbidden cases (an error with `message`), or `{ "status": "restricted" }` for a digest that is not an
+            approved synthetic email task.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/Error'
+                  - type: object
+                    required: [status]
+                    additionalProperties: false
+                    properties:
+                      status:
+                        type: string
+                        enum: [restricted]
+              example:
+                status: restricted
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/AiRateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'

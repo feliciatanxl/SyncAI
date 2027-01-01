@@ -1,6 +1,5 @@
 const GRAPH = 'https://graph.microsoft.com'
 const PATH = '/v1.0/me/calendarView'
-const BUSY = new Set(['tentative', 'busy', 'oof', 'workingElsewhere', 'unknown'])
 const TIME = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?$/
 
 const AVAILABILITY_MESSAGES = {
@@ -94,15 +93,19 @@ export function createPlanningOutlook({
         }
         const data = await result.json()
         if (!Array.isArray(data?.value)) return unavailable('incomplete')
+        // Read exactly as the officer's browser reads the same calendar (graph.js, Phase 3D.2 Sub-batch 4E). Free and
+        // cancelled events hold no time. Every other status, including a missing or unrecognised one, is busy: an
+        // unrecognised status is Graph's `unknown` (F-53), never free. A timed event that starts and ends at the same
+        // instant holds no time. Times that cannot be read, or that run backwards, make the read incomplete.
         for (const event of data.value) {
           if (event?.isCancelled === true || event?.showAs === 'free') continue
           const start = boundary(event?.start, event?.isAllDay)
           const end = boundary(event?.end, event?.isAllDay)
-          if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) {
+          if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || (start === end && event?.isAllDay)) {
             complete = false
             continue
           }
-          if (!BUSY.has(event.showAs)) complete = false
+          if (start === end) continue
           busy.push({ start: new Date(start).toISOString(), end: new Date(end).toISOString() })
         }
         next = data['@odata.nextLink']

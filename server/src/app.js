@@ -1,7 +1,7 @@
 import express from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { ACTIONS } from './activity.js'
-import { UUID, calendarRange, dutyChange, dutyInput } from './duties.js'
+import { UUID, calendarRange, dutyChange, dutyInput, ownTaskBatch, ownTaskChange } from './duties.js'
 import { emailIntakeReceiver } from './emailIntake.js'
 import { progressInput } from './dutyProgress.js'
 import {
@@ -12,6 +12,7 @@ import { readMultipartFormData } from './evidenceFiles.js'
 import { adminContext, cleanCaseContext } from './guardrails.js'
 import { exceptionInput, planningInstant, preferencesInput } from './planningAvailability.js'
 import { createPlanningAdvisor } from './planningAdvisor.js'
+import { createEmailSourceReader } from './emailPlanning.js'
 import { PLANNING_AI_FIXTURES } from './planningAiFixtures.js'
 import { scheduleRange } from './smartSchedule.js'
 import { KINDS, cleanTeamName } from './teams.js'
@@ -50,10 +51,21 @@ const ALLOWED_METHODS = {
   '/planning/drafts/:id/ai-review': ['POST'],
   '/planning/ai/fixtures': ['GET'],
   '/planning/assignments': ['POST'],
+  '/planning/email-imports': ['GET', 'POST'],
+  '/planning/email-imports/status': ['GET'],
+  '/planning/email-imports/:id/duplicates': ['GET', 'POST'],
+  '/planning/email-imports/:id/approve': ['POST'],
+  '/planning/email-imports/:id/reject': ['POST'],
+  '/planning/duplicate-duties/:id': ['GET'],
   '/planning/assignments/:id': ['PATCH'],
+  '/planning/tasks': ['POST'],
+  '/planning/tasks/:id': ['PATCH'],
   '/planning/assignments/:id/progress': ['PUT'],
+  '/planning/assignments/:id/release': ['POST'],
   '/planning/assignments/:id/ai-review': ['POST'],
   '/planning/assignments/:id/ai-approval': ['POST'],
+  '/task-intelligence/ai-fixtures': ['GET'],
+  '/task-intelligence/ai-review': ['POST'],
   '/activity': ['GET'],
   '/assistant': ['POST'],
   '/assistant/feedback': ['POST'],
@@ -131,7 +143,7 @@ const ALLOWED_METHODS = {
 // `cases` is the Case Action Centre store (see cases.js); without one the case routes answer 503.
 // `assistant` answers Ask SyncAI questions (see assistant.js); without one the route answers 503.
 export function createApp({ verifyToken, users, duties, cases = null, emailIntake = null, emailIntakePerMinute,
-  requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30, whatsapp = null, whatsappPerWindow = 60, whatsappSync = null }) {
+  requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30, whatsapp = null, whatsappPerWindow = 60, whatsappSync = null, readEmailSource = createEmailSourceReader() }) {
   const app = express()
   const planningAdvisor = createPlanningAdvisor({ assistant })
   const planningAiLimit = rateLimit({
@@ -229,6 +241,7 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
       }
       throw err
     }
+    req.identity = identity
     req.planningAuth = { officerId: req.user.id, tenantId: identity.tenantId, assertion: token }
     next()
   }
@@ -392,6 +405,49 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     res.json({ draft: await duties.editDraft(req.user, id, revision, assignmentId, nextStart, req.planningAuth, segmentIndex) })
   })
 
+  api.get('/planning/email-imports/status', authenticate, allow('member'), async (req, res) => {
+    const { listId, taskId } = req.query
+    if (![listId, taskId].every((id) => typeof id === 'string' && id.length > 0 && id.length <= 1024)) return fail(res, 400, 'Invalid task reference.')
+    res.json({ import: await duties.emailImportStatus(req.user, listId, taskId) })
+  })
+
+  api.post('/planning/email-imports', authenticate, allow('member'), async (req, res) => {
+    const source = await readEmailSource(req.identity, req.body?.source)
+    try {
+      res.status(201).json(await duties.submitEmailImport(req.user, source, req.body?.duty, req.body?.duplicateReview))
+    } catch (error) {
+      if (error.duplicatePairs?.length && planningAdvisor) {
+        error.extra.ai = await Promise.all(error.duplicatePairs.map(async (pair) => ({ id: pair.id, ...await planningAdvisor.compareDuplicate(pair, req.user.id) })))
+      }
+      throw error
+    }
+  })
+
+  api.get('/planning/email-imports', authenticate, allow('manager'), async (req, res) => {
+    res.json({ imports: await duties.emailImportQueue(req.user) })
+  })
+
+  const reviewImportDuplicates = async (req, res) => {
+    if (!UUID.test(req.params.id)) return fail(res, 400, 'Invalid review reference.')
+    const result = await duties.emailImportDuplicates(req.user, req.params.id, req.method === 'POST' ? req.body : undefined)
+    const ai = await Promise.all(result.pairs.map(async (pair) => ({ id: pair.id, ...await planningAdvisor.compareDuplicate(pair, req.user.id) })))
+    res.json({ ...result, ai })
+  }
+  api.get('/planning/email-imports/:id/duplicates', authenticate, allow('manager'), reviewImportDuplicates)
+  api.post('/planning/email-imports/:id/duplicates', authenticate, allow('manager'), reviewImportDuplicates)
+
+  api.post('/planning/email-imports/:id/approve', authenticate, allow('manager'), async (req, res) => {
+    if (!UUID.test(req.params.id)) return fail(res, 400, 'Invalid review reference.')
+    res.json(await duties.approveEmailImport(req.user, req.params.id, req.body))
+  })
+  api.post('/planning/email-imports/:id/reject', authenticate, allow('manager'), async (req, res) => {
+    if (!UUID.test(req.params.id)) return fail(res, 400, 'Invalid review reference.')
+    res.json(await duties.rejectEmailImport(req.user, req.params.id, req.body))
+  })
+  api.get('/planning/duplicate-duties/:id', authenticate, allow('member', 'manager'), async (req, res) => {
+    if (!UUID.test(req.params.id)) return fail(res, 404, 'Duty assignment not found.')
+    res.json({ duty: await duties.duplicateDutyDetails(req.user, req.params.id) })
+  })
   api.post('/planning/assignments', authenticate, allow('manager'), async (req, res) => {
     res.status(201).json(await duties.create(req.user, dutyInput(req.body)))
   })
@@ -399,6 +455,16 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   api.patch('/planning/assignments/:id', authenticate, allow('manager'), async (req, res) => {
     if (!UUID.test(req.params.id)) return fail(res, 404, 'Duty assignment not found.')
     res.json(await duties.update(req.user, req.params.id, dutyChange(req.body)))
+  })
+
+  // Phase 5A (A001 Quick Task Capture): an officer adds, edits or deletes their own flexible tasks. The officer is always
+  // the signed-in member; the request never names one.
+  api.post('/planning/tasks', authenticate, allow('member'), async (req, res) => {
+    res.status(201).json(await duties.createOwnTasks(req.user, ownTaskBatch(req.body, req.user.id)))
+  })
+  api.patch('/planning/tasks/:id', authenticate, allow('member'), async (req, res) => {
+    if (!UUID.test(req.params.id)) return fail(res, 404, 'Duty assignment not found.')
+    res.json(await duties.changeOwnTask(req.user, req.params.id, ownTaskChange(req.body, req.user.id)))
   })
 
   api.put('/planning/assignments/:id/progress', authenticate, allow('member', 'manager'), async (req, res) => {
@@ -409,8 +475,26 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     res.json(await duties.recordProgress(req.user, req.params.id, entryId, progressInput(req.body ?? {})))
   })
 
+  // An officer returns one of their own accepted flexible blocks to Unscheduled Tasks (Phase 3D.2 Sub-batch 4B).
+  api.post('/planning/assignments/:id/release', authenticate, allow('member', 'manager'), async (req, res) => {
+    const entryId = req.body?.entryId
+    if (!UUID.test(req.params.id) || typeof entryId !== 'string' || !UUID.test(entryId)) {
+      return fail(res, 404, 'This block was not found in your plan.')
+    }
+    res.json(await duties.releaseEntry(req.user, req.params.id, entryId))
+  })
+
   api.get('/planning/ai/fixtures', authenticate, allow('manager'), (_req, res) => {
     res.json({ fixtures: Object.values(PLANNING_AI_FIXTURES) })
+  })
+
+  api.get('/task-intelligence/ai-fixtures', authenticate, allow('member', 'manager'), (_req, res) => {
+    res.json(planningAdvisor.emailFixtures())
+  })
+
+  api.post('/task-intelligence/ai-review', authenticate, allow('member', 'manager'), planningAiLimit, async (req, res) => {
+    const result = await planningAdvisor.reviewEmailTask(req.body, req.user.id)
+    res.status(result.status === 'restricted' ? 403 : 200).json(result)
   })
 
   api.post('/planning/assignments/:id/ai-review', authenticate, allow('member', 'manager'), planningAiLimit, async (req, res) => {
@@ -1016,8 +1100,26 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
           : { code: 'planning_database_unavailable', message: 'SyncAI could not connect to the scheduling database. Retry shortly. If it persists, ask an administrator to check PostgreSQL.' })
       }
     }
+    if (req.path.startsWith('/api/planning/email-imports')) {
+      console.error('Email duty import failed:', emailImportFailure(req, err))
+      return fail(res, 503, 'Email duty import is temporarily unavailable. Retry shortly.')
+    }
     console.error(err)
     fail(res, 500, 'Something went wrong on our side.')
   })
   return app
+}
+
+// PR review (1 Jan 2027): what the server log may say about a failed email import. An import holds the email's text,
+// and an error's message, detail or stack can repeat it, so only the request's method and route pattern and the
+// error's kind and code are kept.
+export function emailImportFailure(req, err) {
+  const safe = (value, pattern) => (typeof value === 'string' && pattern.test(value) ? value : undefined)
+  const code = safe(err?.code, /^[A-Za-z0-9_]{1,32}$/)
+  return {
+    method: req.method,
+    route: req.route?.path ? '/api' + req.route.path : '/api/planning/email-imports',
+    errorName: safe(err?.name, /^[A-Za-z]{1,40}$/) || 'Error',
+    ...(code && { errorCode: code }),
+  }
 }

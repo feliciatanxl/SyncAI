@@ -141,7 +141,7 @@ describe('Case API (PostgreSQL)', { skip }, () => {
   test('migrations are recorded once and re-running them changes nothing', async () => {
     const res = await migrate(pool)
     assert.deepEqual(res.applied, [])
-    assert.equal(res.skipped.length, 11)
+    assert.equal(res.skipped.length, 14)
     assert.deepEqual(await q('SELECT version, name FROM schema_migrations ORDER BY version'), MIGRATIONS.map(({ version, name }) => ({ version, name })))
     assert.deepEqual(MIGRATIONS.map(({ version, name }) => ({ version, name })), [
       { version: 1, name: 'case_action_centre_v1' },
@@ -155,6 +155,9 @@ describe('Case API (PostgreSQL)', { skip }, () => {
       { version: 9, name: 'whatsapp_shared_collaboration_v9' },
       { version: 10, name: 'planning_duty_case_link_repair' },
       { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
+      { version: 12, name: 'planning_email_imports' },
+      { version: 13, name: 'planning_email_duplicate_review' },
+      { version: 14, name: 'planning_progress_travel_snapshot' },
     ])
     assert.equal((await q('SELECT count(*)::int AS n FROM users'))[0].n, 9)
 
@@ -1076,6 +1079,9 @@ describe('Case API (PostgreSQL)', { skip }, () => {
       { version: 9, name: 'whatsapp_shared_collaboration_v9' },
       { version: 10, name: 'planning_duty_case_link_repair' },
       { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
+      { version: 12, name: 'planning_email_imports' },
+      { version: 13, name: 'planning_email_duplicate_review' },
+      { version: 14, name: 'planning_progress_travel_snapshot' },
     ])
     await assert.rejects(verifySchema(pool), /Pending migrations: 7 case_action_centre_v3_complete_crud, 8 whatsapp_persistent_conversation_routing, 9 whatsapp_shared_collaboration_v9, 10 planning_duty_case_link_repair, 11 whatsapp_message_ordering_and_attribution_v11/)
 
@@ -1088,6 +1094,9 @@ describe('Case API (PostgreSQL)', { skip }, () => {
       { version: 9, name: 'whatsapp_shared_collaboration_v9' },
       { version: 10, name: 'planning_duty_case_link_repair' },
       { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
+      { version: 12, name: 'planning_email_imports' },
+      { version: 13, name: 'planning_email_duplicate_review' },
+      { version: 14, name: 'planning_progress_travel_snapshot' },
     ])
     await verifySchema(pool)
 
@@ -1209,6 +1218,9 @@ describe('Case API (PostgreSQL)', { skip }, () => {
       { version: 9, name: 'whatsapp_shared_collaboration_v9' },
       { version: 10, name: 'planning_duty_case_link_repair' },
       { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
+      { version: 12, name: 'planning_email_imports' },
+      { version: 13, name: 'planning_email_duplicate_review' },
+      { version: 14, name: 'planning_progress_travel_snapshot' },
     ])
     await assert.rejects(
       verifySchema(pool),
@@ -1223,6 +1235,9 @@ describe('Case API (PostgreSQL)', { skip }, () => {
       { version: 9, name: 'whatsapp_shared_collaboration_v9' },
       { version: 10, name: 'planning_duty_case_link_repair' },
       { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
+      { version: 12, name: 'planning_email_imports' },
+      { version: 13, name: 'planning_email_duplicate_review' },
+      { version: 14, name: 'planning_progress_travel_snapshot' },
     ])
     await verifySchema(pool)
 
@@ -1264,7 +1279,7 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     // Verify subsequent runs are strictly idempotent (zero re-applied migrations, direct V8/V9 SQL re-runnable, zero data mutation)
     const secondRun = await migrate(pool, { maxRetries: 1 })
     assert.deepEqual(secondRun.applied, [])
-    assert.equal(secondRun.skipped.length, 11)
+    assert.equal(secondRun.skipped.length, 14)
     await pool.query(CASE_SCHEMA_V8)
     await pool.query(CASE_SCHEMA_V9)
     await verifySchema(pool)
@@ -1352,10 +1367,13 @@ describe('Case API (PostgreSQL)', { skip }, () => {
       { version: 9, name: 'whatsapp_shared_collaboration_v9' },
       { version: 10, name: 'planning_duty_case_link_repair' },
       { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
+      { version: 12, name: 'planning_email_imports' },
+      { version: 13, name: 'planning_email_duplicate_review' },
+      { version: 14, name: 'planning_progress_travel_snapshot' },
     ])
     await assert.rejects(
       verifySchema(pool),
-      /Missing: case_whatsapp_message_reads, whatsapp_org_settings, case_whatsapp_messages\.sender_role, case_whatsapp_messages\.send_method, case_whatsapp_messages\.event_seq\. Pending migrations: 9 whatsapp_shared_collaboration_v9, 10 planning_duty_case_link_repair, 11 whatsapp_message_ordering_and_attribution_v11/,
+      /Missing: case_whatsapp_message_reads, whatsapp_org_settings, planning_email_imports, planning_email_import_sources, planning_email_imports\.duplicate_review, duty_progress\.travel, case_whatsapp_messages\.sender_role, case_whatsapp_messages\.send_method, case_whatsapp_messages\.event_seq\. Pending migrations: 9 whatsapp_shared_collaboration_v9, 10 planning_duty_case_link_repair, 11 whatsapp_message_ordering_and_attribution_v11, 12 planning_email_imports, 13 planning_email_duplicate_review, 14 planning_progress_travel_snapshot/,
     )
 
     // Apply V8 -> V11 upgrade
@@ -1365,6 +1383,9 @@ describe('Case API (PostgreSQL)', { skip }, () => {
       { version: 9, name: 'whatsapp_shared_collaboration_v9' },
       { version: 10, name: 'planning_duty_case_link_repair' },
       { version: 11, name: 'whatsapp_message_ordering_and_attribution_v11' },
+      { version: 12, name: 'planning_email_imports' },
+      { version: 13, name: 'planning_email_duplicate_review' },
+      { version: 14, name: 'planning_progress_travel_snapshot' },
     ])
     await verifySchema(pool)
 
@@ -1382,7 +1403,7 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     // Subsequent runs strictly idempotent
     const secondRun = await migrate(pool, { maxRetries: 1 })
     assert.deepEqual(secondRun.applied, [])
-    assert.equal(secondRun.skipped.length, 11)
+    assert.equal(secondRun.skipped.length, 14)
     await pool.query(CASE_SCHEMA_V9)
     await verifySchema(pool)
   })

@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from 'react'
 import {
   Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle,
-  Field, Input, MessageBar, MessageBarBody, Select, Textarea,
+  Field, Input, Link, MessageBar, MessageBarBody, Select, Textarea,
 } from '@fluentui/react-components'
 import { AddCircle24Regular, CheckmarkCircle16Filled, ChevronRight16Regular, Circle16Filled, Link24Regular } from '@fluentui/react-icons'
 import { dutyEditPayload, initialDuty } from './planning.js'
@@ -9,6 +9,11 @@ import { apiRequest } from '../../lib/api.js'
 import DutyCasePicker from './DutyCasePicker.jsx'
 
 const joined = (...values) => values.filter(Boolean).join(' · ')
+// Refusal codes from the server's booking check (Phase 3D.2 Batch 4A). They concern the booked time, and the travel ones
+// the travel buffer too, so the matching sections open.
+const BOOKING_CONFLICTS = ['protected_overlap', 'outlook_unverified', 'outlook_busy', 'non_working_day', 'outside_hours',
+  'unavailable', 'lunch', 'daily_limit', 'travel_gap', 'travel_overlap']
+const TRAVEL_CONFLICTS = ['travel_gap', 'travel_overlap']
 const dateTime = (value) => value.replace('T', ' ')
 const assignmentSources = [
   { value: 'standalone', title: 'Standalone duty', description: 'Create a new operational duty.', Icon: AddCircle24Regular },
@@ -34,18 +39,22 @@ function DutySection({ title, summary, children, sectionRef, initiallyOpen = fal
 }
 
 export default function AssignDutyDialog({ options, officers, categories, priorityFactors, getToken, onClose, onSave }) {
-  const { duty } = options
-  const [form, setForm] = useState(() => initialDuty(options))
+  const { duty, importReview } = options
+  const [form, setForm] = useState(() => ({ ...initialDuty(options), ...importReview?.prefill }))
   const [source, setSource] = useState(() => duty?.linkedCase ? 'case' : 'standalone')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // Several booking conflicts are listed, but only beside the refusal they belong to.
+  const [conflicts, setConflicts] = useState({ message: '', items: [] })
   const [examples, setExamples] = useState(null)
   const [loadingExamples, setLoadingExamples] = useState(false)
+  const [outlookWindow, setOutlookWindow] = useState(false)
   const sourceLabel = useId()
   const scheduling = useRef(null)
   const travel = useRef(null)
   const preferences = useRef(null)
-  const initiallyFixed = duty ? duty.type === 'fixed' : Boolean(options.start)
+  // A booking turned into an appointment window keeps this section open: it holds the window and the Outlook note.
+  const initiallyFixed = form.type === 'fixed' || outlookWindow
   const fixed = form.type === 'fixed'
   const canSplit = !fixed && !form.fieldVisit
   const rebookingRequired = duty?.progress?.reviewRequired && !fixed && form.fieldVisit
@@ -53,11 +62,23 @@ export default function AssignDutyDialog({ options, officers, categories, priori
 
   const set = (key, value) => {
     setError('')
+    if (['title', 'description', 'category', 'location'].includes(key) && value !== form[key]) importReview?.onMatchFieldsChange?.()
     setForm((old) => ({
       ...old, [key]: value, ...(['title', 'description', 'category'].includes(key) && old[key] !== value && { aiFixture: null }),
     }))
   }
   const bind = (key) => ({ name: key, value: form[key], onChange: (event) => set(key, event.target.value) })
+  // Phase 3D.2 Sub-batch 4B (F-51): a manager's account can't read the officer's Outlook, so a fixed booking can't be
+  // confirmed against it. The existing flexible workflow can: the chosen time becomes the appointment window (an existing
+  // window is kept), and the officer's planner places the duty only in Outlook-verified free time.
+  function scheduleAgainstOutlook() {
+    setError('')
+    setOutlookWindow(true)
+    setForm((old) => ({
+      ...old, type: 'flexible', requiresOutlook: false,
+      windowStart: old.windowStart || old.startAt, windowEnd: old.windowEnd || old.endAt,
+    }))
+  }
 
   async function loadExamples() {
     setLoadingExamples(true)
@@ -78,6 +99,17 @@ export default function AssignDutyDialog({ options, officers, categories, priori
     setForm((old) => ({ ...old, aiFixture: id, title: fixture.title, description: fixture.description, category: fixture.category }))
   }
 
+  // Opens the manager's rejection dialog without touching the form, so its values stay as they are.
+  // A general rejection needs no duty details. The current details go with a duplicate rejection
+  // only when they are valid; the approval rationale is not needed because the dialog asks for one.
+  function requestRejection(event) {
+    const element = event.currentTarget.form
+    const valid = element && [...element.elements].every((field) => field.closest('.todo-duplicates') || !field.willValidate || field.validity.valid)
+    let payload = null
+    if (valid) try { payload = dutyEditPayload({ ...form, caseId: null }, duty) } catch { payload = null }
+    importReview.onReject({ payload, trigger: event.currentTarget })
+  }
+
   async function submit(event) {
     event.preventDefault()
     if (busy) return
@@ -89,16 +121,21 @@ export default function AssignDutyDialog({ options, officers, categories, priori
     setError('')
     try {
       const assignment = source === 'case' ? form : { ...form, caseId: null }
-      await onSave(duty, dutyEditPayload(assignment, duty))
+      const payload = dutyEditPayload(assignment, duty)
+      await onSave(duty, payload)
     } catch (err) {
-      setError(err.message)
       const code = err.body?.code
+      const found = Array.isArray(err.body?.conflicts) ? err.body.conflicts : []
+      if (code !== 'duplicate_review_required' || !importReview) setError(err.message)
+      setConflicts({ message: err.message, items: found.length > 1 ? found.map(({ message }) => message) : [] })
       if (err.dutyField === 'minSegmentMinutes') preferences.current.open = true
       if (err.dutyField === 'windowStart' || err.dutyField === 'startAt' ||
-        ['protected_overlap', 'outlook_unverified'].includes(code) || (code === 'rebooking_required' && fixed)) {
+        BOOKING_CONFLICTS.includes(code) || (code === 'rebooking_required' && fixed)) {
         scheduling.current.open = true
       }
-      if (code === 'rebooking_required' && !fixed) travel.current.open = true
+      if ((code === 'rebooking_required' && !fixed) || code === 'invalid_import'
+        || found.some((conflict) => TRAVEL_CONFLICTS.includes(conflict.code))) travel.current.open = true
+    } finally {
       setBusy(false)
     }
   }
@@ -111,10 +148,10 @@ export default function AssignDutyDialog({ options, officers, categories, priori
           if (section) section.open = true
         }}>
           <DialogBody className="assign-duty-body">
-            <DialogTitle className="assign-duty-title">{duty ? 'Edit duty assignment' : 'Assign duty'}</DialogTitle>
+            <DialogTitle className="assign-duty-title">{importReview?.title || (duty ? 'Edit duty assignment' : 'Assign duty')}</DialogTitle>
             <DialogContent className="assign-duty-content">
               <fieldset className="planning-form assign-duty-form" disabled={busy}>
-                <div className="planning-form-wide assign-duty-source">
+                {importReview ? <div className="planning-form-wide todo-extraction"><h3>Reviewed email duty</h3><p>{importReview.notice}</p>{importReview.facts?.issue && <p><strong>Reported issue</strong> {importReview.facts.issue}</p>}{importReview.facts?.concern && <p><strong>Reported concern</strong> {importReview.facts.concern}</p>}{importReview.duplicateReview}</div> : <div className="planning-form-wide assign-duty-source">
                   <span id={sourceLabel} className="assign-duty-source-label">Assignment source</span>
                   <div className="assign-duty-source-options" role="radiogroup" aria-labelledby={sourceLabel}>
                     {assignmentSources.map(({ value, title, description, Icon }) => {
@@ -144,12 +181,12 @@ export default function AssignDutyDialog({ options, officers, categories, priori
                         officerId: !duty && kase && officers.some(({ id: officerId }) => officerId === kase.ownerId) ? kase.ownerId : old.officerId,
                       }))
                     }} />}
-                </div>
+                </div>}
                 <Field label="Duty title" required hint="Visible to authorised teammates." className="planning-form-wide assign-duty-essential">
                   <Input {...bind('title')} className="assign-duty-rounded-control" placeholder="Enter duty title" required maxLength={160} />
                 </Field>
                 <Field label="Assigned officer" required className="assign-duty-essential">
-                  <Select {...bind('officerId')} className="assign-duty-rounded-control" required>
+                  <Select {...bind('officerId')} className="assign-duty-rounded-control" disabled={Boolean(importReview)} required>
                     <option value="">Select an officer</option>
                     {officers.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
                   </Select>
@@ -169,7 +206,7 @@ export default function AssignDutyDialog({ options, officers, categories, priori
                     <option value="fixed">Fixed time · Protected</option>
                   </Select>
                 </Field>
-                <Field label="Estimated duration (minutes)" required className="assign-duty-essential">
+                <Field label={importReview ? "Estimated initial effort (minutes)" : "Estimated duration (minutes)"} required className="assign-duty-essential">
                   <Input {...bind('durationMinutes')} className="assign-duty-rounded-control" value={String(form.durationMinutes)}
                     type="number" min={1} max={1440} required />
                 </Field>
@@ -193,10 +230,23 @@ export default function AssignDutyDialog({ options, officers, categories, priori
                         <Field label="Ends (Singapore time)" required>
                           <Input {...bind('endAt')} type="datetime-local" required />
                         </Field>
-                        <Checkbox className="planning-form-wide" label="Booking requires verified Outlook availability"
-                          checked={form.requiresOutlook} onChange={(_, data) => set('requiresOutlook', data.checked === true)} />
+                        <div className="planning-form-wide assign-duty-note">
+                          <p>Checked against the officer’s working hours, lunch, unavailable periods, daily limit, travel and SyncAI calendar.
+                            Their Outlook calendar can’t be checked from your account. If this time must also be free in their Outlook, let the
+                            officer schedule it within this time against their own verified Outlook.</p>
+                          <Button type="button" size="small" appearance="secondary" disabled={!form.startAt || !form.endAt}
+                            onClick={scheduleAgainstOutlook}>Let the officer schedule it</Button>
+                        </div>
+                        {form.requiresOutlook && <MessageBar className="planning-form-wide" intent="warning" layout="multiline"><MessageBarBody>
+                          This booking is marked as needing verified Outlook availability, which SyncAI can’t confirm from your account, so it
+                          can’t be saved as a fixed time. Let the officer schedule it, or{' '}
+                          <Link as="button" type="button" inline onClick={() => set('requiresOutlook', false)}>remove the Outlook requirement</Link>.
+                        </MessageBarBody></MessageBar>}
                       </>
                     )}
+                    {outlookWindow && !fixed && <p className="planning-form-wide assign-duty-note">
+                      The officer’s planner will place this duty within the appointment window only where their Outlook calendar is verified
+                      free. It stays in their Unscheduled Tasks until then.</p>}
                     <Field label="Appointment window opens (Singapore time)">
                       <Input {...bind('windowStart')} type="datetime-local" required={Boolean(form.windowEnd)} />
                     </Field>
@@ -206,11 +256,11 @@ export default function AssignDutyDialog({ options, officers, categories, priori
                     <Field label="Deadline (Singapore time)">
                       <Input {...bind('deadline')} type="datetime-local" />
                     </Field>
-                    <Field label="SLA deadline (Singapore time)">
+                    {!importReview && <Field label="SLA deadline (Singapore time)">
                       <Input {...bind('slaDue')} type="datetime-local" />
-                    </Field>
+                    </Field>}
                   </DutySection>
-                  <DutySection title="Work location and travel" sectionRef={travel} summary={joined(
+                  <DutySection title="Work location and travel" sectionRef={travel} initiallyOpen={Boolean(importReview)} summary={joined(
                     form.fieldVisit && 'Field visit', form.location.trim(), form.fieldVisit && form.travelMinutes && `${form.travelMinutes} min travel`,
                     form.shareLocation && 'Shared location',
                   )}>
@@ -220,7 +270,7 @@ export default function AssignDutyDialog({ options, officers, categories, priori
                         <option value="field">Field visit</option>
                       </Select>
                     </Field>
-                    {form.fieldVisit && <Field label="Travel buffer (minutes)" required hint="Used between field visits at different or unknown locations.">
+                    {form.fieldVisit && <Field label="Travel buffer (minutes)" required hint="Reserved before the visit, unless the officer’s previous visit that day is at the same location.">
                       <Input {...bind('travelMinutes')} value={String(form.travelMinutes)} type="number" min={1} max={1440} required />
                     </Field>}
                     {rebookingRequired && (
@@ -233,7 +283,7 @@ export default function AssignDutyDialog({ options, officers, categories, priori
                     <Checkbox className="planning-form-wide" label="Share location with authorised teammates" checked={form.shareLocation}
                       onChange={(_event, data) => set('shareLocation', data.checked === true)} />
                   </DutySection>
-                  <DutySection title="Priority and scheduling preferences" sectionRef={preferences} summary={joined(
+                  <DutySection title="Priority and scheduling preferences" sectionRef={preferences} initiallyOpen={Boolean(importReview)} summary={joined(
                     form.priority && `${form.priority} priority`, !fixed && form.requiresFocus && 'Focus time',
                     canSplit && form.splittable && (form.minSegmentMinutes ? `Split · ${form.minSegmentMinutes} min minimum` : 'Split enabled'),
                   )}>
@@ -269,7 +319,7 @@ export default function AssignDutyDialog({ options, officers, categories, priori
                       <Textarea {...bind('remarks')} maxLength={2000} resize="vertical" rows={2} />
                     </Field>
                   </DutySection>
-                  {import.meta.env.DEV && !duty && <DutySection title="Development examples">
+                  {import.meta.env.DEV && !duty && !importReview && <DutySection title="Development examples">
                     {examples ? <Field label="Synthetic AI example" className="planning-form-wide">
                       <Select value={form.aiFixture || ''} onChange={(_, data) => selectExample(data.value)}>
                         <option value="">Choose an example</option>
@@ -281,9 +331,15 @@ export default function AssignDutyDialog({ options, officers, categories, priori
               </fieldset>
             </DialogContent>
             <DialogActions className="assign-duty-actions">
-              {error && <MessageBar className="assign-duty-error" intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
+              {error && <MessageBar className="assign-duty-error" intent="error"><MessageBarBody>
+                {conflicts.message === error && conflicts.items.length ? <>
+                  This booking doesn’t fit the officer’s availability:
+                  <ul className="assign-duty-conflicts">{conflicts.items.map((message) => <li key={message}>{message}</li>)}</ul>
+                </> : error}
+              </MessageBarBody></MessageBar>}
               <Button type="button" onClick={onClose} disabled={busy}>Cancel</Button>
-              <Button appearance="primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save duty'}</Button>
+              {importReview?.onReject && <Button type="button" className="planning-cancel-duty" disabled={busy} onClick={requestRejection}>Reject…</Button>}
+              <Button appearance="primary" type="submit" disabled={busy}>{busy ? 'Saving…' : importReview?.action || 'Save duty'}</Button>
             </DialogActions>
           </DialogBody>
         </form>
