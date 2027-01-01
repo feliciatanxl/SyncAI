@@ -81,3 +81,125 @@ jobs:
       - name: Verify frontend Docker & Caddy production build
         working-directory: client
         run: docker build --build-arg VITE_API_BASE_URL=/api -t syncai-frontend:ci .
+
+      - name: Verify Caddy SPA routing, security headers, streaming & proxy trust
+        run: |
+          trap 'docker rm -f caddy-ci >/dev/null 2>&1 || true' EXIT
+          docker run -d --name caddy-ci --network host -e PORT=18080 -e API_UPSTREAM=127.0.0.1:13000 syncai-frontend:ci
+          node --input-type=module <<'EOF'
+          import assert from 'node:assert/strict'
+          import http from 'node:http'
+
+          let holdSseRes = null
+          let holdAiRes = null
+          const api = http.createServer((req, res) => {
+            if (req.url === '/api/whatsapp/stream') {
+              res.writeHead(200, {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache, no-transform',
+                'X-Accel-Buffering': 'no',
+              })
+              res.write('event: connected\ndata: {"ok":true}\n\n')
+              holdSseRes = res
+              return
+            }
+            if (req.url === '/api/assistant' && req.method === 'POST') {
+              res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Accel-Buffering': 'no' })
+              res.write('first-chunk ')
+              holdAiRes = res
+              return
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({
+              url: req.url,
+              auth: req.headers.authorization || null,
+              xff: req.headers['x-forwarded-for'] || null,
+            }))
+          })
+          await new Promise((resolve) => api.listen(13000, '127.0.0.1', resolve))
+
+          try {
+            let health
+            for (let i = 0; i < 30; i += 1) {
+              try {
+                health = await fetch('http://127.0.0.1:18080/healthz')
+                if (health.status === 200) break
+              } catch { /* wait for Caddy */ }
+              await new Promise((r) => setTimeout(r, 200))
+            }
+            assert.equal(health?.status, 200)
+            assert.equal(await health.text(), 'ok')
+            assert.equal(health.headers.get('cache-control'), 'no-store')
+            assert.equal(health.headers.get('x-content-type-options'), 'nosniff')
+            assert.equal(health.headers.get('server'), null)
+
+            let assetPath = null
+            for (const path of ['/', '/login', '/app', '/status/404']) {
+              const r = await fetch(`http://127.0.0.1:18080${path}`)
+              assert.equal(r.status, 200, path)
+              assert.equal(r.headers.get('cache-control'), 'no-cache, must-revalidate', path)
+              assert.equal(r.headers.get('x-frame-options'), 'DENY', path)
+              assert.equal(r.headers.get('cross-origin-opener-policy'), 'same-origin-allow-popups', path)
+              assert.equal(r.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains', path)
+              assert.equal(r.headers.get('server'), null, path)
+              const csp = r.headers.get('content-security-policy') || ''
+              assert.match(csp, /connect-src 'self' https:\/\/login\.microsoftonline\.com https:\/\/login\.live\.com https:\/\/graph\.microsoft\.com/)
+              assert.match(csp, /frame-src 'self' blob: https:\/\/login\.microsoftonline\.com https:\/\/login\.live\.com/)
+              const html = await r.text()
+              assert.match(html, /id="root"/)
+              if (!assetPath) assetPath = html.match(/\/assets\/[^"']+\.js/)?.[0] || null
+            }
+            assert.ok(assetPath, 'Built HTML references an asset bundle')
+
+            const bundle = await fetch(`http://127.0.0.1:18080${assetPath}`)
+            assert.equal(bundle.status, 200)
+            assert.equal(bundle.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+            await bundle.body?.cancel()
+
+            const missing = await fetch('http://127.0.0.1:18080/assets/missing-check.js')
+            assert.equal(missing.status, 404)
+            assert.equal(missing.headers.get('cache-control'), 'no-store')
+            await missing.body?.cancel()
+
+            const proxied = await fetch('http://127.0.0.1:18080/api/cases/abc?filter=1', {
+              headers: { Authorization: 'Bearer tok-123', 'X-Forwarded-For': '9.9.9.9, 198.51.100.10' },
+            })
+            assert.equal(proxied.status, 200)
+            assert.deepEqual(await proxied.json(), {
+              url: '/api/cases/abc?filter=1',
+              auth: 'Bearer tok-123',
+              xff: '9.9.9.9, 198.51.100.10, 127.0.0.1',
+            })
+
+            const sse = await fetch('http://127.0.0.1:18080/api/whatsapp/stream')
+            assert.equal(sse.status, 200)
+            assert.equal(sse.headers.get('content-encoding'), null)
+            const sseReader = sse.body.getReader()
+            const sseFirst = new TextDecoder().decode((await sseReader.read()).value)
+            assert.match(sseFirst, /event: connected/)
+            holdSseRes?.end()
+            await sseReader.cancel()
+
+            const ai = await fetch('http://127.0.0.1:18080/api/assistant', { method: 'POST', body: '{}' })
+            assert.equal(ai.status, 200)
+            assert.equal(ai.headers.get('content-encoding'), null)
+            const aiReader = ai.body.getReader()
+            const aiFirst = new TextDecoder().decode((await aiReader.read()).value)
+            assert.equal(aiFirst, 'first-chunk ')
+            holdAiRes?.end('second-chunk')
+            const aiDecoder = new TextDecoder()
+            let aiRest = ''
+            for (;;) {
+              const { done, value } = await aiReader.read()
+              if (done) break
+              aiRest += aiDecoder.decode(value, { stream: true })
+            }
+            assert.equal(aiRest + aiDecoder.decode(), 'second-chunk')
+            await aiReader.cancel()
+          } finally {
+            holdSseRes?.end()
+            holdAiRes?.end()
+            api.closeAllConnections?.()
+            api.close()
+          }
+          EOF

@@ -205,6 +205,14 @@ test('trustProxy: 2 isolates per-client rate limits behind Railway Edge + Caddy 
   try {
     assert.equal((await fetch(url, { headers: { 'x-forwarded-for': '198.51.100.10, 100.64.0.1' } })).status, 200)
     assert.equal((await fetch(url, { headers: { 'x-forwarded-for': '198.51.100.10, 100.64.0.1' } })).status, 429)
+    // Spoofed leftmost X-Forwarded-For, X-Real-IP, or Forwarded cannot evade 2-hop right-to-left client resolution.
+    assert.equal((await fetch(url, {
+      headers: {
+        'x-forwarded-for': '9.9.9.9, 198.51.100.10, 100.64.0.1',
+        'x-real-ip': '203.0.113.250',
+        forwarded: 'for=203.0.113.251',
+      },
+    })).status, 429)
     assert.equal((await fetch(url, { headers: { 'x-forwarded-for': '198.51.100.20, 100.64.0.1' } })).status, 200)
   } finally {
     server.close()
