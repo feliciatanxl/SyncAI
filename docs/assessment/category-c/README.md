@@ -3,7 +3,7 @@
 - **Student Name:** Tan Xiu Li Felicia
 - **Team:** Team 24
 - **Individual Contribution:** Category C — Operations Command & Case Action Centre
-- **Baseline & Deployment Status:** `origin/main` (`f156e7c`, PR #40) + Railway full-stack preparation on `feature/railway-fullstack-deployment` (`syncai-webhook` live on Railway; `Postgres` V1–V14 live; `syncai-api` & `syncai-frontend` deployment config prepared)
+- **Baseline & Deployment Status:** `origin/main` (`f156e7c`, PR #40) + Railway full-stack preparation on `feature/railway-fullstack-deployment` ([PR #42](https://github.com/feliciatanxl/SyncAI/pull/42): `syncai-webhook` live on Railway; `Postgres` V1–V14 live; `syncai-api` & `syncai-frontend` deployment config CI/Docker/CodeQL verified on `060d884`, live deploy pending approval)
 
 ---
 

@@ -3,7 +3,7 @@
 - **Project Name:** SyncAI
 - **Client / Project Reference:** EM Services — Challenge PS 12i Smart Work Planner (Microsoft-based)
 - **Team:** IT2134 Team 24 (Charlisa Tan, Felicia Tan, Shamreen Rizmiya, Nann)
-- **Baseline Branch & Commit:** `origin/main` at `f156e7c` (PR #40 merged) + Railway full-stack preparation on `feature/railway-fullstack-deployment`
+- **Baseline Branch & Commit:** `origin/main` at `f156e7c` (PR #40 merged) + Railway full-stack preparation on `feature/railway-fullstack-deployment` ([PR #42](https://github.com/feliciatanxl/SyncAI/pull/42); CI & CodeQL verified on `060d884`, live Railway deployment pending approval)
 - **Schema Baseline:** **34 PostgreSQL tables** (`33` application tables + `schema_migrations`, migrations `V1–V14` validated directly against isolated PostgreSQL 18)
 
 ---

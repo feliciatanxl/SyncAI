@@ -31,7 +31,7 @@ User Browser
 Meta WhatsApp Cloud API ──(HTTPS POST)──▶ Railway Edge ──▶ syncai-webhook (untouched) ──▶ PostgreSQL (NOTIFY syncai_wa_sync)
 ```
 
-Because `/api/*` passes through **two** reverse proxies before reaching Express (`Railway Edge` → `syncai-frontend` Caddy → `syncai-api`), `syncai-api` sets `TRUST_PROXY=2` while Caddy trusts private/CGNAT proxy ranges (`private_ranges 100.64.0.0/10 fc00::/7`) so `express-rate-limit` sees each browser client's real IP.
+Because `/api/*` passes through **two** reverse proxies before reaching Express (`Railway Edge` → `syncai-frontend` Caddy → `syncai-api`), `syncai-api` sets `TRUST_PROXY=2` while Caddy sets `trusted_proxies static private_ranges 100.64.0.0/10 fc00::/7` plus **`trusted_proxies_strict`** (enforcing right-to-left `X-Forwarded-For` parsing inside Caddy matching Express's `proxy-addr` hop resolution). Spoofed leftmost `X-Forwarded-For`, `X-Real-IP`, and RFC 7239 `Forwarded` headers are rejected/ignored by the 2-hop right-to-left chain so `express-rate-limit` isolates each browser client's real IP.
 
 ---
 
@@ -165,7 +165,8 @@ In **Azure Portal → Microsoft Entra ID → App registrations → SyncAI → Au
 
 - **GitHub Actions ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml))**:
   - `test` job: runs prototype rule tests (`faketime`) and `server` unit + PostgreSQL 16 & 18 integration tests (`SKIP=0` enforced).
-  - `client` job: runs `npm ci`, `npm run lint`, `npm test`, `npm run build`, and `docker build --build-arg VITE_API_BASE_URL=/api -t syncai-frontend:ci .` to verify the Dockerfile and Caddyfile.
+  - `client` job: runs `npm ci`, `npm run lint`, `npm test`, `npm run build`, builds `syncai-frontend:ci` (`docker build --build-arg VITE_API_BASE_URL=/api -t syncai-frontend:ci .` including `caddy validate`), and starts an ephemeral `caddy-ci` container to verify SPA fallbacks (`/`, `/login`, `/app`, `/status/404`), `/healthz`, asset caching, missing-asset `404`, CSP/COOP/security headers, `/api` path/Bearer forwarding, right-to-left `X-Forwarded-For`, and unbuffered SSE + streamed AI responses.
+  - **PR #42 pre-deploy verification (`060d884`):** GitHub Actions CI run `53153470085` (`Server API & DB (16-alpine)` & `(18-alpine)`: 331 server + 187 prototype tests each with 0 skipped; `Client Lint, Test & Build`: 334 unit tests, Docker build, and live Caddy runtime check) and CodeQL run `53153468311` (0 alerts) all passed prior to merge. Live Railway deployment of `syncai-api` and `syncai-frontend` remains **pending PR approval and Railway service provisioning**.
 - **Railway GitHub Integration**:
   - Connect `feliciatanxl/SyncAI` (`main` branch) to `syncai-api` (Root Directory `/server`, Config File `/server/railway.api.toml`) and `syncai-frontend` (Root Directory `/client`, Config File `/client/railway.toml`).
   - Enable **Wait for CI** on both services so Railway only deploys after `.github/workflows/ci.yml` passes on `main`.

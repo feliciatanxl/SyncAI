@@ -2,7 +2,7 @@
 
 **Project:** SyncAI — EM Services Challenge PS 12i Smart Work Planner (Microsoft-based)  
 **Team:** IT2134 Team 24 (Charlisa Tan, Felicia Tan, Shamreen Rizmiya, Nann)  
-**Repository & Branch:** [`feliciatanxl/SyncAI`](https://github.com/feliciatanxl/SyncAI) · Branch `feature/railway-fullstack-deployment` (built on integrated `origin/main` `f156e7c`)  
+**Repository & Branch:** [`feliciatanxl/SyncAI`](https://github.com/feliciatanxl/SyncAI) · Branch `feature/railway-fullstack-deployment` ([PR #42](https://github.com/feliciatanxl/SyncAI/pull/42), built on integrated `origin/main` `f156e7c`)  
 **Format:** Live integrated demonstration on **one laptop** (no slides required). Each member has **5 minutes to demonstrate** their features followed by **3 minutes of technical Q&A**.
 
 ---
