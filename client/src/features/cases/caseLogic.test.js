@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { memberSections } from '../../lib/sections.js'
 import {
-  byPriority, canUseCaseCentre, caseBrief, shiftCounts, caseStage, caseSummary, checkTransition, closureReadiness, deadlineCountdown, detectFollowUps, formatDuration, STAGES, visibleCases,
+  byPriority, canUseCaseCentre, caseBrief, shiftCounts, caseStage, caseSummary, checkTransition, closureReadiness, deadlineCountdown, detectFollowUps, findUnresolvedAiPlaceholders, formatDuration, resolveLocalWhatsAppPlaceholders, STAGES, visibleCases,
 } from './caseLogic.js'
 import { demoCases } from './demoCases.js'
 
@@ -265,5 +265,26 @@ describe('v2 CRUD, archive, cycles, and drafting helpers', () => {
     expect(recs.some((r) => r.tab === 'blockers' && r.priority === 'high')).toBe(true)
     expect(logic.casePriorityAssessment(sample, now).level).toBe('immediate')
     expect(logic.caseRiskSignals(sample, now).length).toBeGreaterThan(0)
+  })
+})
+
+describe('WhatsApp AI placeholder protection (QA-01)', () => {
+  it('resolves known tokens locally from authorised case context without touching unresolved time/custom slots', () => {
+    const out = resolveLocalWhatsAppPlaceholders(
+      'Dear [Recipient], regarding [Case Number], inspection is scheduled at [Time]. Regards, [Your Name] ([Officer Name]).',
+      { contactName: 'Mrs Tan', caseNumber: 'CAS-2026-401', senderName: 'Officer One' },
+    )
+    expect(out).toBe('Dear Mrs Tan, regarding CAS-2026-401, inspection is scheduled at [Time]. Regards, Officer One (Officer One).')
+    expect(findUnresolvedAiPlaceholders(out)).toEqual(['[Time]'])
+  })
+
+  it('flags template placeholders while allowing ordinary operational square-bracket text', () => {
+    expect(findUnresolvedAiPlaceholders('Hi [Recipient], please confirm [Date] or {{slot}} and <insert note>')).toEqual([
+      '[Recipient]',
+      '[Date]',
+      '{{slot}}',
+      '<insert note>',
+    ])
+    expect(findUnresolvedAiPlaceholders('[URGENT] Check lift at [Blk 12] [#02-11] [2pm update] [1/2] completed.')).toEqual([])
   })
 })

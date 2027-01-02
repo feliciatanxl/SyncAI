@@ -162,7 +162,9 @@ export function CaseDetailsBody({
     comms: (kase.communications?.filter((c) => !c.withdrawnAt).length ?? kase.communicationsCount ?? 0) + (kase.whatsappTotalCount ?? 0),
   }
   const location = [kase.estate, kase.block, kase.unit].filter(Boolean).join(' · ')
-  const readyLabel = readiness.ready ? t('cases.ws.ready') : t('cases.ws.pending', { n: pending })
+  const readyLabel = readiness.ready
+    ? (stage === 'ready_for_closure' ? t('cases.ws.ready') : t('cases.ws.checksClear'))
+    : t('cases.ws.pending', { n: pending })
   const closeDisabled = locked || (!isManager && !approvalsReady)
 
   let primaryAction = null
@@ -227,7 +229,7 @@ export function CaseDetailsBody({
             </MenuTrigger>
             <MenuPopover>
               <MenuList>
-                {!locked && <MenuItem icon={<PersonAdd16Regular />} onClick={() => onTab('history')}>{t('cases.ws.reassign')}</MenuItem>}
+                {!locked && (isManager || approvalsReady) && <MenuItem icon={<PersonAdd16Regular />} onClick={() => onTab('history')}>{t('cases.ws.reassign')}</MenuItem>}
                 <MenuItem icon={<Chat16Regular />} onClick={() => onTab('comms')}>{t('cases.openComms')}</MenuItem>
                 {!locked && stage !== 'ready_for_closure' && (
                   <MenuItem icon={<Checkmark16Regular />} disabled={closeDisabled} onClick={() => onMove(kase.id, 'closed')}>
@@ -279,11 +281,11 @@ export function CaseDetailsBody({
               {t('cases.ws.assigned')}&nbsp;<strong>{officerName(kase.ownerId)}</strong>
             </Button>
             {location && <span className="small muted case-ws-location"><Location16Regular /> {location}</span>}
-            <span className="case-ws-due"><Countdown due={kase.deadline} now={now} /></span>
-            {kase.followUpDue && (
+            {!closed && !cancelled && <span className="case-ws-due"><Countdown due={kase.deadline} now={now} /></span>}
+            {!closed && !cancelled && kase.followUpDue && (
               <span className="small muted">{t('cases.followUpDueLabel')}: {fmtDate(kase.followUpDue, locale)}</span>
             )}
-            {!cancelled && (
+            {!closed && !cancelled && (
               <span className={`case-ws-readiness ${readiness.ready ? 'is-ready' : ''}`}>
                 {readiness.ready ? <Checkmark16Regular /> : <Clock16Regular />} {readyLabel}
               </span>
@@ -374,7 +376,7 @@ export function CaseDetailsBody({
   )
 }
 
-function TabPanel({ kase, tab, onTab, me, now, officers, reassignableOfficers, teams, integrations, whatsappStatus, officerName, actions, focusTarget, onClearFocus, onMove }) {
+function TabPanel({ kase, tab, onTab, me, now, officers, reassignableOfficers, teams, integrations, whatsappStatus, officerName, actions, focusTarget, onClearFocus, onMove, onOpenPlan }) {
   const [explainId, setExplainId] = useState(null)
   const [outcomeFocus, setOutcomeFocus] = useState(null)
   const activeFocus = focusTarget ?? outcomeFocus
@@ -399,7 +401,7 @@ function TabPanel({ kase, tab, onTab, me, now, officers, reassignableOfficers, t
             onMove={onMove}
           />
         )}
-        {tab === 'timeline' && <TimelineTab key={kase.id} kase={kase} me={me} actions={actions} integrations={integrations} focusTarget={activeFocus} />}
+        {tab === 'timeline' && <TimelineTab key={kase.id} kase={kase} me={me} actions={actions} integrations={integrations} focusTarget={activeFocus} onOpenPlan={onOpenPlan} />}
         {tab === 'followUps' && <FollowUps kase={kase} findings={detectFollowUps(kase, now)} onTab={(nextTab) => { clearFocus(); onTab(nextTab) }} onOutcome={openOutcome} openId={explainId} setOpenId={setExplainId} />}
         {tab === 'blockers' && <BlockersTab key={kase.id} kase={kase} actions={actions} focusTarget={activeFocus} onClearFocus={clearFocus} />}
         {tab === 'closure' && <ReadinessTab key={kase.id} kase={kase} me={me} onTab={(nextTab) => { clearFocus(); onTab(nextTab) }} actions={actions} focusTarget={activeFocus} onClearFocus={clearFocus} />}

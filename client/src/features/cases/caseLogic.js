@@ -618,3 +618,56 @@ export function caseInsights(cases, me, now = new Date()) {
   }
   return ctx
 }
+
+const PLACEHOLDER_EXACT_RE = /^(?:recipient(?:'s)?(?:\s+name)?|resident(?:'s)?(?:\s+name)?|contractor(?:'s)?(?:\s+name)?|contact(?:'s)?(?:\s+name)?|customer(?:'s)?(?:\s+name)?|client(?:'s)?(?:\s+name)?|(?:your|my|officer|staff|sender|manager|company|organisation|organization|team|estate|agency)(?:'s)?(?:\s+name)?|name|phone(?:\s+number)?|mobile(?:\s+number)?|email(?:\s+address)?|address|location|block(?:\s+number)?|unit(?:\s+number)?|floor|level|date|time(?:\s+slot)?|date\s*[/&-]\s*time|slot|case(?:\s+(?:number|id|ref|reference|title))?|issue|status|details|reason|signature|title|link|url|amount|fee|placeholder|tbd|xxx+|\.{3,})$/i
+const PLACEHOLDER_DIRECTIVE_RE = /^(?:(?:insert|enter|fill(?:\s+in)?|specify|provide|add|include|replace|type|write|state|select|update)\s+[^\n]{1,50}|your\s+[^\n]{1,35})$/i
+
+// Detects unresolved AI template tokens (e.g. [Recipient], [Your Name], [Insert time], {{name}}) while preserving
+// ordinary square-bracket text such as [Urgent], [Block 12], [#02-11], or [2pm update].
+export function findUnresolvedAiPlaceholders(rawText) {
+  const input = String(rawText ?? '')
+  if (!input) return []
+  const found = []
+  const seen = new Set()
+  const add = (token, inner) => {
+    const trimmed = String(inner ?? '').trim()
+    if (!trimmed) return
+    const normalized = trimmed.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim()
+    if (!PLACEHOLDER_EXACT_RE.test(normalized) && !PLACEHOLDER_DIRECTIVE_RE.test(normalized)) return
+    const key = token.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    found.push(token)
+  }
+  for (const m of input.matchAll(/\{\{([^{}\n]{1,64})\}\}|\[\[([^[\]\n]{1,64})\]\]|\[([^[\]\n]{1,64})\]|<([^<>\n]{1,64})>/g)) {
+    add(m[0], m[1] ?? m[2] ?? m[3] ?? m[4])
+  }
+  return found
+}
+
+// Substitutes known non-secret local context placeholders after AI returns a suggestion without ever sending
+// contact names to external AI providers. Unknown placeholders remain intact so humans review and fill them in.
+export function resolveLocalWhatsAppPlaceholders(rawText, { contactName = '', caseNumber = '', senderName = '' } = {}) {
+  const text = String(rawText ?? '')
+  if (!text) return ''
+  const clean = (val) => {
+    const s = String(val ?? '').trim()
+    return s && !findUnresolvedAiPlaceholders(s).length ? s : ''
+  }
+  const resolvedContact = clean(contactName)
+  const resolvedCase = clean(caseNumber)
+  const resolvedSender = clean(senderName)
+  return text.replace(/\{\{([^{}\n]{1,64})\}\}|\[\[([^[\]\n]{1,64})\]\]|\[([^[\]\n]{1,64})\]|<([^<>\n]{1,64})>/g, (full, a, b, c, d) => {
+    const inner = String(a ?? b ?? c ?? d ?? '').trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').toLowerCase()
+    if (resolvedContact && /^(?:recipient|resident|contractor|contact)(?:'s)?(?:\s+name)?$/.test(inner)) {
+      return resolvedContact
+    }
+    if (resolvedCase && /^case(?:\s+(?:number|id|ref|reference))?$/.test(inner)) {
+      return resolvedCase
+    }
+    if (resolvedSender && /^(?:your|my|officer|staff|sender)(?:'s)?\s+name$/.test(inner)) {
+      return resolvedSender
+    }
+    return full
+  })
+}

@@ -231,9 +231,57 @@ components:
           type: integer
         detailHydrated:
           type: boolean
+        linkedDuties:
+          type: array
+          description: Read-only Category B planning duties linked to this case, filtered by manager vs member ownership scope.
+          items:
+            $ref: '#/components/schemas/LinkedDutyDto'
         pendingRequest:
           type: object
           nullable: true
+    LinkedDutyDto:
+      type: object
+      properties:
+        assignmentId:
+          type: string
+          format: uuid
+        dutyId:
+          type: string
+          format: uuid
+        title:
+          type: string
+        category:
+          type: string
+        type:
+          type: string
+          enum: [flexible, fixed]
+        status:
+          type: string
+          enum: [unscheduled, scheduled, protected, completed, cancelled]
+        officerId:
+          type: string
+          format: uuid
+        officerName:
+          type: string
+        startAt:
+          type: string
+          format: date-time
+          nullable: true
+        endAt:
+          type: string
+          format: date-time
+          nullable: true
+        deadline:
+          type: string
+          format: date-time
+          nullable: true
+        durationMinutes:
+          type: integer
+        location:
+          type: string
+          nullable: true
+        progress:
+          type: object
     CaseDetail:
       allOf:
         - $ref: '#/components/schemas/CaseSummary'
@@ -704,6 +752,7 @@ paths:
                     $ref: '#/components/schemas/WhatsAppPublicStatus'
                   integrations:
                     type: object
+                    description: Integration capability flags (`tasksApi: true` for Category B My Plan duties hydration; `approvalsApi: false`; `rippleApi: false`).
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1940,7 +1989,7 @@ paths:
       - $ref: '#/components/parameters/ContactId'
     put:
       tags: [WhatsApp]
-      summary: Save or update an unsent per-officer WhatsApp composer draft
+      summary: Save or update an unsent per-officer WhatsApp composer draft (logs de-identified activity event without draft text)
       requestBody:
         required: true
         content:
@@ -1967,7 +2016,7 @@ paths:
           description: Saved draft object.
     delete:
       tags: [WhatsApp]
-      summary: Discard caller's saved draft for this contact
+      summary: Discard caller's saved draft for this contact (logs de-identified activity event)
       responses:
         '200':
           description: Deletion result.
@@ -2148,6 +2197,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          description: Unresolved AI draft placeholders detected (`unresolved_placeholder`) while permitting ordinary bracketed text.
         '503':
           description: WhatsApp outbound sending disabled or unconfigured.
 
@@ -2179,6 +2230,8 @@ paths:
           description: Deduplicated retry replay.
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          description: Failed message contains unresolved AI draft placeholders (`unresolved_placeholder`).
 
   /cases/{id}/whatsapp/messages/{messageId}/reconcile:
     parameters:

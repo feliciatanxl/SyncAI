@@ -10,6 +10,7 @@ import {
   caseStage, checkArchive, checkCancel, checkReinstate, checkTransition, closureGaps, wouldCreateCheckpointCycle,
 } from './caseRules.js'
 import { validateEvidenceFile } from './evidenceFiles.js'
+import { effortBalance, progressColumns, progressJoins } from './dutyProgress.js'
 import { redact } from './guardrails.js'
 import { createCaseCommsStore } from './caseComms.js'
 import { normalizeOrgDisplayPhone, sanitizeMetaDetail } from './whatsapp.js'
@@ -669,7 +670,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
     }
   }
 
-  async function hydrate(db, rows, { summaryOnly = false, userId = null } = {}) {
+  async function hydrate(db, rows, { summaryOnly = false, userId = null, userRole = null } = {}) {
     if (!rows.length) return []
     const ids = rows.map((r) => r.id)
     const q = async (sql, params = [ids]) => (await db.query(sql, params)).rows
@@ -809,6 +810,81 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
     const waByCase = new Map(waStats.map((w) => [w.caseId, w]))
     const cntByCase = new Map(summaryCounts.map((s) => [s.caseId, s]))
 
+    let linkedDuties = []
+    if (userId) {
+      const hasDuties = (await db.query("SELECT to_regclass('duties') IS NOT NULL AS ok")).rows[0]?.ok
+      if (hasDuties) {
+        const dutyRows = await q(
+          `SELECT d.case_id AS "caseId",
+                  a.id AS "assignmentId",
+                  d.id AS "dutyId",
+                  a.officer_id AS "officerId",
+                  coalesce(nullif(o.display_name, ''), o.email, 'Officer') AS "officerName",
+                  a.type,
+                  a.start_at AS "startAt",
+                  a.end_at AS "endAt",
+                  a.cancelled_at AS "cancelledAt",
+                  d.title,
+                  d.category,
+                  d.deadline,
+                  d.duration_minutes AS "durationMinutes",
+                  d.location,
+                  EXISTS (
+                    SELECT 1 FROM schedule_entries scheduled
+                    WHERE scheduled.assignment_id = a.id AND scheduled.active
+                  ) AS scheduled,
+                  ${progressColumns} AS effort
+           FROM duties d
+           JOIN duty_assignments a ON a.duty_id = d.id
+           JOIN users o ON o.id = a.officer_id
+           JOIN cases c ON c.id = d.case_id AND c.team_id = a.team_id
+           ${progressJoins}
+           WHERE d.case_id = ANY($1)
+             AND ($3::boolean OR a.officer_id = $2)
+           ORDER BY a.cancelled_at IS NOT NULL, coalesce(a.start_at, d.deadline, d.created_at) ASC, a.id`,
+          [ids, userId, userRole === 'manager'],
+        )
+        linkedDuties = dutyRows.map(({ effort, ...d }) => {
+          const progress = effortBalance(effort)
+          const status = d.cancelledAt
+            ? 'cancelled'
+            : progress.status === 'completed'
+              ? 'completed'
+              : progress.reviewRequired
+                ? 'review'
+                : progress.unscheduledMinutes > 0
+                  ? 'unscheduled'
+                  : d.type === 'fixed'
+                    ? 'protected'
+                    : 'scheduled'
+          return {
+            id: d.assignmentId,
+            assignmentId: d.assignmentId,
+            dutyId: d.dutyId,
+            caseId: d.caseId,
+            officerId: d.officerId,
+            officerName: d.officerName,
+            type: d.type,
+            title: d.title,
+            category: d.category,
+            status,
+            startAt: d.startAt,
+            endAt: d.endAt,
+            deadline: d.deadline,
+            durationMinutes: d.durationMinutes,
+            location: d.location || '',
+            progress: {
+              estimatedMinutes: progress.requiredMinutes,
+              plannedMinutes: progress.plannedMinutes,
+              completedMinutes: progress.completedMinutes,
+              unscheduledMinutes: progress.unscheduledMinutes,
+              recorded: progress.recorded,
+            },
+          }
+        })
+      }
+    }
+
     return rows.map((r) => {
       const ev = of(events, r.id)
       const caseContacts = of(contacts, r.id)
@@ -832,6 +908,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
           communicationsCount: cnt?.communicationsCount ?? 0,
         }),
         taskRefs: [],
+        linkedDuties: of(linkedDuties, r.id),
         blockers: of(blockers, r.id),
         checkpoints: of(checkpoints, r.id),
         evidence: of(evidence, r.id).map((item) => ({
@@ -897,7 +974,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
     return transaction(async (db) => {
       const row = (await db.query(`SELECT ${CASE_COLUMNS} FROM cases c WHERE c.id = $2 AND ${scope} FOR UPDATE OF c`, [user.id, id])).rows[0]
       if (!row) throw new RuleError(404, 'case_not_found', 'Case not found.')
-      const [kase] = await hydrate(db, [row], { userId: user.id })
+      const [kase] = await hydrate(db, [row], { userId: user.id, userRole: user.role })
       if (!allowArchived && kase.archivedAt) throw new RuleError(409, 'case_archived', 'Restore this archived case before modifying it.')
       if (!allowCancelled && (kase.cancelledAt || caseStage(kase) === 'cancelled')) {
         throw new RuleError(409, 'case_cancelled', 'Reinstate this cancelled case before modifying it.')
@@ -914,7 +991,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
          WHERE c.id = $1`,
         [id],
       )).rows
-      return (await hydrate(db, fresh, { userId: user.id }))[0]
+      return (await hydrate(db, fresh, { userId: user.id, userRole: user.role }))[0]
     })
   }
 
@@ -950,7 +1027,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
        ORDER BY c.deadline NULLS LAST, c.number`,
       [user.id],
     )).rows
-    return hydrate(db, rows, { summaryOnly, userId: user.id })
+    return hydrate(db, rows, { summaryOnly, userId: user.id, userRole: user.role })
   }
 
   async function getWhatsAppIntegrationStatus({ whatsappSync = null } = {}) {
@@ -1164,7 +1241,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         reassignableOfficers,
         teams,
         categories: CATEGORIES,
-        integrations: { tasksApi: false, approvalsApi: false, rippleApi: false },
+        integrations: { tasksApi: true, approvalsApi: false, rippleApi: false },
       }
     },
 
@@ -1179,7 +1256,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
          WHERE c.id = $2 AND ${scope}`,
         [user.id, id],
       )).rows
-      return (await hydrate(pool, rows, { userId: user.id }))[0] ?? null
+      return (await hydrate(pool, rows, { userId: user.id, userRole: user.role }))[0] ?? null
     },
 
     async create(user, body) {
@@ -1206,7 +1283,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
             `SELECT ${CASE_COLUMNS}, NULL::text AS "archivedByName", NULL::text AS "cancelledByName" FROM cases c WHERE c.created_by = $1 AND c.client_request_id = $2`,
             [user.id, requestId],
           )).rows
-          if (existing.length) return { ...(await hydrate(db, existing, { userId: user.id }))[0], deduplicated: true }
+          if (existing.length) return { ...(await hydrate(db, existing, { userId: user.id, userRole: user.role }))[0], deduplicated: true }
         }
         const year = new Date().getFullYear()
         const last = (await db.query(`SELECT max(substring(number from '^CAS-${year}-([0-9]+)$')::int) AS n FROM cases`)).rows[0].n ?? 0
@@ -1229,7 +1306,7 @@ export function createCaseStore(pool, { whatsapp = null, webhookRetry = undefine
         )
         await audit(db, id, user, 'case_created', { field: 'stage', before: null, after: 'open', reason: 'Case created' })
         const rows = (await db.query(`SELECT ${CASE_COLUMNS}, NULL::text AS "archivedByName", NULL::text AS "cancelledByName" FROM cases c WHERE c.id = $1`, [id])).rows
-        return (await hydrate(db, rows, { userId: user.id }))[0]
+        return (await hydrate(db, rows, { userId: user.id, userRole: user.role }))[0]
       })
     },
 

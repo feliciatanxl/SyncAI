@@ -8,6 +8,7 @@ import { after, before, beforeEach, describe, test } from 'node:test'
 import { createApp } from '../src/app.js'
 import { createAssistant } from '../src/assistant.js'
 import { CASE_SCHEMA, CASE_SCHEMA_V2, CASE_SCHEMA_V4, CASE_SCHEMA_V7, CASE_SCHEMA_V8, CASE_SCHEMA_V9, createCaseStore } from '../src/cases.js'
+import { createDutyStore } from '../src/dutyStore.js'
 import {
   CASE_EMAIL_INTAKE_FOUNDATION_SQL, PLANNING_DUTY_CASE_LINK_SQL,
   createPool, createUserStore, getMigrationStatus, migrate, MIGRATIONS, verifySchema,
@@ -1373,7 +1374,23 @@ describe('Case API (PostgreSQL)', { skip }, () => {
     ])
     await assert.rejects(
       verifySchema(pool),
-      /Missing: case_whatsapp_message_reads, whatsapp_org_settings, planning_email_imports, planning_email_import_sources, planning_email_imports\.duplicate_review, duty_progress\.travel, case_whatsapp_messages\.sender_role, case_whatsapp_messages\.send_method, case_whatsapp_messages\.event_seq\. Pending migrations: 9 whatsapp_shared_collaboration_v9, 10 planning_duty_case_link_repair, 11 whatsapp_message_ordering_and_attribution_v11, 12 planning_email_imports, 13 planning_email_duplicate_review, 14 planning_progress_travel_snapshot/,
+      (err) => {
+        for (const token of [
+          'case_whatsapp_message_reads',
+          'whatsapp_org_settings',
+          'planning_email_imports',
+          'planning_email_import_sources',
+          'planning_email_imports.duplicate_review',
+          'duty_progress.travel',
+          'case_whatsapp_messages.sender_role',
+          'case_whatsapp_messages.send_method',
+          'case_whatsapp_messages.event_seq',
+          'Pending migrations: 9 whatsapp_shared_collaboration_v9, 10 planning_duty_case_link_repair, 11 whatsapp_message_ordering_and_attribution_v11, 12 planning_email_imports, 13 planning_email_duplicate_review, 14 planning_progress_travel_snapshot',
+        ]) {
+          assert.ok(err.message.includes(token), `expected ${token} in ${err.message}`)
+        }
+        return true
+      },
     )
 
     // Apply V8 -> V11 upgrade
@@ -1463,6 +1480,135 @@ describe('Case API (PostgreSQL)', { skip }, () => {
       [schemaB],
     )
     assert.equal(colB.length, 1)
+  })
+
+  test('QA-04: hydrates authorised linked Category B planning duties with team/officer RBAC and computed status', async (t) => {
+    const qaSchema = 'qa04_' + randomUUID().replaceAll('-', '')
+    await pool.query(`CREATE SCHEMA ${qaSchema}`)
+    const qaUrl = new URL(url)
+    qaUrl.searchParams.set('options', `-c search_path=${qaSchema}`)
+    const qaPool = createPool(qaUrl.href)
+    t.after(async () => {
+      await qaPool.end()
+      await pool.query(`DROP SCHEMA IF EXISTS ${qaSchema} CASCADE`)
+    })
+    await migrate(qaPool, { maxRetries: 1 })
+
+    const addUser = async (name, role) => (
+      await qaPool.query(
+        `INSERT INTO users (tenant_id, object_id, email, display_name, role, status) VALUES ('t', $1, $2, $1, $3, 'active') RETURNING id`,
+        [name, `${name}@example.test`, role],
+      )
+    ).rows[0].id
+    const qaIds = {
+      mgrA: await addUser('mgrA', 'manager'),
+      mgrB: await addUser('mgrB', 'manager'),
+      offA: await addUser('offA', 'member'),
+      offA2: await addUser('offA2', 'member'),
+      offB: await addUser('offB', 'member'),
+      admin: await addUser('admin', 'admin'),
+      teamA: (await qaPool.query(`INSERT INTO teams (name) VALUES ('Team A') RETURNING id`)).rows[0].id,
+      teamB: (await qaPool.query(`INSERT INTO teams (name) VALUES ('Team B') RETURNING id`)).rows[0].id,
+    }
+    await qaPool.query(
+      `INSERT INTO team_memberships (team_id, user_id, kind) VALUES ($1, $3, 'manager'), ($1, $4, 'member'), ($1, $5, 'member'), ($2, $6, 'manager'), ($2, $7, 'member')`,
+      [qaIds.teamA, qaIds.teamB, qaIds.mgrA, qaIds.offA, qaIds.offA2, qaIds.mgrB, qaIds.offB],
+    )
+    qaIds.A1 = (
+      await qaPool.query(
+        `INSERT INTO cases (number, team_id, owner_id, title, urgency, stage, deadline) VALUES ('CAS-QA04-1', $1, $2, 'Case A1', 'high', 'in_progress', now() + interval '1 day') RETURNING id`,
+        [qaIds.teamA, qaIds.offA],
+      )
+    ).rows[0].id
+
+    const pApp = createApp({
+      verifyToken,
+      users: createUserStore(qaPool),
+      cases: createCaseStore(qaPool),
+      duties: createDutyStore(qaPool),
+      assistant: createAssistant({ apiKey: null }),
+    })
+    const pServer = pApp.listen(0)
+    const pBase = `http://localhost:${pServer.address().port}`
+    t.after(async () => {
+      await new Promise((resolve) => pServer.close(resolve))
+    })
+
+    const pCall = async (who, method, path, body) => {
+      const res = await fetch(`${pBase}/api${path}`, {
+        method,
+        headers: {
+          ...(who && { authorization: `Bearer t/${who}` }),
+          ...(body !== undefined && { 'content-type': 'application/json' }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      const text = await res.text()
+      return { status: res.status, body: text ? JSON.parse(text) : null }
+    }
+
+    const baseDuty = {
+      description: 'Inspect corridor issue linked to case',
+      category: 'Inspection',
+      deadline: '2027-01-15T09:00:00.000Z',
+      location: 'Blk 211 #05-12',
+      factors: { service: 'Follow up with resident' },
+      remarks: 'Carry checklist',
+    }
+    const unschedRes = await pCall('mgrA', 'POST', '/planning/assignments', {
+      ...baseDuty, title: 'OffA unscheduled check', officerId: qaIds.offA, caseId: qaIds.A1, type: 'flexible', durationMinutes: 45,
+    })
+    assert.equal(unschedRes.status, 201)
+
+    const teammateRes = await pCall('mgrA', 'POST', '/planning/assignments', {
+      ...baseDuty, title: 'OffA2 future site visit', officerId: qaIds.offA2, caseId: qaIds.A1, type: 'fixed', durationMinutes: 60, startAt: '2027-01-11T02:00:00.000Z', endAt: '2027-01-11T03:00:00.000Z',
+    })
+    assert.equal(teammateRes.status, 201)
+
+    const elapsedRes = await pCall('mgrA', 'POST', '/planning/assignments', {
+      ...baseDuty, title: 'OffA elapsed visit', officerId: qaIds.offA, caseId: qaIds.A1, type: 'fixed', durationMinutes: 30, startAt: '2027-01-11T05:30:00.000Z', endAt: '2027-01-11T06:00:00.000Z',
+    })
+    assert.equal(elapsedRes.status, 201)
+    const progRes = await pCall('offA', 'PUT', `/planning/assignments/${elapsedRes.body.id}/progress`, {
+      completedMinutes: 30,
+      assignmentRevision: 1,
+    })
+    assert.equal(progRes.status, 200)
+
+    // Cross-team link must be rejected
+    const crossLink = await pCall('mgrB', 'POST', '/planning/assignments', {
+      ...baseDuty, title: 'Unauthorized cross-team', officerId: qaIds.offB, caseId: qaIds.A1, type: 'flexible', durationMinutes: 30,
+    })
+    assert.ok(crossLink.status === 403 || crossLink.status === 404)
+
+    // Officer A sees only their own linked duties on Case A1 (never OffA2's duty); GET /cases exposes integrations.tasksApi = true
+    const offAList = await pCall('offA', 'GET', '/cases?summary=1')
+    assert.equal(offAList.status, 200)
+    assert.equal(offAList.body.integrations?.tasksApi, true)
+    const offADetail = await pCall('offA', 'GET', `/cases/${qaIds.A1}`)
+    assert.equal(offADetail.status, 200)
+    assert.equal(offADetail.body.linkedDuties.length, 2)
+    assert.equal(offADetail.body.linkedDuties.some((d) => d.officerId === qaIds.offA2), false)
+    assert.equal(offADetail.body.linkedDuties.find((d) => d.title === 'OffA unscheduled check')?.status, 'unscheduled')
+    assert.equal(offADetail.body.linkedDuties.find((d) => d.title === 'OffA elapsed visit')?.status, 'completed')
+
+    // Manager A sees all 3 Team A linked duties on Case A1 (in both detail and summary list)
+    const mgrADetail = await pCall('mgrA', 'GET', `/cases/${qaIds.A1}`)
+    assert.equal(mgrADetail.status, 200)
+    assert.equal(mgrADetail.body.linkedDuties.length, 3)
+    assert.equal(mgrADetail.body.linkedDuties.find((d) => d.title === 'OffA2 future site visit')?.status, 'protected')
+
+    const mgrAList = await pCall('mgrA', 'GET', '/cases?summary=1')
+    assert.equal(mgrAList.status, 200)
+    assert.equal(mgrAList.body.integrations?.tasksApi, true)
+    const listA1 = mgrAList.body.cases.find((c) => c.id === qaIds.A1)
+    assert.equal(listA1.linkedDuties.length, 3)
+
+    // Cross-team & unassigned peer remain blocked on Case A1
+    for (const outsider of ['offA2', 'mgrB', 'offB']) {
+      assert.equal((await pCall(outsider, 'GET', `/cases/${qaIds.A1}`)).status, 404)
+    }
+    assert.equal((await pCall('admin', 'GET', `/cases/${qaIds.A1}`)).status, 403)
   })
 })
 
