@@ -52,6 +52,15 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
   const [planLink, setPlanLink] = useState(null)
   const notifState = useCaseNotifications(me, getToken, current, casesVersion)
 
+  useEffect(() => {
+    const onOpenPlan = (e) => {
+      setPlanLink(e?.detail ?? null)
+      setSection('plan')
+    }
+    window.addEventListener('syncai:open-plan', onOpenPlan)
+    return () => window.removeEventListener('syncai:open-plan', onOpenPlan)
+  }, [])
+
   const openFromNotification = (nextSection, notif) => {
     setSection(nextSection)
     if (notif?.caseId) {

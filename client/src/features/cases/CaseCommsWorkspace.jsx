@@ -17,7 +17,7 @@ import {
 } from '@fluentui/react-icons'
 import { useLocale, useT } from '../../lib/i18n.js'
 import { SINGAPORE } from '../../lib/time.js'
-import { activeBlockers, activeCheckpoints, caseStage, detectFollowUps, extractTaskDraft } from './caseLogic.js'
+import { activeBlockers, activeCheckpoints, caseStage, detectFollowUps, extractTaskDraft, findUnresolvedAiPlaceholders, resolveLocalWhatsAppPlaceholders } from './caseLogic.js'
 import { StageBadge, UrgencyBadge } from './CaseViews.jsx'
 
 const MAX_CONTEXT_MSGS = 5
@@ -149,6 +149,28 @@ const derivedStatusOf = (c) => c?.conversationStatus || (
 
 const statusPriority = { sending_failed: 0, needs_reply: 1, followup_required: 2, awaiting_response: 3, up_to_date: 4 }
 
+// Selects the default conversation preferring active unread/recent threads without interrupting active drafts.
+function pickDefaultContactId(list = [], prevId = '', draftsByContact = {}) {
+  if (prevId && list.some((c) => c.id === prevId)) return prevId
+  const activeDraftOwner = Object.entries(draftsByContact).find(([, ds]) => ds?.draft?.trim())?.[0]
+  if (activeDraftOwner && list.some((c) => c.id === activeDraftOwner)) return activeDraftOwner
+  const sorted = [...list].sort((a, b) => {
+    const aOff = a.active === false ? 1 : 0
+    const bOff = b.active === false ? 1 : 0
+    if (aOff !== bOff) return aOff - bOff
+    const aUnread = (a.unreadCount || 0) > 0 ? 0 : 1
+    const bUnread = (b.unreadCount || 0) > 0 ? 0 : 1
+    if (aUnread !== bUnread) return aUnread - bUnread
+    const pa = statusPriority[derivedStatusOf(a)] ?? 9
+    const pb = statusPriority[derivedStatusOf(b)] ?? 9
+    if (pa !== pb) return pa - pb
+    const ta = new Date(a.lastMessageAt || a.createdAt || 0).getTime()
+    const tb = new Date(b.lastMessageAt || b.createdAt || 0).getTime()
+    return tb - ta
+  })
+  return sorted[0]?.id ?? ''
+}
+
 const senderRoleLabel = (role, t) => (
   role === 'manager'
     ? t('cases.comm.roleManager')
@@ -193,7 +215,7 @@ const classifyWaError = (msgOrStatus, t) => {
   return msgOrStatus?.errorMessage || ''
 }
 
-function getAvailabilityInfo({ contact, waStatus, sendMode, hasTemplate, locked, draftText, t, locale }) {
+function getAvailabilityInfo({ contact, waStatus, sendMode, hasTemplate, locked, draftText, unresolvedPlaceholders = [], t, locale }) {
   if (locked) {
     return { tone: 'neutral', text: t('cases.comm.availArchived'), canSend: false, disabledReason: t('cases.comm.availArchived') }
   }
@@ -224,17 +246,23 @@ function getAvailabilityInfo({ contact, waStatus, sendMode, hasTemplate, locked,
   const availText = contact.windowOpen
     ? (contact.windowOpenUntil ? t('cases.comm.availUntil', { time: fmtSgFull(contact.windowOpenUntil, locale) }) : t('cases.comm.availCanReply'))
     : closedText
+  const placeholderReason = unresolvedPlaceholders.length > 0
+    ? t('cases.wa.unresolvedPlaceholders', { tokens: unresolvedPlaceholders.join(', ') })
+    : ''
   if (SHOW_WHATSAPP_TEMPLATES && sendMode === 'template') {
-    const ok = hasTemplate && draftText.trim().length > 0
+    const ok = hasTemplate && draftText.trim().length > 0 && unresolvedPlaceholders.length === 0
     return {
       tone: contact.windowOpen ? 'success' : 'warning',
       text: availText,
       canSend: ok,
-      disabledReason: !hasTemplate ? t('cases.wa.noTemplates') : !draftText.trim() ? t('cases.wa.draftPlaceholder') : '',
+      disabledReason: placeholderReason || (!hasTemplate ? t('cases.wa.noTemplates') : !draftText.trim() ? t('cases.wa.draftPlaceholder') : ''),
     }
   }
   if (!contact.windowOpen) {
     return { tone: 'warning', text: availText, canSend: false, disabledReason: closedText }
+  }
+  if (unresolvedPlaceholders.length > 0) {
+    return { tone: 'warning', text: availText, canSend: false, disabledReason: placeholderReason }
   }
   return {
     tone: 'success',
@@ -370,6 +398,28 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
   const scrollRafRef = useRef(0)
   const lastSavedSigRef = useRef({})
   const pollFnRef = useRef(null)
+  const draftsByContactRef = useRef({})
+  const insightsBtnRef = useRef(null)
+  const insightsCloseRef = useRef(null)
+  const wasInsightsOpenRef = useRef(false)
+
+  useEffect(() => {
+    draftsByContactRef.current = draftsByContact
+  }, [draftsByContact])
+
+  useEffect(() => {
+    if (typeof requestAnimationFrame !== 'function') {
+      wasInsightsOpenRef.current = insightsOpen
+      return undefined
+    }
+    if (insightsOpen && !wasInsightsOpenRef.current) {
+      requestAnimationFrame(() => insightsCloseRef.current?.focus?.())
+    } else if (!insightsOpen && wasInsightsOpenRef.current) {
+      requestAnimationFrame(() => insightsBtnRef.current?.focus?.())
+    }
+    wasInsightsOpenRef.current = insightsOpen
+    return undefined
+  }, [insightsOpen])
 
   const selectedContact = contacts.find((c) => c.id === selectedContactId) ?? contacts[0] ?? null
   useEffect(() => {
@@ -445,9 +495,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
       const list = res?.contacts ?? []
       setContacts(list)
       if (res?.whatsappStatus) setWaLiveStatus(res.whatsappStatus)
-      setSelectedContactId((prev) => (prev && list.some((c) => c.id === prev)
-        ? prev
-        : (list.find((c) => c.active !== false)?.id ?? list[0]?.id ?? '')))
+      setSelectedContactId((prev) => pickDefaultContactId(list, prev, draftsByContactRef.current))
     } catch (err) {
       if (err?.name === 'AbortError' || signal?.aborted) return
       if (!silent) setContactsError(err.message)
@@ -744,6 +792,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
   const effectiveBody = currentDraftState.sendMode === 'template' && activeTemplate
     ? activeTemplate.bodyText.replace(/\{\{(\d+)\}\}/g, (_, idx) => currentDraftState.templateVars[Number(idx) - 1]?.trim() || `[#${idx}]`)
     : currentDraftState.draft
+  const unresolvedPlaceholders = useMemo(() => findUnresolvedAiPlaceholders(effectiveBody), [effectiveBody])
 
   const availability = getAvailabilityInfo({
     contact: selectedContact,
@@ -752,6 +801,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
     hasTemplate: Boolean(activeTemplate),
     locked,
     draftText: effectiveBody,
+    unresolvedPlaceholders,
     t,
     locale,
   })
@@ -862,7 +912,12 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
         existingDraft: ds.draft,
         instruction: ds.instruction,
       })
-      const suggestedText = res?.draft || ''
+      const rawSuggested = res?.draft || ''
+      const suggestedText = resolveLocalWhatsAppPlaceholders(rawSuggested, {
+        contactName: selectedContact.name,
+        caseNumber: kase.number,
+        senderName: me?.displayName,
+      })
       const hasExistingDraft = Boolean(ds.draft && ds.draft.trim())
       const isAdditiveSuggest = mode === 'generate' || mode === 'progress_update'
       if (hasExistingDraft && isAdditiveSuggest && suggestedText) {
@@ -974,7 +1029,11 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
       }))
       setIntelByContact((prev) => ({
         ...prev,
-        [targetContactId || '_case']: { items, meta: { aiSource: res?.aiSource, model: res?.model, fallbackReason: res?.fallbackReason } },
+        [targetContactId || '_case']: {
+          items,
+          analyzedAt: new Date().toISOString(),
+          meta: { aiSource: res?.aiSource, model: res?.model, fallbackReason: res?.fallbackReason },
+        },
       }))
     } catch (err) {
       setIntelError(err.message)
@@ -1026,6 +1085,11 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
 
   const sendViaWhatsApp = async () => {
     if (!actions?.sendWhatsAppMessage || !selectedContact?.id || !currentDraftState.sendConfirmed) return
+    const bodyPlaceholders = findUnresolvedAiPlaceholders(effectiveBody)
+    if (bodyPlaceholders.length > 0) {
+      setSendError(t('cases.wa.unresolvedPlaceholders', { tokens: bodyPlaceholders.join(', ') }))
+      return
+    }
     const targetContactId = selectedContact.id
     const raw = draftsByContact[targetContactId]
     const ds = { ...EMPTY_DRAFT_STATE(), ...(raw ?? {}), sendMode: raw?.sendMode || currentDraftState.sendMode || 'freeform' }
@@ -1325,6 +1389,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
           )}
           {subtab === 'conversations' && (
             <Button
+              ref={insightsBtnRef}
               size="small"
               appearance={insightsOpen ? 'secondary' : 'subtle'}
               icon={<Sparkle16Regular />}
@@ -2028,6 +2093,11 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
 
                       {draftError && <MessageBar intent="error"><MessageBarBody>{draftError}</MessageBarBody></MessageBar>}
                       {sendError && <MessageBar intent="error"><MessageBarBody>{sendError}</MessageBarBody></MessageBar>}
+                      {unresolvedPlaceholders.length > 0 && (
+                        <MessageBar intent="warning" className="comm-composer-bar">
+                          <MessageBarBody>{t('cases.wa.unresolvedPlaceholders', { tokens: unresolvedPlaceholders.join(', ') })}</MessageBarBody>
+                        </MessageBar>
+                      )}
                       {routeNotice && <MessageBar intent="success"><MessageBarBody>{routeNotice}</MessageBarBody></MessageBar>}
                       {sendNotice && <MessageBar intent="success"><MessageBarBody>{sendNotice}</MessageBarBody></MessageBar>}
 
@@ -2092,7 +2162,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                                   </button>
                                 </span>
                               </div>
-                              <div className="muted small">{currentDraftState.pendingSuggestion.text}</div>
+                              <p className="muted small comm-suggestion-preview-text">{currentDraftState.pendingSuggestion.text}</p>
                             </div>
                           </MessageBarBody>
                         </MessageBar>
@@ -2284,6 +2354,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                   intelError={intelError}
                   intelSavedNote={intelSavedNote}
                   waMessagesCount={waMessages.length}
+                  closeBtnRef={insightsCloseRef}
                   onClose={() => setInsightsOpen(false)}
                   onSummarize={runSummarize}
                   onSuggestReply={actions?.draftWhatsAppReply && selectedContact?.active !== false && !locked ? () => runAiDraft('generate') : null}
@@ -2746,6 +2817,9 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                   {t('cases.wa.confirmRecipient')}: <strong>{selectedContact.name}</strong> ({selectedContact.maskedPhone || '—'}) · {currentDraftState.sendMode === 'template' ? (activeTemplate?.name || 'Template') : t('cases.wa.modeFreeform')}
                 </p>
                 <div className="pt-box small pt-wa-body">{effectiveBody}</div>
+                {unresolvedPlaceholders.length > 0 && (
+                  <MessageBar intent="warning"><MessageBarBody>{t('cases.wa.unresolvedPlaceholders', { tokens: unresolvedPlaceholders.join(', ') })}</MessageBarBody></MessageBar>
+                )}
                 <label className="pt-check-card">
                   <input
                     type="checkbox"
@@ -2761,7 +2835,7 @@ function CaseCommsInner({ kase, me, teams, actions, integrations, whatsappStatus
                 <Button
                   appearance="primary"
                   icon={<Send16Regular />}
-                  disabled={!currentDraftState.sendConfirmed || sendBusy}
+                  disabled={!currentDraftState.sendConfirmed || unresolvedPlaceholders.length > 0 || sendBusy}
                   onClick={sendViaWhatsApp}
                 >
                   {sendBusy ? t('cases.wa.sendingNow') : t('cases.wa.confirmSendNow')}
@@ -3199,7 +3273,7 @@ function TemplateSelectionDialog({
 
 function InsightsContent({
   kase, locked, selectedContact, summary, summaryBusy, draftBusy, intel, intelBusy, intelError, intelSavedNote,
-  waMessagesCount, onClose, onSummarize, onSuggestReply, onIdentify, onSaveCheckpoint, onDismissItem, onUpdateItem, actions,
+  waMessagesCount, closeBtnRef, onClose, onSummarize, onSuggestReply, onIdentify, onSaveCheckpoint, onDismissItem, onUpdateItem, actions,
 }) {
   const t = useT()
   const locale = useLocale()
@@ -3213,7 +3287,7 @@ function InsightsContent({
     <div className="comm-insights-inner">
       <div className="pt-row comm-insights-head">
         <strong>{t('cases.comm.insightsTitle')}</strong>
-        <Button size="small" appearance="subtle" icon={<Dismiss16Regular />} aria-label={t('cases.closeDetails')} onClick={onClose} />
+        <Button ref={closeBtnRef} size="small" appearance="subtle" icon={<Dismiss16Regular />} aria-label={t('cases.closeDetails')} onClick={onClose} />
       </div>
 
       {/* 1. Conversation Summary */}
@@ -3256,6 +3330,9 @@ function InsightsContent({
         </div>
         {intelError && <MessageBar intent="error"><MessageBarBody>{intelError}</MessageBarBody></MessageBar>}
         {intelSavedNote && <p className="small pt-ok pt-m0">{intelSavedNote}</p>}
+        {intel.analyzedAt && intel.items.length === 0 && !intelBusy && !intelError && (
+          <p className="small muted pt-m0">{t('cases.wa.noFollowUpsFound')}</p>
+        )}
         {intel.items.length > 0 && (
           <div className="pt-list8">
             {intel.meta?.fallbackReason && <p className="small muted pt-m0">{intel.meta.fallbackReason}</p>}

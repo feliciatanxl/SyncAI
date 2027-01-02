@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 // End-to-end Category C UI/UX integration tests against a faithful API adapter mock.
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -858,4 +861,181 @@ describe('Category C full-stack CRUD UI workflows', () => {
       vi.useRealTimers()
     }
   }, 15_000)
+
+  it('QA-04, QA-10, QA-18, QA-19 & Phase 4: shows linked My Plan duties, accurate open/closed readiness, AI brief notice, member RBAC hiding & dialog focus restore', async () => {
+    const clearInProgressCase = {
+      id: 'c-clear',
+      number: 'CAS-2026-201',
+      title: 'Inspect stairwell light',
+      category: 'Inspection',
+      description: 'All checks done, awaiting manager stage move.',
+      estate: 'Zone A',
+      block: 'Blk 22',
+      unit: '#02-01',
+      urgency: 'low',
+      stage: 'in_progress',
+      ownerId: 'u1',
+      teamId: 'tm1',
+      version: 1,
+      deadline: future(10),
+      followUpDue: future(6),
+      archivedAt: null,
+      blockers: [],
+      checkpoints: [{ id: 'cp-ok', kind: 'inspection', title: 'Light check', completed: true, requiredForClosure: true }],
+      evidence: [{ id: 'ev-ok', title: 'Proof', type: 'Photo', status: 'verified', requiredForClosure: true, hasFile: true }],
+      timeline: [],
+      history: [],
+      communications: [],
+      linkedDuties: [{
+        assignmentId: 'asg-1',
+        dutyId: 'duty-1',
+        title: 'Site electrical check Blk 22',
+        category: 'Inspection',
+        type: 'fixed',
+        status: 'scheduled',
+        officerId: 'u1',
+        officerName: 'Officer One',
+        durationMinutes: 45,
+        location: 'Blk 22',
+        progress: { completedMinutes: 0, remainingMinutes: 45 },
+      }],
+      taskRefs: [],
+      pendingRequest: null,
+    }
+    const closedCase = {
+      id: 'c-closed',
+      number: 'CAS-2026-202',
+      title: 'Closed lift inspection',
+      category: 'Maintenance',
+      description: 'Completed and audited.',
+      estate: 'Zone A',
+      block: 'Blk 23',
+      unit: 'Lift B',
+      urgency: 'low',
+      stage: 'closed',
+      ownerId: 'u1',
+      teamId: 'tm1',
+      version: 2,
+      deadline: future(24),
+      followUpDue: null,
+      archivedAt: null,
+      blockers: [],
+      checkpoints: [{ id: 'cp-c', kind: 'inspection', title: 'Final audit', completed: true, requiredForClosure: true }],
+      evidence: [{ id: 'ev-c', title: 'Audit PDF', type: 'Report', status: 'verified', requiredForClosure: true, hasFile: true }],
+      timeline: [],
+      history: [],
+      communications: [],
+      linkedDuties: [],
+      taskRefs: [],
+      pendingRequest: null,
+    }
+
+    const svc = makeStatefulService([clearInProgressCase, closedCase], { me: member, approvalsApi: false })
+    svc.create = vi.fn(async (payload) => structuredClone({ ...clearInProgressCase, id: 'c-new', ...payload }))
+    svc.list = vi.fn(async () => ({
+      cases: structuredClone([clearInProgressCase, closedCase]),
+      archivedCount: 0,
+      officers,
+      managedOfficerIds: [],
+      teams,
+      categories: ['Inspection', 'Maintenance'],
+      integrations: { tasksApi: true, approvalsApi: false, rippleApi: false },
+    }))
+    svc.generateBrief = vi.fn(async () => ({
+      aiSource: 'groq',
+      aiSummary: 'Concise AI operational brief.',
+      fallbackReason: null,
+      recordedFacts: ['All required checks completed.'],
+    }))
+
+    const openPlanSpy = vi.fn()
+    window.addEventListener('syncai:open-plan', openPlanSpy)
+    try {
+      await render(<CaseActionCentre me={member} service={svc} />)
+
+      // 1. Dialog focus restoration on Create Case dialog Cancel (Phase 4)
+      const createBtn = document.querySelector('.case-create-btn')
+      expect(createBtn).toBeTruthy()
+      await act(async () => {
+        createBtn.focus()
+        createBtn.click()
+      })
+      expect(document.querySelector('[role="dialog"]')).toBeTruthy()
+      await act(async () => byText('[role="dialog"] button', /cancel/i).click())
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
+      expect(document.activeElement).toBe(createBtn)
+
+      // 2. Open in-progress case with cleared checks -> QA-10 shows "No closure items pending" (NOT premature "Ready for closure")
+      await act(async () => byText('tr', /CAS-2026-201/).click())
+      expect(document.querySelector('.case-ws-header')?.textContent).toContain(en['cases.ws.checksClear'])
+      expect(document.querySelector('.case-ws-header')?.textContent).not.toContain(en['cases.ws.ready'])
+
+      // 3. Team Member More menu hides Reassign Case when approvalsApi is false (Phase 4)
+      await act(async () => byText('.case-ws-topbar button', new RegExp(en['cases.ws.more'])).click())
+      expect(byText('[role="menuitem"]', en['cases.ws.reassign'])).toBeUndefined()
+
+      // 4. History tab shows non-API approvals guidance without dead Request reassignment button
+      await act(async () => byText('[role="tab"]', en['cases.d.history']).click())
+      expect(document.body.textContent).toContain(en['cases.approvalsUnavailable'])
+      expect(document.body.textContent).not.toContain('/api/approvals')
+      expect(byText('.case-tab-panel button', en['cases.requestReassign'])).toBeUndefined()
+
+      // 5. Timeline tab shows linked My Plan duty & dispatches syncai:open-plan without raw /api paths (QA-04)
+      await act(async () => byText('[role="tab"]', en['cases.d.timeline']).click())
+      expect(document.body.textContent).toContain('Site electrical check Blk 22')
+      expect(document.body.textContent).toContain(en['cases.tab.dutyStatus.scheduled'])
+      expect(document.body.textContent).not.toContain('/api/tasks')
+      expect(document.body.textContent).not.toContain('/api/ripple')
+      await act(async () => byText('.case-tab-panel button', en['cases.tab.openInPlan']).click())
+      expect(openPlanSpy).toHaveBeenCalledTimes(1)
+      expect(openPlanSpy.mock.calls[0][0].detail).toEqual({ assignmentId: 'asg-1', startAt: null })
+
+      // 6. Brief tab auto-loads Groq brief and distinguishes it from deterministic fallback (QA-19)
+      await act(async () => byText('[role="tab"]', en['cases.d.brief']).click())
+      await act(async () => { await Promise.resolve() })
+      expect(document.body.textContent).toContain(en['cases.brief.noticeAi'])
+
+      // 7. Closed case hides countdown timer and readiness badge (QA-18)
+      await act(async () => document.querySelector(`button[aria-label="${en['cases.closeDetails']}"]`).click())
+      await act(async () => byText('tr', /CAS-2026-202/).click())
+      expect(document.querySelector('.case-ws-header [role="timer"]')).toBeNull()
+      expect(document.querySelector('.case-ws-header')?.textContent).not.toContain(en['cases.ws.checksClear'])
+      expect(document.querySelector('.case-ws-header')?.textContent).not.toContain(en['cases.ws.ready'])
+    } finally {
+      window.removeEventListener('syncai:open-plan', openPlanSpy)
+    }
+  }, 15_000)
+
+  it('QA-12: automatically recovers via bounded backoff after transient initial API error', async () => {
+    const svc = makeStatefulService(seedCases())
+    const originalList = svc.list
+    svc.list = vi.fn()
+      .mockRejectedValueOnce(new ApiError(503, { message: 'Temporary database warm-up' }))
+      .mockImplementation((...args) => originalList(...args))
+
+    vi.useFakeTimers()
+    try {
+      await render(<CaseActionCentre me={manager} service={svc} />)
+      await act(async () => { await Promise.resolve() })
+      expect(document.body.textContent).toContain('Temporary database warm-up')
+
+      // Advance past transient recovery timer (base ~2s) so automatic retry restores full workspace
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_500) })
+      expect(svc.list).toHaveBeenCalledTimes(2)
+      expect(document.body.textContent).toContain('CAS-2026-101')
+    } finally {
+      vi.useRealTimers()
+    }
+  }, 15_000)
+
+  it('QA-06, QA-03 & Phase 4: stylesheet defines responsive wrapping for toolbar, card tables, tab labels, and AI suggestions', () => {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const casesCss = readFileSync(resolve(here, 'cases.css'), 'utf8')
+    const caseTabsCss = readFileSync(resolve(here, 'caseTabs.css'), 'utf8')
+    expect(casesCss).toMatch(/@media\s*\(max-width:\s*1120px\)/)
+    expect(casesCss).toMatch(/\.case-view-controls\s*\{[^}]*flex-wrap:\s*wrap/)
+    expect(casesCss).toMatch(/@media\s*\(max-width:\s*960px\)[^]*\.case-table\s+tbody\s+tr/)
+    expect(casesCss).toMatch(/\.case-ws-tab-label\s*\{[^}]*white-space:\s*normal/)
+    expect(caseTabsCss).toMatch(/\.comm-suggestion-preview-text\s*\{[^}]*white-space:\s*pre-wrap/)
+  })
 })

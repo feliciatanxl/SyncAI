@@ -635,4 +635,114 @@ describe('Communications workspace layout & direct in-app MVP WhatsApp workflow'
     await act(async () => byText('button', en['cases.comm.undoDraftChange']).click())
     expect(composer().value).toBe('My custom notes: ')
   }, 15000)
+
+  it('QA-01, QA-03, QA-14 & QA-22: resolves safe local placeholders, blocks unresolved ones, shows empty follow-up notice, and manages Insights focus', async () => {
+    const kase = seedCase()
+    const contacts = [
+      { id: 'ct-1', caseId: 'c1', name: 'Mrs Tan', contactType: 'resident', hasPhone: true, maskedPhone: '+65 •••• 1122', whatsappEligible: true, consentStatus: 'granted', windowOpen: true, active: true, unreadCount: 0, lastMessageAt: pastMin(5) },
+    ]
+    const actions = {
+      listContacts: vi.fn(async () => ({ contacts, whatsappStatus: { outboundConfigured: true, webhookConfigured: true, webhookReceiving: true } })),
+      listWhatsAppDrafts: vi.fn(async () => ({ drafts: [] })),
+      listWhatsAppMessages: vi.fn(async () => ({
+        messages: [{ id: 'wa-1', caseId: 'c1', contactId: 'ct-1', direction: 'inbound', messageMode: 'inbound', body: 'When can the inspector visit?', status: 'received', createdAt: pastMin(4) }],
+        hasMore: false,
+        contacts,
+      })),
+      draftWhatsAppReply: vi.fn(async () => ({
+        draft: 'Dear [Recipient], regarding [Case Number], we will inspect at [Time]. Regards, [Your Name].',
+        aiSource: 'groq',
+        cautions: [],
+      })),
+      analyzeCommunications: vi.fn(async () => ({ actions: [] })),
+      sendWhatsAppMessage: vi.fn(async (_id, payload) => ({
+        deduplicated: false,
+        outcome: 'sent',
+        message: { id: 'wa-sent', caseId: 'c1', contactId: 'ct-1', direction: 'outbound', messageMode: 'freeform', body: payload.body, status: 'accepted', createdAt: new Date().toISOString() },
+      })),
+    }
+
+    await renderNode(<CaseCommsWorkspace kase={kase} me={manager} teams={teams} actions={actions} />)
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
+
+    // 1. QA-01 & QA-03: With an existing draft, AI reply locally resolves [Recipient], [Case Number], [Your Name], previews suggestion, & leaves [Time] flagged
+    const composer = () => document.querySelector(`textarea[aria-label="${en['cases.wa.draftLabel']}"]`)
+    await setInput(composer(), 'Manual note kept until replaced')
+    await act(async () => byText('.comm-ai-bar button', en['cases.comm.suggestReply']).click())
+    const previewText = document.querySelector('.comm-suggestion-preview-text')?.textContent || ''
+    expect(previewText).toContain('Dear Mrs Tan, regarding CAS-2026-401, we will inspect at [Time]. Regards, Manager One.')
+    expect(previewText).not.toContain('[Recipient]')
+    expect(previewText).not.toContain('[Your Name]')
+
+    await act(async () => byText('.comm-suggestion-preview button', en['cases.comm.replaceDraft']).click())
+    expect(composer().value).toContain('[Time]')
+    expect(document.body.textContent).toContain(en['cases.wa.unresolvedPlaceholders'].replace('{tokens}', '[Time]'))
+    expect(byText('.comm-composer button', en['cases.wa.reviewSend']).disabled).toBe(true)
+
+    // Filling [Time] + keeping legitimate bracketed operational markers enables Review & Send and sends
+    await setInput(composer(), '[URGENT] Dear Mrs Tan, regarding CAS-2026-401, [Blk 12] [#03-11] inspection is at [2pm update].')
+    expect(byText('.comm-composer button', en['cases.wa.reviewSend']).disabled).toBe(false)
+    await act(async () => byText('.comm-composer button', en['cases.wa.reviewSend']).click())
+    const cb = [...document.querySelectorAll('[role="dialog"] input[type="checkbox"]')].find((c) => c.closest('label')?.textContent?.includes(en['cases.wa.confirmCheck']))
+    await act(async () => cb.click())
+    await act(async () => byText('[role="dialog"] button', new RegExp(`^${en['cases.wa.confirmSendNow']}$`)).click())
+    expect(actions.sendWhatsAppMessage).toHaveBeenCalledWith('c1', expect.objectContaining({
+      body: '[URGENT] Dear Mrs Tan, regarding CAS-2026-401, [Blk 12] [#03-11] inspection is at [2pm update].',
+    }))
+
+    // 2. QA-22: Opening Insights moves focus into panel; Escape/Close restores focus to Insights trigger button
+    const insightsBtn = byText('.comm-top-actions button', en['cases.comm.insights'])
+    await act(async () => insightsBtn.click())
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
+    expect(document.querySelector('.comm-insights')?.contains(document.activeElement)).toBe(true)
+
+    // 3. QA-14: Identify follow-ups returning empty list displays explicit feedback notice
+    await act(async () => byText('.comm-insights button', en['cases.comm.actionFindFollowUps']).click())
+    expect(document.body.textContent).toContain(en['cases.wa.noFollowUpsFound'])
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50))
+    })
+    expect(document.querySelector('.comm-insights')).toBeNull()
+    expect(document.activeElement).toBe(insightsBtn)
+  }, 15_000)
+
+  it('Phase 4: prefers unread conversation by default and never switches away while officer is actively drafting', async () => {
+    const kase = seedCase()
+    let pollStep = 0
+    const ctReadNewer = { id: 'ct-read', caseId: 'c1', name: 'Read Newer Contact', contactType: 'contractor', hasPhone: true, maskedPhone: '+65 •••• 1111', whatsappEligible: true, consentStatus: 'granted', windowOpen: true, active: true, unreadCount: 0, lastMessageAt: pastMin(1) }
+    const ctUnreadOlder = { id: 'ct-unread', caseId: 'c1', name: 'Unread Priority Contact', contactType: 'resident', hasPhone: true, maskedPhone: '+65 •••• 2222', whatsappEligible: true, consentStatus: 'granted', windowOpen: true, active: true, unreadCount: 2, lastMessageAt: pastMin(20) }
+
+    const actions = {
+      listContacts: vi.fn(async () => ({ contacts: [ctReadNewer, ctUnreadOlder], whatsappStatus: { outboundConfigured: true, webhookConfigured: true, webhookReceiving: true } })),
+      listWhatsAppDrafts: vi.fn(async () => ({ drafts: [] })),
+      listWhatsAppMessages: vi.fn(async (_id, params) => ({
+        messages: [{ id: `m-${params.contactId}`, caseId: 'c1', contactId: params.contactId, direction: 'inbound', messageMode: 'inbound', body: `Thread for ${params.contactId}`, status: 'received', createdAt: pastMin(2) }],
+        hasMore: false,
+        contacts: pollStep === 0 ? [ctReadNewer, ctUnreadOlder] : [{ ...ctReadNewer, unreadCount: 3 }, ctUnreadOlder],
+      })),
+    }
+
+    vi.useFakeTimers()
+    try {
+      await renderNode(<CaseCommsWorkspace kase={kase} me={manager} teams={teams} actions={actions} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(25) })
+
+      // Default selection chose Unread Priority Contact even though Read Newer Contact had a more recent timestamp
+      expect(document.body.textContent).toContain('Thread for ct-unread')
+      const composer = document.querySelector(`textarea[aria-label="${en['cases.wa.draftLabel']}"]`)
+      await setInput(composer, 'Work-in-progress reply to ct-unread')
+
+      // Background poll bumps unreadCount on ct-read, but active selection stays on ct-unread & draft is untouched
+      pollStep = 1
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+      expect(document.body.textContent).toContain('Thread for ct-unread')
+      expect(composer.value).toBe('Work-in-progress reply to ct-unread')
+    } finally {
+      vi.useRealTimers()
+    }
+  }, 15_000)
 })

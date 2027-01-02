@@ -797,6 +797,27 @@
   letter-spacing: 0.03em;
   color: var(--colorBrandForeground1);
 }
+.comm-suggestion-preview { min-width: 0; max-width: 100%; }
+.comm-suggestion-preview .fui-MessageBarBody { min-width: 0; max-width: 100%; overflow: visible; }
+.comm-suggestion-preview-box { display: grid; gap: 6px; min-width: 0; max-width: 100%; }
+.comm-suggestion-preview-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-height: 140px;
+  overflow-y: auto;
+  line-height: 1.45;
+}
+.comm-colleague-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.comm-colleague-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .comm-options-toggles { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .comm-textarea { width: 100%; }
 .comm-textarea textarea { min-height: 44px; max-height: 112px; overflow-y: auto; }

@@ -57,6 +57,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
   const [hydratedById, setHydratedById] = useState({})
   const [detailLoadingId, setDetailLoadingId] = useState(null)
   const [error, setError] = useState(null)
+  const [recoverTick, setRecoverTick] = useState(0)
   const [lastRefreshedAt, setLastRefreshedAt] = useState(null)
   const [archiveMode, setArchiveMode] = useState('active')
   const [filters, setFilters] = useState(EMPTY_FILTERS)
@@ -88,6 +89,8 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
   const listInFlightRef = useRef(false)
   const openIdRef = useRef(null)
   const lastTriggerRef = useRef(null)
+  const dialogTriggerRef = useRef(null)
+  const recoverAttemptRef = useRef(0)
   const archiveModeRef = useRef(archiveMode)
   archiveModeRef.current = archiveMode
   const lastFingerprintRef = useRef(null)
@@ -123,6 +126,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
     return service.list(params).then(
       (res) => {
         if (seq !== loadSeqRef.current) return null
+        recoverAttemptRef.current = 0
         setError(null)
         setData(res)
         setLastRefreshedAt(new Date())
@@ -142,6 +146,8 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
         if (!background) {
           setData(null)
           setError(err)
+        } else {
+          setRecoverTick((v) => v + 1)
         }
         return null
       },
@@ -176,6 +182,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
     detailSeqRef.current += 1
     listInFlightRef.current = false
     lastFingerprintRef.current = null
+    recoverAttemptRef.current = 0
     setError(null)
     setData(null)
     setActiveCasesCache(null)
@@ -218,6 +225,23 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
       if (typeof window !== 'undefined') window.removeEventListener('focus', onVisible)
     }
   }, [me, archiveMode, error, sseConnected, load, hydrateCase])
+
+  // Bounded automatic recovery after transient network, 429 rate-limit, or 5xx errors so the portal self-heals.
+  useEffect(() => {
+    if (!canUseCaseCentre(me) || !error || data) return undefined
+    const status = error?.status ?? 0
+    const recoverable = status === 0 || status === 429 || status >= 500
+    if (!recoverable || recoverAttemptRef.current >= 5) return undefined
+    const attempt = recoverAttemptRef.current
+    const backoff = [3_000, 6_000, 12_000, 20_000, 30_000][attempt] ?? 30_000
+    const waitMs = Math.min(60_000, Math.max(error?.retryAfterMs ?? 0, backoff))
+    const timer = setTimeout(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      recoverAttemptRef.current += 1
+      loadRef.current(archiveModeRef.current, { background: true })
+    }, waitMs)
+    return () => clearTimeout(timer)
+  }, [me, error, data, recoverTick])
 
   useEffect(() => {
     if (!canUseCaseCentre(me) || error || typeof service.subscribeWhatsAppSync !== 'function') {
@@ -399,8 +423,29 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
   const unmatchedConversationCount = data?.unmatchedConversationCount ?? unmatchedCount
 
   const canCreate = Boolean(actions.create && data?.teams?.length)
+  const captureDialogTrigger = () => {
+    if (typeof document === 'undefined') return
+    const active = document.activeElement
+    if (active && active !== document.body && !active.closest('[role="menu"]')) {
+      dialogTriggerRef.current = active
+    } else if (openId) {
+      dialogTriggerRef.current = document.querySelector('.case-details-workspace .case-ws-topbar button')
+    }
+  }
+  const restoreDialogFocus = () => {
+    const target = dialogTriggerRef.current
+    dialogTriggerRef.current = null
+    if (typeof requestAnimationFrame !== 'function') return
+    requestAnimationFrame(() => {
+      if (target && target.isConnected && typeof target.focus === 'function') {
+        target.focus()
+      } else if (openIdRef.current) {
+        document.querySelector('.case-details-workspace .case-ws-topbar button')?.focus?.()
+      }
+    })
+  }
   const createButton = canCreate && archiveMode === 'active' && (
-    <Button className="case-create-btn" appearance="primary" size="small" icon={<Add20Regular />} onClick={() => setCreating(true)}>
+    <Button className="case-create-btn" appearance="primary" size="small" icon={<Add20Regular />} onClick={() => { captureDialogTrigger(); setCreating(true) }}>
       {t('cases.create.button')}
     </Button>
   )
@@ -429,7 +474,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
             <MessageBarTitle>{error.status === 404 ? t('cases.apiMissing') : error.status === 403 ? t('cases.forbidden') : t('cases.loadFailed')}</MessageBarTitle>
             {error.status === 404 ? t('cases.apiMissingText') : error.status === 403 ? t('cases.forbiddenText') : error.message}
           </MessageBarBody>
-          <Button onClick={() => load(archiveMode)}>{t('app.retry')}</Button>
+          <Button onClick={() => { recoverAttemptRef.current = 0; load(archiveMode) }}>{t('app.retry')}</Button>
         </MessageBar>
       </>
     )
@@ -571,6 +616,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
   }
 
   const openUnmatchedDrawer = async () => {
+    captureDialogTrigger()
     setUnmatchedOpen(true)
     setUnmatchedError(null)
     if (!service.listUnmatchedMessages) return
@@ -626,7 +672,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
   const opened = rawOpened ? (hydratedOpened || rawOpened) : null
   const moving = allLoaded.find((c) => c.id === moveId) ?? null
   const editing = hydratedById[editId] ?? allLoaded.find((c) => c.id === editId) ?? null
-  const startMove = (id, target = '') => { setDropError(null); setMoveTarget(target); setMoveId(id) }
+  const startMove = (id, target = '') => { captureDialogTrigger(); setDropError(null); setMoveTarget(target); setMoveId(id) }
 
   // A drop that needs nothing more moves straight away; anything needing a reason, approval or refusal opens the dialog, rolling back cleanly on error.
   const dropCase = async (id, target) => {
@@ -881,30 +927,31 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
         officerName={officerName}
         actions={actions}
         onMove={startMove}
-        onEdit={actions.update ? (c) => setEditId(c.id) : undefined}
-        onArchive={actions.archive ? (c) => setArchivePrompt({ kase: c, mode: 'archive' }) : undefined}
-        onRestore={actions.restore ? (c) => setArchivePrompt({ kase: c, mode: 'restore' }) : undefined}
-        onCancel={actions.cancel ? (c) => setArchivePrompt({ kase: c, mode: 'cancel' }) : undefined}
-        onReinstate={actions.reinstate ? (c) => setArchivePrompt({ kase: c, mode: 'reinstate' }) : undefined}
+        onEdit={actions.update ? (c) => { captureDialogTrigger(); setEditId(c.id) } : undefined}
+        onArchive={actions.archive ? (c) => { captureDialogTrigger(); setArchivePrompt({ kase: c, mode: 'archive' }) } : undefined}
+        onRestore={actions.restore ? (c) => { captureDialogTrigger(); setArchivePrompt({ kase: c, mode: 'restore' }) } : undefined}
+        onCancel={actions.cancel ? (c) => { captureDialogTrigger(); setArchivePrompt({ kase: c, mode: 'cancel' }) } : undefined}
+        onReinstate={actions.reinstate ? (c) => { captureDialogTrigger(); setArchivePrompt({ kase: c, mode: 'reinstate' }) } : undefined}
         focusTarget={focusTarget}
         onClearFocus={() => setFocusTarget(null)}
       />
       {canCreate && (
         <CreateCaseDialog
           open={creating} teams={data.teams} categories={data.categories ?? []} onCreate={actions.create}
-          onClose={(kase) => { setCreating(false); if (kase) setCreated(kase) }}
+          onClose={(kase) => { setCreating(false); if (kase) setCreated(kase); else restoreDialogFocus() }}
         />
       )}
       <CaseCreatedDialog
         kase={created} officerName={officerName}
-        onOpen={() => { openCase(created.id); setCreated(null) }} onClose={() => setCreated(null)}
+        onOpen={() => { const id = created.id; dialogTriggerRef.current = null; setCreated(null); openCase(id) }}
+        onClose={() => { setCreated(null); restoreDialogFocus() }}
       />
       {editing && actions.update && (
         <EditCaseDialog
           key={`${editing.id}:${editing.version}`}
           kase={editing}
           categories={data.categories ?? []}
-          onClose={() => setEditId(null)}
+          onClose={() => { setEditId(null); restoreDialogFocus() }}
           onSave={actions.update}
           onReload={() => load(archiveMode)}
         />
@@ -914,7 +961,7 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
           key={`${archivePrompt.kase.id}:${archivePrompt.mode}:${archivePrompt.kase.version}`}
           kase={archivePrompt.kase}
           mode={archivePrompt.mode}
-          onClose={() => setArchivePrompt(null)}
+          onClose={() => { setArchivePrompt(null); restoreDialogFocus() }}
           onConfirm={{
             restore: actions.restore,
             cancel: actions.cancel,
@@ -925,10 +972,10 @@ export default function CaseActionCentre({ me, getToken, service: injected, onCa
       )}
       <CaseStageDialog
         key={`${moveId}:${moveTarget}`} kase={moving} initialTarget={moveTarget} me={me} managedOfficerIds={data.managedOfficerIds}
-        integrations={data.integrations} onClose={() => setMoveId(null)} onSubmit={actions.moveStage}
+        integrations={data.integrations} onClose={() => { setMoveId(null); restoreDialogFocus() }} onSubmit={actions.moveStage}
       />
 
-      <Dialog open={unmatchedOpen} onOpenChange={(_, d) => !d.open && setUnmatchedOpen(false)}>
+      <Dialog open={unmatchedOpen} onOpenChange={(_, d) => { if (!d.open) { setUnmatchedOpen(false); restoreDialogFocus() } }}>
         <DialogSurface className="case-create-dialog">
           <DialogBody>
             <DialogTitle>

@@ -588,8 +588,8 @@ erDiagram
 
 - **`users` (`db.js`):** Entra `(tenant_id, object_id)` identity, `role` (`admin` / `manager` / `member`), `status` (`pending` / `active` / `disabled`). Referenced by `cases.owner_id`, actor columns, `case_whatsapp_message_reads`, `case_whatsapp_drafts`, and `whatsapp_org_settings`.
 - **`teams` (`db.js`):** Team units referenced by `cases.team_id` (`ON DELETE RESTRICT`).
-- **`activity` (`db.js`):** Append-only system governance log receiving redacted `case_*` and `whatsapp_settings_*` / `whatsapp_connection_checked` metadata events alongside `case_history`.
-- **`duties` (`dutySchema.js`):** Planning work items storing optional V5/V10 link `case_id UUID REFERENCES cases(id) ON DELETE SET NULL`.
+- **`activity` (`db.js`):** Append-only system governance log receiving redacted `case_*`, `case_whatsapp_draft_saved`/`case_whatsapp_draft_discarded` (`{ caseId, contactType }` metadata only — zero draft text or PII), and `whatsapp_settings_*` / `whatsapp_connection_checked` metadata events alongside `case_history`.
+- **`duties` (`dutySchema.js`), `duty_assignments`, & `duty_progress`:** Category B planning tables storing optional V5/V10 link `duties.case_id UUID REFERENCES cases(id) ON DELETE SET NULL`; hydrated read-only by `cases.js` (`linkedDuties`, `integrations.tasksApi = true`) under manager/officer RBAC without duplicating task storage in Category C.
 - **`case_email_intake` & `case_email_intake_audit` (`db.js`, V6):** Pending Power Automate email intake queue scoped to `teams(id)` feeding future Category C intake triage ([handover](../category-b/case-action-centre-email-handover.md)).
 
 ---

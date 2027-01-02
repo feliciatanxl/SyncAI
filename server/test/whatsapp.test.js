@@ -1616,4 +1616,82 @@ describe('WhatsApp & Communication Intelligence API (PostgreSQL)', { skip }, () 
     const okReady = await call('mgrA', 'POST', `/cases/${ids.A1}/stage`, { target: 'ready_for_closure', expectedVersion: (await call('mgrA', 'GET', `/cases/${ids.A1}`)).body.version })
     assert.equal(okReady.status, 200)
   })
+
+  test('QA-01: blocks unresolved AI placeholders on /send and /retry while allowing ordinary bracketed text', async () => {
+    const contact = (await call('offA', 'POST', `/cases/${ids.A1}/contacts`, {
+      name: 'Mdm Tan', contactType: 'resident', phone: '+6591234567', consentStatus: 'granted', whatsappEligible: true,
+    })).body.contact
+    await q(`INSERT INTO case_whatsapp_messages (case_id, contact_id, direction, message_mode, body, status, match_status) VALUES ($1, $2, 'inbound', 'inbound', 'Hello', 'received', 'matched')`, [ids.A1, contact.id])
+
+    const callsBefore = metaCalls.length
+    for (const badBody of [
+      'Dear [Recipient], please contact [Your Name] at [Time].',
+      'Hi {{resident_name}}, see you tomorrow.',
+      'Please meet our officer at <insert location>.',
+    ]) {
+      const blocked = await call('offA', 'POST', `/cases/${ids.A1}/whatsapp/send`, {
+        contactId: contact.id, requestId: randomUUID(), confirmed: true, mode: 'freeform', body: badBody,
+      })
+      assert.equal(blocked.status, 422)
+      assert.equal(blocked.body.code, 'unresolved_placeholder')
+      assert.ok(Array.isArray(blocked.body.placeholders) && blocked.body.placeholders.length >= 1)
+    }
+    assert.equal(metaCalls.length, callsBefore, 'No Meta send call may execute when unresolved placeholders exist')
+
+    // Ordinary operational bracketed text MUST be allowed through
+    const allowed = await call('offA', 'POST', `/cases/${ids.A1}/whatsapp/send`, {
+      contactId: contact.id, requestId: randomUUID(), confirmed: true, mode: 'freeform',
+      body: '[URGENT] Inspection at [Blk 12] [#02-11] [2pm update] [1/2] completed.',
+    })
+    assert.equal(allowed.status, 201)
+    assert.equal(metaCalls.length, callsBefore + 1)
+
+    // Retry endpoint must also block failed messages that contain unresolved AI placeholders
+    const [failedRow] = await q(
+      `INSERT INTO case_whatsapp_messages (case_id, contact_id, direction, message_mode, body, status, match_status, error_code)
+       VALUES ($1, $2, 'outbound', 'freeform', 'Hi [Recipient], officer [Your Name] will call back.', 'failed', 'matched', 'network_error')
+       RETURNING id`,
+      [ids.A1, contact.id],
+    )
+    const blockedRetry = await call('offA', 'POST', `/cases/${ids.A1}/whatsapp/messages/${failedRow.id}/retry`, {
+      requestId: randomUUID(),
+      confirmed: true,
+    })
+    assert.equal(blockedRetry.status, 422)
+    assert.equal(blockedRetry.body.code, 'unresolved_placeholder')
+    assert.deepEqual(blockedRetry.body.placeholders, ['[Recipient]', '[Your Name]'])
+    assert.equal(metaCalls.length, callsBefore + 1)
+  })
+
+  test('QA-17 & Phase 4: saving and discarding WhatsApp drafts record de-identified audit events without PII or draft text', async () => {
+    const contact = (await call('offA', 'POST', `/cases/${ids.A1}/contacts`, {
+      name: 'Secret Name Lim', contactType: 'contractor', phone: '+6581112222', consentStatus: 'granted', whatsappEligible: true,
+    })).body.contact
+
+    const saveRes = await call('offA', 'PUT', `/cases/${ids.A1}/whatsapp/drafts/${contact.id}`, {
+      body: 'CONFIDENTIAL draft for Secret Name Lim at #04-12 tel 81112222',
+    })
+    assert.equal(saveRes.status, 200)
+
+    const savedEvents = await q(
+      `SELECT actor_id, action, details FROM activity WHERE action = 'case_whatsapp_draft_saved'`,
+    )
+    assert.equal(savedEvents.length, 1)
+    assert.equal(savedEvents[0].actor_id, ids.offA)
+    assert.deepEqual(savedEvents[0].details, { caseId: ids.A1, contactType: 'contractor' })
+    const savedJson = JSON.stringify(savedEvents[0])
+    for (const secret of ['CONFIDENTIAL', 'Secret Name', '#04-12', '81112222']) {
+      assert.equal(savedJson.includes(secret), false)
+    }
+
+    const delRes = await call('offA', 'DELETE', `/cases/${ids.A1}/whatsapp/drafts/${contact.id}`)
+    assert.equal(delRes.status, 200)
+
+    const discardEvents = await q(
+      `SELECT actor_id, action, details FROM activity WHERE action = 'case_whatsapp_draft_discarded'`,
+    )
+    assert.equal(discardEvents.length, 1)
+    assert.equal(discardEvents[0].actor_id, ids.offA)
+    assert.deepEqual(discardEvents[0].details, { caseId: ids.A1, contactType: 'contractor' })
+  })
 })

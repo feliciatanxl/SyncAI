@@ -18,6 +18,32 @@ const STATUS_RANK = { sending: 0, accepted: 1, sent: 2, delivered: 3, read: 4, f
 const MAX_AI_MESSAGES = 5
 const MS_HINT_WORDS = /\b(salam|terima kasih|boleh|tolong|paip|bocor|esok|pagi|petang|malam|selamat|tukang|kemas kini|pemeriksaan|rumah|pintu|lampu|air|sila|hubungi|sudah|belum)\b/i
 
+const PLACEHOLDER_EXACT_RE = /^(?:recipient(?:'s)?(?:\s+name)?|resident(?:'s)?(?:\s+name)?|contractor(?:'s)?(?:\s+name)?|contact(?:'s)?(?:\s+name)?|customer(?:'s)?(?:\s+name)?|client(?:'s)?(?:\s+name)?|(?:your|my|officer|staff|sender|manager|company|organisation|organization|team|estate|agency)(?:'s)?(?:\s+name)?|name|phone(?:\s+number)?|mobile(?:\s+number)?|email(?:\s+address)?|address|location|block(?:\s+number)?|unit(?:\s+number)?|floor|level|date|time(?:\s+slot)?|date\s*[/&-]\s*time|slot|case(?:\s+(?:number|id|ref|reference|title))?|issue|status|details|reason|signature|title|link|url|amount|fee|placeholder|tbd|xxx+|\.{3,})$/i
+const PLACEHOLDER_DIRECTIVE_RE = /^(?:(?:insert|enter|fill(?:\s+in)?|specify|provide|add|include|replace|type|write|state|select|update)\s+[^\n]{1,50}|your\s+[^\n]{1,35})$/i
+
+// Detects unresolved AI template tokens (e.g. [Recipient], [Your Name], [Insert time], {{name}}) while preserving
+// ordinary bracketed message text such as [Urgent], [Block 12], [#02-11], or [2pm update].
+export function findUnresolvedAiPlaceholders(rawText) {
+  const input = String(rawText ?? '')
+  if (!input) return []
+  const found = []
+  const seen = new Set()
+  const add = (token, inner) => {
+    const trimmed = String(inner ?? '').trim()
+    if (!trimmed) return
+    const normalized = trimmed.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim()
+    if (!PLACEHOLDER_EXACT_RE.test(normalized) && !PLACEHOLDER_DIRECTIVE_RE.test(normalized)) return
+    const key = token.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    found.push(token)
+  }
+  for (const m of input.matchAll(/\{\{([^{}\n]{1,64})\}\}|\[\[([^[\]\n]{1,64})\]\]|\[([^[\]\n]{1,64})\]|<([^<>\n]{1,64})>/g)) {
+    add(m[0], m[1] ?? m[2] ?? m[3] ?? m[4])
+  }
+  return found
+}
+
 export function detectMessageLanguage(snippets = []) {
   const list = Array.isArray(snippets) ? snippets : []
   const inbound = list.filter((s) => s?.direction === 'inbound')
@@ -1046,7 +1072,7 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         const kase = await loadScopedCase(db, user, caseId)
         assertCommsCaseEditable(kase, 'saving drafts')
         const contact = (await db.query(
-          'SELECT id, active FROM case_contacts WHERE id = $1 AND case_id = $2',
+          'SELECT id, active, contact_type AS "contactType" FROM case_contacts WHERE id = $1 AND case_id = $2',
           [contactId, kase.id],
         )).rows[0]
         if (!contact) throw new RuleError(404, 'contact_not_found', 'Contact not found on this case.')
@@ -1070,6 +1096,11 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
                      created_at AS "createdAt", updated_at AS "updatedAt"`,
           [kase.id, contactId, mode, templateName, templateLanguage, JSON.stringify(templateVariables), draftBody, user.id, actorLabel(user)],
         )).rows[0]
+        // Reference-only metadata: private unsent draft body is never copied into admin-visible activity logs.
+        await db.query(
+          'INSERT INTO activity (actor_id, action, details) VALUES ($1, $2, $3)',
+          [user.id, 'case_whatsapp_draft_saved', { caseId: kase.id, contactType: contact.contactType || 'resident' }],
+        )
         return { draft: saved }
       })
     },
@@ -1079,10 +1110,20 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
       return transaction(async (db) => {
         const kase = await loadScopedCase(db, user, caseId)
         assertCommsCaseEditable(kase, 'discarding drafts')
+        const contact = (await db.query(
+          'SELECT contact_type AS "contactType" FROM case_contacts WHERE id = $1 AND case_id = $2',
+          [contactId, kase.id],
+        )).rows[0]
         const del = (await db.query(
           'DELETE FROM case_whatsapp_drafts WHERE case_id = $1 AND contact_id = $2 AND updated_by = $3 RETURNING id',
           [kase.id, contactId, user.id],
         )).rows[0]
+        if (del) {
+          await db.query(
+            'INSERT INTO activity (actor_id, action, details) VALUES ($1, $2, $3)',
+            [user.id, 'case_whatsapp_draft_discarded', { caseId: kase.id, contactType: contact?.contactType || 'resident' }],
+          )
+        }
         return { ok: true, deleted: Boolean(del) }
       })
     },
@@ -1383,6 +1424,18 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
       const templateVariables = mode === 'template' && Array.isArray(body?.templateVariables)
         ? body.templateVariables.slice(0, 10).map((v) => String(v ?? '').trim().slice(0, 1024))
         : []
+      const unresolvedPlaceholders = [
+        ...findUnresolvedAiPlaceholders(messageBody),
+        ...templateVariables.flatMap((v) => findUnresolvedAiPlaceholders(v)),
+      ].filter((token, idx, arr) => arr.indexOf(token) === idx)
+      if (unresolvedPlaceholders.length > 0) {
+        throw new RuleError(
+          422,
+          'unresolved_placeholder',
+          `Replace unresolved draft placeholder(s) before sending: ${unresolvedPlaceholders.join(', ')}.`,
+          { placeholders: unresolvedPlaceholders },
+        )
+      }
 
       // Phase 1: DB pre-checks & idempotency row lock BEFORE calling external Meta API.
       const prep = await transaction(async (db) => {
@@ -1584,6 +1637,18 @@ export function createCaseCommsStore({ pool, scopeOf, transaction, webhookTransa
         }
         if (orig.status !== 'failed') {
           throw new RuleError(409, 'already_sent', 'Only failed outbound messages can be retried.')
+        }
+        const unresolvedPlaceholders = [
+          ...findUnresolvedAiPlaceholders(orig.body),
+          ...templateVariables.flatMap((v) => findUnresolvedAiPlaceholders(v)),
+        ].filter((token, idx, arr) => arr.indexOf(token) === idx)
+        if (unresolvedPlaceholders.length > 0) {
+          throw new RuleError(
+            422,
+            'unresolved_placeholder',
+            `This message contains unresolved placeholder(s) (${unresolvedPlaceholders.join(', ')}) and cannot be retried.`,
+            { placeholders: unresolvedPlaceholders },
+          )
         }
         const priorSuccessfulOrPendingRetry = (await db.query(
           `SELECT id, status FROM case_whatsapp_messages

@@ -160,7 +160,7 @@ export function OverviewTab({ kase, now, teams, officerName, whatsappStatus, onT
         </button>
       </div>
 
-      {stage !== 'cancelled' && (
+      {!['closed', 'cancelled'].includes(stage) && (
         <section className={`pt-section pt-ov-readiness ${readiness.ready ? 'is-ready' : ''}`}>
           <div className="pt-row pt-start">
             <div className="pt-ov-rec-copy">
@@ -169,7 +169,9 @@ export function OverviewTab({ kase, now, teams, officerName, whatsappStatus, onT
                   <Checkmark16Regular /> {t('cases.overview.closureTitle')}
                 </h4>
                 <Badge appearance="tint" color={readiness.ready ? 'success' : 'warning'}>
-                  {readiness.ready ? t('cases.ws.ready') : t('cases.ws.pending', { n: readiness.items.length })}
+                  {readiness.ready
+                    ? (stage === 'ready_for_closure' ? t('cases.ws.ready') : t('cases.ws.checksClear'))
+                    : t('cases.ws.pending', { n: readiness.items.length })}
                 </Badge>
               </div>
               {readiness.ready ? (
@@ -272,7 +274,7 @@ export function OverviewTab({ kase, now, teams, officerName, whatsappStatus, onT
   )
 }
 
-export function TimelineTab({ kase, me, actions, integrations }) {
+export function TimelineTab({ kase, me, actions, integrations, onOpenPlan }) {
   const t = useT()
   const locale = useLocale()
   const [category, setCategory] = useState(NOTE_CATEGORIES[0])
@@ -294,8 +296,20 @@ export function TimelineTab({ kase, me, actions, integrations }) {
   const cps = activeCheckpoints(kase)
   const cpTitle = (id) => cps.find((c) => c.id === id)?.title
   const cpDeps = cps.filter((cp) => cp.dependsOnId || cps.some((other) => other.dependsOnId === cp.id))
+  const linkedDuties = kase.linkedDuties ?? []
   const tasks = kase.taskRefs ?? []
+  const totalLinked = linkedDuties.length + tasks.length
   const tasksApiReady = integrations?.tasksApi === true
+  const openInPlan = (duty) => {
+    const deepLink = duty?.officerId === me?.id && duty?.assignmentId
+      ? { assignmentId: duty.assignmentId, startAt: duty.startAt ?? null }
+      : null
+    if (onOpenPlan) {
+      onOpenPlan(deepLink)
+    } else if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('syncai:open-plan', { detail: deepLink }))
+    }
+  }
 
   const submit = async (e) => {
     e.preventDefault()
@@ -373,7 +387,7 @@ export function TimelineTab({ kase, me, actions, integrations }) {
             <h4 className="pt-h4">{t('cases.tab.tasksTitle')}</h4>
             <p className="small muted pt-mt2">{t('cases.tab.tasksSub')}</p>
           </div>
-          <span className="pt-tag pt-tag-neutral">{tasks.length}</span>
+          <span className="pt-tag pt-tag-neutral">{totalLinked}</span>
         </div>
         {cpDeps.length > 0 && (
           <ul className="pt-ul pt-mb10">
@@ -392,11 +406,53 @@ export function TimelineTab({ kase, me, actions, integrations }) {
             })}
           </ul>
         )}
-        {tasks.length === 0 ? (
+        {linkedDuties.length > 0 && (
+          <ul className="pt-ul pt-mb10">
+            {linkedDuties.map((duty) => {
+              const statusKey = duty.status || 'scheduled'
+              const statusTone = statusKey === 'completed'
+                ? 'pt-tag-ok'
+                : statusKey === 'cancelled' || statusKey === 'review'
+                  ? 'pt-tag-warn'
+                  : statusKey === 'protected'
+                    ? 'pt-tag-brand'
+                    : 'pt-tag-neutral'
+              const scheduleText = duty.startAt
+                ? `${fmtSgDate(duty.startAt, locale)}${duty.endAt ? ` – ${new Date(duty.endAt).toLocaleTimeString(locale, { timeZone: SINGAPORE, hour: '2-digit', minute: '2-digit' })}` : ''}`
+                : duty.deadline
+                  ? fmtSgDate(duty.deadline, locale)
+                  : null
+              return (
+                <li key={duty.assignmentId || duty.id} className="pt-cp pt-cp-sm">
+                  <div className="pt-fs13">
+                    <div className="pt-inline8">
+                      <strong>{duty.title}</strong>
+                      {duty.category && <span className="pt-tag pt-tag-neutral">{duty.category}</span>}
+                      <span className={`pt-tag ${statusTone}`}>{t(`cases.tab.dutyStatus.${statusKey}`)}</span>
+                    </div>
+                    <div className="small muted pt-mt2">
+                      {[
+                        duty.officerName,
+                        scheduleText,
+                        duty.progress?.estimatedMinutes
+                          ? t('cases.tab.dutyMinutes', { done: duty.progress.completedMinutes ?? 0, total: duty.progress.estimatedMinutes })
+                          : null,
+                      ].filter(Boolean).join(' · ')}
+                    </div>
+                  </div>
+                  <button type="button" className="pt-btn pt-secondary pt-nowrap" onClick={() => openInPlan(duty)}>
+                    {duty.officerId === me?.id ? t('cases.tab.openInPlan') : t('cases.tab.viewInPlan')} <ArrowRight16Regular />
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        {totalLinked === 0 ? (
           <p className="small muted pt-m0">
             {t('cases.tab.tasksNone')}{!tasksApiReady ? ` ${t('cases.tasksUnavailable')}` : ''}
           </p>
-        ) : (
+        ) : tasks.length > 0 && (
           <ul className="pt-ul">
             {tasks.map((task) => {
               const upstream = (task.dependsOn ?? []).map((id) => tasks.find((x) => x.id === id)?.title || id)
@@ -935,7 +991,9 @@ export function ReadinessTab({ kase, me, onTab, actions, focusTarget, onClearFoc
             </div>
           </div>
           <span className={`pt-tag pt-pill ${r.ready ? 'pt-tag-ok' : 'pt-tag-warn'} pt-bold6`}>
-            {r.ready ? t('cases.ws.ready') : t('cases.closure.remaining', { n: r.items.length })}
+            {r.ready
+              ? (caseStage(kase) === 'ready_for_closure' ? t('cases.ws.ready') : t('cases.ws.checksClear'))
+              : t('cases.closure.remaining', { n: r.items.length })}
           </span>
         </div>
         {!r.ready && (
@@ -1782,8 +1840,8 @@ export function HistoryTab({ kase, me, officers, reassignableOfficers, teams, ac
             <h4 className="pt-h4"><People16Regular /> {t('cases.tab.histAssignee')}</h4>
             <p className="small muted pt-mt2">{t('cases.tab.histAssigneeSub')}</p>
           </div>
-          {!isCaseLocked(kase) && !kase.pendingRequest && (
-            <button type="button" className="pt-btn pt-secondary" disabled={!canReassign} title={!canReassign ? t('cases.approvalsUnavailable') : undefined} onClick={() => setShowForm((v) => !v)}>
+          {!isCaseLocked(kase) && !kase.pendingRequest && (isManager || approvalsReady) && (
+            <button type="button" className="pt-btn pt-secondary" disabled={!canReassign} onClick={() => setShowForm((v) => !v)}>
               <PersonAdd16Regular /> {isManager ? t('cases.reassign') : t('cases.requestReassign')}
             </button>
           )}
@@ -2044,7 +2102,7 @@ export function BriefTab({ kase, now, officerName, onTab, onInspect, actions }) 
               <span className="pt-case-no">{kase.number}</span>
               <StageBadge stage={stage} />
               <UrgencyBadge urgency={kase.urgency} />
-              <Countdown due={kase.deadline} now={now} />
+              {!['closed', 'cancelled'].includes(stage) && <Countdown due={kase.deadline} now={now} />}
             </div>
             <h3 className="pt-brief-title">{kase.title}</h3>
             <p className="small muted pt-m0">{[kase.category, [kase.estate, kase.block, kase.unit].filter(Boolean).join(' · ')].filter(Boolean).join(' · ')}</p>
@@ -2064,7 +2122,7 @@ export function BriefTab({ kase, now, officerName, onTab, onInspect, actions }) 
             </div>
             <div className="pt-ai-meta-cell">
               <span className="pt-ai-meta-label">{t('cases.d.closure')}</span>
-              <span className="pt-ai-meta-val">{r.ready ? t('cases.ws.ready') : `${r.items.length} open`}</span>
+              <span className="pt-ai-meta-val">{r.ready ? (stage === 'ready_for_closure' ? t('cases.ws.ready') : t('cases.ws.checksClear')) : `${r.items.length} open`}</span>
             </div>
           </div>
         </div>
@@ -2197,7 +2255,9 @@ export function BriefTab({ kase, now, officerName, onTab, onInspect, actions }) 
           <div className="pt-section">
             <div className="pt-row pt-mb8">
               <h4 className="pt-h4"><Info16Regular /> {t('cases.tab.briefFacts')}</h4>
-              <span className={`pt-tag ${r.ready ? 'pt-tag-ok' : 'pt-tag-warn'} pt-bold`}>{r.ready ? t('cases.ws.ready') : `${r.items.length} left`}</span>
+              <span className={`pt-tag ${r.ready ? 'pt-tag-ok' : 'pt-tag-warn'} pt-bold`}>
+                {r.ready ? (stage === 'ready_for_closure' ? t('cases.ws.ready') : t('cases.ws.checksClear')) : `${r.items.length} left`}
+              </span>
             </div>
             <p className="pt-fs13 pt-fg2 pt-m0">{b.summary}</p>
             {aiBrief?.recordedFacts?.length > 0 && (
@@ -2253,7 +2313,7 @@ export function BriefTab({ kase, now, officerName, onTab, onInspect, actions }) 
         </div>
       </div>
 
-      <div className="pt-disclaimer">{t('cases.brief.notice')}</div>
+      <div className="pt-disclaimer">{isGroq ? t('cases.brief.noticeAi') : t('cases.brief.notice')}</div>
     </div>
   )
 }

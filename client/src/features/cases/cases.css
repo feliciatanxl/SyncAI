@@ -280,7 +280,7 @@
 .case-ws-nav [role="tab"] > span:last-child,
 .case-ws-nav [role="tab"] .fui-Tab__content { flex: 1; min-width: 0; }
 .case-ws-tab { display: flex; align-items: center; gap: 8px; width: 100%; }
-.case-ws-tab-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.case-ws-tab-label { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: normal; line-height: 1.25; text-align: left; }
 .case-ws-count { margin-left: auto; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 0.75rem; font-weight: 600; background: var(--colorNeutralBackground3); }
 .case-ws-count.is-warn { background: var(--colorPaletteYellowBackground1); border: 1px solid var(--colorPaletteYellowBorder2); }
 .case-ws-count.is-alert { background: var(--colorPaletteRedBackground3); color: #fff; font-weight: 800; padding: 0; }
@@ -443,7 +443,9 @@
   .radar-item { flex-direction: column; }
   .radar-actions { flex-direction: row; flex-wrap: wrap; }
   .radar-facts { grid-template-columns: minmax(0, 1fr); }
-  /* List rows become cards; each cell shows its column name. */
+}
+@media (max-width: 960px) {
+  /* List rows become cards at tablet/sidebar widths so columns never squeeze horizontally. */
   .case-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .case-table, .case-table tbody, .case-table tr, .case-table td { display: block; }
   .case-table tr { padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--colorNeutralStroke2); border-radius: 10px; }
@@ -466,9 +468,10 @@
 .case-stage-pending_external.case-stage-pending_external { color: var(--colorPaletteDarkOrangeForeground1); border-color: var(--colorPaletteDarkOrangeBorderActive); }
 .case-table th { white-space: nowrap; }
 
-.case-view-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: nowrap; gap: 4px; flex: 0 0 auto; }
+.case-view-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.case-view-controls .fui-TabList { flex-wrap: wrap; }
 .case-view-controls .fui-Tab { padding: 5px 8px; font-size: 0.8125rem; white-space: nowrap; column-gap: 4px; }
-.case-view-controls .fui-Button { padding-inline: 8px; font-size: 0.8125rem; white-space: nowrap; }
+.case-view-controls .fui-Button { padding-inline: 8px; font-size: 0.8125rem; white-space: nowrap; flex: none; }
 .case-controls-sep { width: 1px; height: 18px; margin: 0 2px; flex: none; background: var(--colorNeutralStroke2); }
 .case-view-switch {
   padding: 2px;
@@ -484,16 +487,16 @@
 }
 .case-view-switch [role="tab"]::after,
 .case-view-switch [role="tab"]::before { display: none; }
-.case-list-panel > .panel-head { align-items: center; flex-wrap: nowrap; gap: 12px; margin-bottom: 12px; }
-.case-list-panel > .panel-head > :first-child { flex: 1 1 auto; min-width: 0; }
-.case-list-panel > .panel-head h2 { font-size: clamp(1.25rem, 1.9vw, 1.5rem); }
+.case-list-panel > .panel-head { align-items: center; flex-wrap: wrap; gap: 10px 14px; margin-bottom: 12px; }
+.case-list-panel > .panel-head > :first-child { flex: 1 1 220px; min-width: 0; }
+.case-list-panel > .panel-head h2 { font-size: clamp(1.25rem, 1.9vw, 1.5rem); overflow-wrap: break-word; }
 .case-list-panel > .panel-head .case-count { white-space: normal; }
 .case-live-dot {
   display: inline-block; vertical-align: middle; margin-inline-end: 6px;
   width: 8px; height: 8px; border-radius: 50%;
   background: var(--colorPaletteGreenBackground3);
 }
-@media (max-width: 860px) {
+@media (max-width: 1120px) {
   .case-list-panel > .panel-head { flex-wrap: wrap; }
   .case-view-controls { flex-wrap: wrap; justify-content: flex-start; flex: 1 1 100%; }
 }
@@ -583,7 +586,7 @@
 .case-fu-pill.has { color: var(--colorPaletteDarkOrangeForeground1); background: var(--colorPaletteDarkOrangeBackground1); }
 .case-table td.case-actions { width: 1%; white-space: nowrap; }
 .case-table td.case-actions .fui-Button.fui-Button { min-width: 0; padding-inline: 8px; }
-@media (max-width: 860px) {
+@media (max-width: 960px) {
   .case-list-panel { padding: 16px; }
   .case-table-wrap { border: 0; border-radius: 0; overflow: visible; }
   .case-table tr { margin-bottom: 10px; }
