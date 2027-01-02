@@ -73,6 +73,7 @@ This directory organises SyncAI's academic **Week 13 Technical Assessment Delive
 | :--- | :--- | :--- | :--- |
 | **Group System Architecture Diagram & Spec** | Team 24 (Reconciled) | **Complete** | Updated [`group/system-architecture.md`](./group/system-architecture.md); covers all 16 required components, auth boundaries, private networking, live vs prepared Railway deployment. |
 | **Group Entity Relationship Diagram (ERD)** | Team 24 (Reconciled) | **Complete** | Updated [`group/entity-relationship-diagram.md`](./group/entity-relationship-diagram.md); 34 tables across `V1–V14` verified directly against migrated PostgreSQL 18 schema. |
+| **Week 13 Production Acceptance QA Findings (`QA-01`–`QA-22`)** | Team 24 (Consolidated) | **Tracked** | [`week13-qa-findings.md`](./week13-qa-findings.md); consolidates severity, ownership, repro steps, acceptance criteria & PR separation on `3f22269`. |
 | **Category B Use Cases** | Charlisa Tan | **Complete** | [`category-b/use-cases.md`](./category-b/use-cases.md) (`UC-B-01`–`UC-B-16`, `UC-B-16` clearly marked proposed). |
 | **Category B Database Schema** | Charlisa Tan | **Complete** | [`category-b/database-schema.md`](./category-b/database-schema.md) (10 planning + 2 intake tables, `V1–V14`). |
 | **Category B API Documentation & OpenAPI** | Charlisa Tan | **Complete** | [`category-b/api-documentation.md`](./category-b/api-documentation.md) + [`openapi.yaml`](./category-b/openapi.yaml) (35/35 operations matched against `server/src/app.js`). |
