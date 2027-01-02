@@ -199,6 +199,26 @@ test('rate-limits API requests per IP', async () => {
   }
 })
 
+test('trustProxy: 2 isolates per-client rate limits behind Railway Edge + Caddy proxy chain', async () => {
+  const server = createApp({ verifyToken, users: fakeUsers(), requestsPerWindow: 1, trustProxy: 2 }).listen(0)
+  const url = `http://localhost:${server.address().port}/api/health`
+  try {
+    assert.equal((await fetch(url, { headers: { 'x-forwarded-for': '198.51.100.10, 100.64.0.1' } })).status, 200)
+    assert.equal((await fetch(url, { headers: { 'x-forwarded-for': '198.51.100.10, 100.64.0.1' } })).status, 429)
+    // Spoofed leftmost X-Forwarded-For, X-Real-IP, or Forwarded cannot evade 2-hop right-to-left client resolution.
+    assert.equal((await fetch(url, {
+      headers: {
+        'x-forwarded-for': '9.9.9.9, 198.51.100.10, 100.64.0.1',
+        'x-real-ip': '203.0.113.250',
+        forwarded: 'for=203.0.113.251',
+      },
+    })).status, 429)
+    assert.equal((await fetch(url, { headers: { 'x-forwarded-for': '198.51.100.20, 100.64.0.1' } })).status, 200)
+  } finally {
+    server.close()
+  }
+})
+
 test('admins cannot act once their own access is turned off', () => withServer(async (call, users) => {
   const boss = await (await call('/me', 'boss@x.com')).json()
   users.rows.get(`t1/boss@x.com`).status = 'disabled'

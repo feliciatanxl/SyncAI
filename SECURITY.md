@@ -75,7 +75,7 @@ SyncAI is an AI-enabled Smart Work Planner for Town Council officers (EMS Challe
 ### 3. Personal Data Protection (PDPA) & Privacy
 - **Fictional Datasets Only:** Use strictly fictional data in code, tests, documentation, and screenshots. Never commit real resident names, unit numbers, telephone numbers, NRIC/FIN identifiers, or case notes.
 - **Absence Minimization:** Staff absences must be recorded solely as categorical "MC" or "leave". Storing medical diagnoses, clinic names, or doctor notes is strictly prohibited.
-- **Append-Only Audit Logging:** Security-sensitive administrative operations (approvals, role adjustments, team changes) are logged to an append-only audit trail with automated 12-month data retention.
+- **Append-Only Audit Logging:** Security-sensitive administrative operations (`activity`), case history (`case_history`), duty assignment changes (`duty_assignment_history`), and email intake accesses (`case_email_intake_audit`) are logged in append-only tables. Governance `activity` retention (`ACTIVITY_RETENTION_DAYS=365`) is enforced explicitly via `server/scripts/purge-activity.js`; WhatsApp messages store a `retain_until` horizon (`WHATSAPP_RETENTION_DAYS=180`).
 - **No Behavioral Tracking:** No mouse tracking, keystroke logging, or IP fingerprinting is stored in database records.
 
 ### 4. Code & Injection Safeguards
@@ -84,13 +84,16 @@ SyncAI is an AI-enabled Smart Work Planner for Town Council officers (EMS Challe
   - In `prototype/`, all dynamic text is escaped using the `html` tagged template in `js/ui.js`.
   - In `client/`, React JSX handles string escaping automatically; never bypass this with `dangerouslySetInnerHTML`.
   - Strict Content Security Policy (CSP) and security headers are enforced in both prototype shell and Express API middleware.
-- **Rate Limiting:** Express API enforces rate limiting (300 requests per 15 minutes per IP) to mitigate automated probing.
+- **Rate Limiting:** Express API enforces rate limiting (300 requests per 15 minutes per IP globally on `/api`, plus tighter per-user limits for AI drafting/chat and WhatsApp sends, and 60 req/min on email intake) to mitigate automated probing and resource exhaustion, trusting `TRUST_PROXY` proxy hops accurately in deployment.
 
-### 5. Notification Adapters & Approval Verification
-- **Simulated Notification Channels:** Multi-channel notification adapters (In-App, Teams, WhatsApp) are simulated locally. No real WhatsApp Business API or Meta credentials are used, eliminating third-party data transmission risks.
-- **Privacy-Safe Notification Payloads:** Notification previews must never transmit sensitive resident data, personal identifiers, or unencrypted approval tokens.
-- **Authenticated In-App Decisions:** Notification links (`syncai://approval/...`) act as deep links routing the user into SyncAI. Decisions (approvals, rejections, escalations) can only be executed by authenticated, authorized managers within the application shell and are committed to the audit log.
-- **Hierarchical Self-Approval Prevention:** Front-line officers cannot self-approve restricted schedule changes, preventing unauthorized privilege escalation.
+### 5. Communication Channels, Webhooks & Approval Verification
+- **Prototype Simulation (`prototype/`):** Multi-channel notification adapters (In-App, Teams, WhatsApp) in the static prototype remain simulated locally using fictional data and deep links (`syncai://approval/...`).
+- **Full-Stack WhatsApp Cloud API & Webhook Isolation (`server/` & `syncai-webhook`):**
+  - Inbound webhooks are verified with constant-time Meta `hub.verify_token` and `X-Hub-Signature-256` (`HMAC-SHA256` over raw request bytes via `WHATSAPP_APP_SECRET`).
+  - The standalone webhook receiver (`server/src/webhookServer.js`) receives **zero** Entra ID, Groq, Email Intake, or outbound Meta access tokens, reducing credential blast radius.
+  - Outbound free-form replies require an active consented case contact (`consent_status = 'granted'`, valid E.164 phone, not opted out), open 24-hour customer-initiated window, explicit officer confirmation (`confirmed: true`), and optional `WHATSAPP_TEST_RECIPIENT_ALLOWLIST` restriction during pilots.
+- **Privacy-Safe AI & External Integrations:** Before calling Groq (`openai/gpt-oss-120b`), `guardrails.js` and `caseComms.js` mask NRIC/FIN, phone numbers, email addresses, blocks, units, and postal codes, reject prompt injections, and enforce human confirmation before outbound delivery or database writes. Case/planning email intake (`EMAIL_INTAKE_SECRET`) uses constant-time `timingSafeEqual` bearer comparison and UTF-8 JSON size bounds.
+- **Authenticated In-App Decisions:** Case closures, cancellations, evidence verifications, checkpoint sign-offs, and planning approvals execute strictly inside authenticated, PostgreSQL role-checked API routes. Hierarchical front-line reassignment and closure requests remain `501` stubs in the full-stack API until Phase 4 integration, preventing bypass in production.
 
 ---
 

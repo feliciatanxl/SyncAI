@@ -217,9 +217,7 @@ Located in the primary navigation (`Overview` → `Ask SyncAI` → `My Tasks` �
 - **Unscheduled work.** Tasks that cannot fit remain visible with a reason and an **Edit task** action where available. Use **View weekly capacity** to review the rest of the week.
 - **Task capture and priority context.** Create standalone or case-linked work orders with a category, tags, manual priority, and Singapore deadlines. **Why this priority?** explains the recorded factors in EMS’s stated order. SLA examples are fictional.
 
-**Week 5 demo.** Open a case and add a follow-up task. In **My Tasks**, open **Why this priority?**. Go to **My Plan → Generate Daily Schedule**, review the protected blocks and unscheduled work, then accept and refresh. Generate a second draft and discard it to show the accepted schedule again.
-
-**Verification.** All 153 prototype tests passed after resolving the merge conflicts. Edge checks covered tablet task capture and acceptance after refresh, desktop weekly acceptance and stale-draft rejection, keyboard focus, and the 390 px layout.
+**Historical Week 5 prototype verification:** All 153 prototype tests at that milestone passed after resolving merge conflicts. Edge checks covered tablet task capture and acceptance after refresh, desktop weekly acceptance and stale-draft rejection, keyboard focus, and the 390 px layout.
 
 ### C. Operational Ripple Intelligence (Category D — Shamreen Rizmiya)
 - **What-If Disruption Simulator:** Simulates unexpected operational emergencies (e.g. *Urgent Lift Incident in Block 214*, *Property Officer on Medical Leave*).
@@ -228,9 +226,10 @@ Located in the primary navigation (`Overview` → `Ask SyncAI` → `My Tasks` �
   - *Alternative A (No Action):* Demonstrates the cost of inaction—quantifying SLA breaches and cascading stalls.
   - *Alternative B (Reschedule Lower-Impact Work):* Defers routine admin to protect safety and compliance cut-offs with the primary officer.
   - *Alternative C (Reassign Eligible Work):* Recommends qualified officers with available capacity, enforcing domain skill certifications (e.g. lift specialist validation) and flagging unqualified candidates.
+- **Attendance & MC Reshuffle (`attendance.js`, `pages/attendance.js`):** Tracks daily present / absent / MC / leave status (without medical diagnoses) and proposes officer reassignments linking back to Ripple Intelligence.
 
 ### D. Approvals & Audit (Category G — Nann)
-- **Hierarchical Manager Approval Queue:** Supervisors review schedule shifts and cross-officer reassignments. Approving an item updates the schedule and case ownership immediately; rejections require an operational rationale.
+- **Hierarchical Manager Approval Queue (`pages/approval-governance.js`):** Supervisors review operational change, schedule shift, case reassignment, and closure requests. Approving an item updates schedules and case ownership immediately; rejections or escalations require an operational rationale.
 - **Self-Approval Guardrails:** Front-line officers cannot self-approve restricted requests.
 - **Append-Only Audit Logging:** Records every approval, reassignment, and status transition with actor timestamps.
 - **Simulated Multi-Channel Notifications:** Models notification adapters (In-App, Teams, WhatsApp) with privacy-safe payloads and deep links (`syncai://approval/...`) directing users to authenticated in-app reviews.
@@ -270,38 +269,41 @@ The prototype enforces role-aware views matching the full-stack system:
 
 ---
 
-## 5. Scope Boundary Management (PS 12i Focus)
+## 6. Scope Boundary Management (PS 12i Focus)
 
 In accordance with the competition scope for **Challenge PS 12i (Smart Work Planner)**:
 - **Primary Scope:** Capacity-aware scheduling, operational priority scoring, statutory deadline tracking, dependency tracing, What-If simulation, and simulated Microsoft Graph touchpoints.
-- **Excluded Overlaps:** Irrelevant features from PS 12g (Cross-Council Operations Hub) and PS 12h (Project Portfolio Management & Gantt Trackers) have been completely removed from primary navigation, menus, and user journeys. (Any underlying math helpers are retained strictly for backward compatibility with automated unit tests).
+- **Excluded Overlaps:** Irrelevant features from PS 12g (Cross-Council Operations Hub) and PS 12h (Project Portfolio Management & Gantt Trackers) have been removed from primary navigation, menus, and user journeys. (Any underlying math helpers are retained strictly for backward compatibility with automated unit tests).
 
 ---
 
-## 6. Simulated vs. Real Breakdown
+## 7. Simulated vs. Real Breakdown
 
-| Capability | Static Prototype Implementation | Full-Stack Production Implementation |
+| Capability | Static Prototype Implementation (`prototype/`) | Full-Stack Production Implementation (`client/` & `server/`) |
 | :--- | :--- | :--- |
-| **Authentication** | Simulated role selector (session-based) | Real Microsoft Entra ID (MSAL / OAuth2 PKCE) |
-| **Outlook Calendar** | Fictional calendar events & deterministic conflict check | Real Microsoft Graph `/me/calendarView` API |
-| **Microsoft To Do** | Fictional task lists & sync simulation | Real Microsoft Graph `/me/todo/lists` API |
-| **AI Assistant** | Deterministic local rule engine with role-aware privacy | LLM-backed service with database context |
-| **Database & Persistence** | Browser memory / `sessionStorage` with reset control | PostgreSQL database with Knex migrations |
-| **Notifications** | In-app notification cards & simulated Teams cards | In-app socket alerts & proposed webhook delivery |
-| **Audit Trails** | Client-side event logging in application state | Persistent append-only database audit log table |
+| **Authentication & RBAC** | Simulated role selector (`localStorage` session) | Microsoft Entra ID (MSAL OAuth2 PKCE) + `jose` JWKS JWT verification + DB RBAC |
+| **Outlook Calendar** | Fictional calendar events & deterministic conflict check | Microsoft Graph `/me/calendarView` (read-only client) + Server OBO busy-time verification (`Calendars.Read`) |
+| **Microsoft To Do & Email Intake** | Fictional task lists & sync simulation | Microsoft Graph `/me/todo/lists` (`Tasks.Read`) + synthetic email-to-planning pilot + Power Automate case intake backend |
+| **AI Assistant & Communication Intelligence** | Deterministic local rule engine with role-aware privacy | Groq (`openai/gpt-oss-120b`) streaming chat, Case Briefs & PII-redacted comms/planning intelligence with deterministic fallbacks |
+| **Database & Persistence** | Browser `localStorage` with reset control | Railway PostgreSQL (`pg` parameterized SQL, `34` tables via baseline `SCHEMA`, `DUTY_SCHEMA`, and migrations `V1–V14` in `server/src/db.js`) |
+| **Cases & Notifications** | Local simulated Case Action Centre & simulated alerts | PostgreSQL Case Action Centre, 5 MB evidence revisions, Meta WhatsApp Cloud API (`syncai-webhook`), live `LISTEN/NOTIFY` SSE, and `user_notification_reads` |
+| **Ripple Intelligence, Attendance & Manager Approval Queue** | Implemented interactively in `ripple.js`, `attendance.js`, and `approval-governance.js` | Prototype-only; hierarchical case request/reassignment routes return `501` in `server/` until Phase 4 integration |
+| **Audit Trails** | Client-side event logging in application state | Append-only PostgreSQL tables (`activity`, `case_history`, `duty_assignment_history`, `case_email_intake_audit`) |
 
 ---
 
-## 7. Known Prototype Limitations
+## 8. Known Prototype Limitations
 
-1. **Client-Side Storage:** Refreshing the page preserves session state in memory; clicking **"Reset Demo Data"** restores the default seeded state. State is not synced across disparate browsers.
+1. **Client-Side Storage:** Refreshing the page preserves session state in browser `localStorage` for today's date; clicking **"Reset Demo Data"** restores the default seeded state. State is not synced across disparate browsers.
 2. **Deterministic Responses:** Ask SyncAI operates on deterministic intent matching against known operational patterns rather than a probabilistic generative AI model.
 3. **Illustrative Thresholds:** All SLA response times, statutory inspection windows, and capacity quotas are illustrative configurations for Town Council scenarios, not official statutory regulations.
 4. **Demonstration RBAC:** Role restrictions demonstrate operational access segregation within the browser UI. They are not cryptographically enforced security boundaries.
 
 ---
 
-## 8. Five-Minute Case Action Centre V2 Demo Walkthrough
+## 9. Five-Minute Case Action Centre V2 Demo Walkthrough *(Historical Prototype Walkthrough)*
+
+*(For the current Week 13 full-stack + prototype assessment demonstration script, see [`docs/week13-technical-review-guide.md`](../docs/week13-technical-review-guide.md). The steps below apply specifically to the standalone `prototype/`.)*
 
 Follow this step-by-step walkthrough to demonstrate the Case Action Centre V2 capabilities during stakeholder evaluations:
 
@@ -374,29 +376,18 @@ Follow this step-by-step walkthrough to demonstrate the Case Action Centre V2 ca
 
 ---
 
-## 9. Verification & Test Suite
+## 10. Verification & Test Suite
 
-The prototype includes an automated regression test suite ensuring business logic, scheduling invariants, ripple intelligence, role boundaries, responsive UX, and Case Action Centre workflows function correctly in Node.js:
+The prototype includes **21 automated test files** under `prototype/tests/*.test.mjs` verifying priority rules, smart planning, Case Action Centre workflows, Operational Ripple Intelligence, Attendance & MC reshuffling, and Operational Change Approval governance in Node.js:
 
 ```bash
-# Run all 148 automated prototype tests across 16 suites
+# Run prototype tests (note: planning-issues.test.mjs expects Monday/Tuesday wall clock, pinned in CI with faketime '2026-11-16 09:00:00')
 node --test "prototype/tests/*.test.mjs"
 ```
 
-### Test Coverage Summary (148 tests passing across 16 suites):
-- `category-c-v7.test.mjs` (17 tests): Validates Category C V7 Task Visibility capabilities: Smart Deadline Countdown (#021) with Singapore SGT local time and deterministic clock injection; Assignee History & Task Change Comparison (#024 + #029) with empty state, snapshot tracking, and linked task owner synchronization upon manager approval; Evidence Attachments & Verification (#027) with rich metadata, client upload validation ($\le 5\text{MB}$), and manager-only verification/rejection with auditable reasons; Human-Readable AI Case Brief with dynamic officer zone derivation, missing data fallbacks, and clipboard compatibility; guided Move Stage modal; 7-step readable Manager Closure Sign-Off modal; and CSS selector/media query integrity.
-- `case-modal-controls.test.mjs` (3 tests): Validates case workspace DOM event delegation, visible close button layout at compact widths, and reassignment dialog transition.
-- `case-kanban-workflow.test.mjs` (11 tests): Validates Case Action Centre V5 functional drag-and-drop workflow engine (`requestCaseStageTransition`), status transitions across all 5 stages, active blocker constraints, hold reason validation, closure readiness checklist enforcement, manager closure exceptions and approval requests, closed case reopen restrictions, role-based transition access segregation, deterministic classification without duplication, state persistence and resetDemo, and accessible Move to Stage / Transition confirmation modal rendering.
-- `case-action-centre-v4.test.mjs` (6 tests): Validates V4 hero header structure, compact Singapore deadline timestamps, Follow-Up Radar internal card layout (Header, Explanation, Evidence, Actions), 2-row filter toolbar, case table with responsive mobile card data-labels, and CSS media queries.
-- `case-modal-interaction.test.mjs` (8 tests): Validates high-contrast metric CSS tokens, timeline notes logging with validation, follow-up outcome resolution, blocker resolution, closure approval workflow, multi-channel communications, AI Case Brief missing information disclosures, and modal dialog accessibility attributes.
-- `case-action-centre-v3.test.mjs` (7 tests): Validates UI refinement, header single summary presentation, drawer redesign, user-friendly terminology, notification centre, and role consistency.
-- `case-action-centre-v2.test.mjs` (7 tests): Validates single-column Kanban classification, 4-part Evidence-Linked Explanations, role-based visibility, Actionable Notifications (#071), Case Communication Hub, and Message-to-Task Drafting (#076).
-- `cases.test.mjs` (5 tests): Validates documented EMS priority order, recorded deadlines, role-based case access, task-case links, and browser persistence after day rollover.
-- `category-c-cases.test.mjs` (5 tests): Validates Category C Case Action Centre role-aware views, 8-rule deterministic Loose-End Detector, Closure Readiness checker, simulated AI Case Brief generator, and reassignment approval workflow.
-- `smart-planning.test.mjs` (8 tests): Validates Category B calendar time-blocking around meetings/appointments, schedule preferences validation & persistence, and weekly planning across Monday–Sunday.
-- `task-capture.test.mjs` (6 tests): Validates Category B task capture with manual priority and offset-aware deadlines, category/tag persistence, and Singapore due date filters.
-- `rules.test.mjs` (20 tests): Validates 4-tier client priority scoring, safety non-negotiables, repeat complaint zero-weighting, and capacity checks.
-- `ripple.test.mjs` (20 tests): Validates Category D dependency cascade propagation, downstream impact scoring, and 3-alternative generation with skill certification matching.
-- `client-requirements.test.mjs` (17 tests): Verifies appointment window protection, statutory deadline enforcement, self-approval prevention, and What-If state isolation.
-- `rebuild-user-journey.test.mjs` (7 tests): Comprehensive suite testing role switching, simulated M365 touchpoints, admin user governance, manager approval workflows, and Ask SyncAI privacy guardrails.
-- `status-codes.test.mjs` (1 test): Validates status codes dictionary, unique keys, and query matching.
+### Suite Directory (`prototype/tests/`)
+- `category-c-v7.test.mjs`, `case-action-centre-v2.test.mjs`, `case-action-centre-v3.test.mjs`, `case-action-centre-v4.test.mjs`, `case-kanban-workflow.test.mjs`, `case-modal-controls.test.mjs`, `case-modal-interaction.test.mjs`, `cases.test.mjs`, `category-c-cases.test.mjs` — Case Action Centre rules, KPIs, Kanban transitions, evidence verification, Follow-Up Radar, and briefs.
+- `smart-planning.test.mjs`, `schedule-review.test.mjs`, `planning-issues.test.mjs`, `task-capture.test.mjs` — Category B daily/weekly proposals, conflict detection, stale drafts, and quick task capture (`planning-issues.test.mjs` requires a Monday/Tuesday simulated clock as configured in `.github/workflows/ci.yml`).
+- `ripple.test.mjs`, `ripple-attendance.test.mjs` — Category D dependency cascade propagation, 3-alternative comparison, skill matching, and Attendance/MC reshuffle.
+- `operational-change-approval.test.mjs` — Category G hierarchical manager approval requests, escalations, info-requests, self-approval blocks, and audit trails.
+- `rules.test.mjs`, `client-requirements.test.mjs`, `rebuild-user-journey.test.mjs`, `dialog-keyboard.test.mjs`, `status-codes.test.mjs` — 4-tier priority scoring, keyboard focus traps, role journeys, and HTTP status helpers.

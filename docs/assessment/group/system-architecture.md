@@ -2,9 +2,8 @@
 
 **Project:** SyncAI — EM Services 12i Smart Work Planner  
 **Team:** Team 24  
-**Scope:** Group System Architecture (Full Integrated Application)  
-**Source Branch & Commit:** `feature/whatsapp-webhook` (`e5c9cd6fd8f508c7f6e0b04ce892d9d3cad03f70` + assessment-readiness alignment; live `syncai-webhook` deployment `bbf1aa79`)  
-**Comparison with `origin/main`:** `git log HEAD..origin/main` confirms zero unintegrated commits on `origin/main`. `feature/whatsapp-webhook` extends `origin/main` (up to V6) with completed Category C CRUD workflows, enterprise Fluent UI redesign, Entra JWT diagnostics, automated inbound WhatsApp conversation routing, shared team WhatsApp collaboration with per-user read tracking, non-secret organisation WhatsApp settings, live Server-Sent Events (SSE) synchronisation, and migrations V7–V9.
+**Scope:** Authoritative Group System Architecture (Full Integrated Application & Deployment Topology)  
+**Baseline:** `origin/main` at `f156e7c` (PR #40) + Railway full-stack production preparation on `feature/railway-fullstack-deployment` ([PR #42](https://github.com/feliciatanxl/SyncAI/pull/42); deployment build/Caddy/CI/CodeQL verified on `060d884`, live Railway deployment pending approval)
 
 ---
 
@@ -12,215 +11,191 @@
 
 ### 1.1 Purpose and Operational Problem
 
-SyncAI is an AI-assisted smart work planning and case management platform developed for **EM Services** and Singapore **Town Council** estate operations. Town Council Property Officers and Managers oversee reactive resident complaints, cyclical inspections, contractor dependencies, and statutory safety deadlines while juggling Outlook appointments and external resident communications. Existing generic task tools lack estate-specific safety prioritisation, mandatory closure checklists, auditable communication trails, and protection against overloaded schedules.
+SyncAI is an AI-assisted smart work planning and case management platform developed for **EM Services** and Singapore **Town Council** estate operations. Town Council Property Officers and Managers oversee reactive resident complaints, cyclical inspections, contractor dependencies, and statutory safety deadlines while balancing Outlook calendars and resident/contractor communications. Generic to-do tools lack estate-specific safety prioritisation, mandatory closure checklists, auditable communication trails, and protection against overloaded schedules.
 
-### 1.2 User Roles and Operational Actors
+### 1.2 User Roles, Personas & External Actors
 
-| Actor / Role | Repository Status | Access Scope & Core Responsibilities |
+| Actor / Role | Type / Auth | Access Scope & Core Responsibilities |
 | :--- | :--- | :--- |
-| **Administrator (`admin`)** | Active account with `role = 'admin'` | Manages account approvals (`pending` -> `active` / `disabled`), assigns roles (`admin`, `manager`, `member`), manages `teams` and `team_memberships`, manages non-secret organisation company WhatsApp display/AI settings and live connection checks (`GET`/`PATCH /api/admin/whatsapp/settings`, `POST /api/admin/whatsapp/verify`), and audits the read-only governance Activity Log (`GET /api/activity`). Administrators are blocked (`403`) from accessing operational cases, team planning calendars, WhatsApp conversations/streams, or resident messages. |
-| **Manager / Supervisor (`manager`)** | Active account with `role = 'manager'` | Leads one or more teams (`team_memberships.kind = 'manager'`). Oversees team cases, edits case details, reassigns cases within managed teams, approves closure (`closed`), cancels/reinstates/archives/restores cases, verifies or rejects evidence, completes manager sign-off checkpoints, assigns/re-routes WhatsApp conversations, assigns/edits duties, approves planning AI advice on synthetic fixtures, and reviews team email intake queues. |
-| **Team Member / Property Officer (`member`)** | Active account assigned to at most one team (`kind = 'member'`) | Manages cases assigned to themselves (`cases.owner_id = user.id`). Updates case notes/communications/contacts/evidence/blockers/non-mandatory checkpoints, handles WhatsApp replies within active 24-hour customer-service windows, updates own planning preferences/exceptions/drafts/progress, and views read-only team calendar and Outlook/To Do schedules. |
-| **Pending / Disabled Account** | `status IN ('pending', 'disabled')` | Pending accounts see only onboarding status (`GET /api/me`), Settings, and non-operational Ask SyncAI usage help. Disabled accounts are blocked from operational APIs (`403`). |
-| **External Residents & Contractors** | No SyncAI login | Communicate via standard WhatsApp mobile client with SyncAI's connected Meta WhatsApp Business phone number or trigger incoming complaint emails routed through Power Automate. |
+| **Administrator (`admin`)** | Active Entra account (`role = 'admin'`) | Manages user account approvals (`pending` -> `active` / `disabled`), role assignments, `teams` & `team_memberships`, non-secret organisation WhatsApp settings and live Meta verification probes (`GET`/`PATCH /api/admin/whatsapp/settings`, `POST /api/admin/whatsapp/verify`), and reads the governance `activity` log (`GET /api/activity`). Administrators are blocked (`403`) from operational casework, WhatsApp threads/streams, planning calendars, and resident data. |
+| **Manager / Supervisor (`manager`)** | Active Entra account (`role = 'manager'`) | Leads one or more teams (`team_memberships.kind = 'manager'`). Oversees team cases, edits case details (`expectedVersion`), reassigns within managed teams, closes ready cases (`closed`), cancels/reinstates/archives/restores cases, verifies/rejects evidence, signs off mandatory checkpoints, manages WhatsApp routes, assigns/edits team duties, approves planning AI advice on synthetic fixtures, and reviews team email intake (`GET /api/planning/email-imports*`, `GET /api/case-intake*`). Also uses own My Plan calendar and read-only To Do. |
+| **Team Member / Property Officer (`member`)** | Active Entra account (`role = 'member'`, max 1 team) | Manages cases assigned to self (`cases.owner_id = user.id`). Creates self-assigned cases, adds notes/manual comms/contacts/evidence/non-mandatory checkpoints/blockers, replies on WhatsApp within open 24h windows, manages private drafts, requests WhatsApp triage/routing for own cases, updates own planning preferences/exceptions/drafts/progress, creates own flexible tasks (`A001`), submits synthetic To Do email duties (`A003`), and views read-only team calendar & Outlook/To Do. |
+| **Pending / Disabled Account** | `status IN ('pending', 'disabled')` | Pending accounts access only onboarding profile (`GET /api/me`), Settings, and non-operational Ask SyncAI usage help. Disabled accounts receive `403` across operational APIs. |
+| **External Residents & Contractors** | External (No SyncAI login) | Exchange WhatsApp messages via Meta Cloud API against SyncAI's connected company WhatsApp Business line, or submit complaint emails routed through Power Automate. |
 
-### 1.3 System Architecture Pattern
+### 1.3 System Topology & Deployment Verification State
 
-SyncAI follows a decoupled, API-first client–server architecture supported by an isolated webhook ingestion service:
+SyncAI strictly distinguishes **currently live Railway services**, **prepared full-stack production deployment artifacts**, and **prototype-only / stubbed capabilities**:
 
-1. **Presentation Layer (SPA):** React 19 + Vite + Microsoft Fluent UI 9 Web Components running in the browser (`client/`), authenticating via MSAL (`@azure/msal-browser`) against Microsoft Entra ID and issuing REST + Bearer-authenticated SSE requests to the Express API (`/api`) alongside direct read-only delegated calls to Microsoft Graph (`/v1.0/me/...`).
-2. **Application Layer (Split Node.js 22 / Express 5 Services):**
-   - **Main SyncAI API (`server/src/index.js`):** Serves Entra-authenticated REST APIs, SSE live WhatsApp streaming (`server/src/whatsappStream.js`), On-Behalf-Of (OBO) Outlook availability checks, outbound Meta Cloud API sending, Groq inference orchestration (`server/src/assistant.js` & `server/src/planningAdvisor.js`), and PostgreSQL `LISTEN syncai_wa_sync`.
-   - **Dedicated WhatsApp Webhook Receiver (`server/src/webhookServer.js`):** Isolated HTTP ingress exposing **only** `GET /health`, `GET /api/webhooks/whatsapp`, and `POST /api/webhooks/whatsapp`. Holds zero Entra ID, Groq, or outbound WhatsApp access tokens; shares the PostgreSQL database to persist inbound webhooks reliably with exponential connect backoff.
-3. **Data Layer (Railway PostgreSQL):** Shared relational persistence across 32 tables (31 application tables plus `schema_migrations`), database-level `pg_notify` trigger (`notify_whatsapp_sync()`), `BYTEA` evidence attachment storage, and immutable append-only audit trails (`case_history`, `activity`, `duty_assignment_history`, `case_email_intake_audit`).
+| Layer / Service | Status in Repository & Railway | Host / Runtime & Security Boundary |
+| :--- | :--- | :--- |
+| **`Postgres` (Shared Database)** | **Live on Railway** (PostgreSQL 18, migrations `V1–V14` applied) | Railway private network (`postgres.railway.internal:5432`) with `verifySchema` read-only check on startup; hosts **34 tables** (`33` application tables + `schema_migrations`) and `pg_notify('syncai_wa_sync')` trigger. |
+| **`syncai-webhook` (Webhook Receiver)** | **Live on Railway** (`https://syncai-webhook-production.up.railway.app`) | Isolated Node.js 22 / Express 5 process ([`server/src/webhookServer.js`](../../../server/src/webhookServer.js), [`railway.webhook.toml`](../../../server/railway.webhook.toml)). Mounts **only** `GET /health` and `GET`/`POST /api/webhooks/whatsapp` (HMAC-SHA256 raw-body verified). Holds **zero** Entra, Groq, Email Intake, or outbound Meta access tokens; sets `TRUST_PROXY=1`. |
+| **`syncai-api` (Main Express Backend)** | **Deployment Prepared** ([PR #42](https://github.com/feliciatanxl/SyncAI/pull/42); CI passed at `060d884`; pending merge & live Railway env/deploy) | Private Node.js 22 / Express 5 process ([`server/src/index.js`](../../../server/src/index.js), [`railway.api.toml`](../../../server/railway.api.toml), port `3000`, `syncai-api.railway.internal:3000`, `TRUST_PROXY=2`, health check `/api/health`). Enforces Entra ID JWT verification (`jose`), RBAC, planning engine, Outlook OBO, Groq AI, outbound Meta sending, email intake, and PostgreSQL `LISTEN` SSE bus. |
+| **`syncai-frontend` (Production SPA + Reverse Proxy)** | **Deployment Prepared** ([PR #42](https://github.com/feliciatanxl/SyncAI/pull/42); Docker build + `caddy-ci` smoke check passed at `060d884`; pending merge & live Railway deploy) | Multi-stage Docker build ([`client/Dockerfile`](../../../client/Dockerfile)) serving React 19 + Vite `dist/` via **Caddy 2** ([`client/Caddyfile`](../../../client/Caddyfile)) on Railway `PORT`. Terminates Railway Edge HTTPS -> Caddy (`trusted_proxies` + `trusted_proxies_strict`) -> proxies `/api/*` privately to `syncai-api.railway.internal:3000` with `flush_interval -1` (unbuffered SSE + streamed AI responses), preserves `Authorization` headers and multipart uploads/downloads, serves SPA fallbacks (`/login`, `/app`, `/status/*`), enforces security headers/CSP, and receives **only** public `VITE_*` variables (`VITE_API_BASE_URL=/api`). |
+| **Static Prototype (`prototype/`)** | **Live on GitHub Pages** (`deploy-pages.yml` from `main`) & local `python prototype/serve.py` | Standalone zero-backend ES modules demonstrating full UI workflows plus **prototype-only** Category D (Ripple Intelligence, Attendance/MC reshuffle) and Category G (hierarchical Approvals Queue). |
 
-### 1.4 Implementation Maturity Classification
-
-To ensure engineering accuracy across all team modules, integrated capabilities fall into four verified states:
+### 1.4 Module Implementation Maturity Classification
 
 | Capability | Classification | Verification Evidence |
 | :--- | :--- | :--- |
-| Entra ID Sign-In, RBAC, Users, Teams, Activity Log | **Fully Implemented** | End-to-end across [msal.js](../../../client/src/auth/msal.js), [auth.js](../../../server/src/auth.js), [AdminPortal.jsx](../../../client/src/pages/AdminPortal.jsx), and [db.js](../../../server/src/db.js). |
-| Operations Command & Case Action Centre (Category C CRUD, History, Evidence, Checkpoints, Blockers, Comms) | **Fully Implemented** | End-to-end across [cases.js](../../../server/src/cases.js), [caseRules.js](../../../server/src/caseRules.js), [caseComms.js](../../../server/src/caseComms.js), and [CaseActionCentre.jsx](../../../client/src/features/cases/CaseActionCentre.jsx). |
-| Smart Work Planning & Duty Scheduling (`duties`, drafts, travel/splits, exceptions, progress) | **Fully Implemented** | End-to-end across [dutyStore.js](../../../server/src/dutyStore.js), [smartSchedule.js](../../../server/src/smartSchedule.js), and [TeamCalendar.jsx](../../../client/src/features/planning/TeamCalendar.jsx). |
-| WhatsApp Cloud API Shared Company Number, Inbound Routing, SSE & Dedicated Webhook Receiver | **Implemented (Live-Verified on Railway Deployment; External Meta Credentials Required)** | Single centrally managed company WhatsApp Business line (no personal employee WhatsApp onboarding) complete across [whatsapp.js](../../../server/src/whatsapp.js), [whatsappStream.js](../../../server/src/whatsappStream.js), [webhookServer.js](../../../server/src/webhookServer.js), [WhatsAppIntegrationCard.jsx](../../../client/src/components/WhatsAppIntegrationCard.jsx), and V8–V9 collaborative sync; live deployment (`bbf1aa79`, `X-SyncAI-Webhook-Routing: v9_persistent`), automatic `'default'` route promotion, inbound auto-routing, outbound delivery, `delivered` callbacks, and live SSE reads are verified end-to-end on the configured Meta WABA line (fresh deployments require valid `WHATSAPP_*` credentials and Meta WABA eligibility). Outbound Meta template UI stays hidden (`SHOW_WHATSAPP_TEMPLATES = false`) in MVP while template API endpoints remain active. |
-| AI Features (Ask SyncAI, Case Brief, Reply Drafting, Summaries, Translation, Action Extraction, Planning AI) | **Requires External Configuration (with Deterministic Fallback)** | Calls Groq `openai/gpt-oss-120b` when `GROQ_API_KEY` is configured ([assistant.js](../../../server/src/assistant.js)); falls back to rule-based responses if unset or unavailable. Planning AI (`planningAdvisor.js`) is scoped to two synthetic fixtures (`corridor`, `report`). |
-| Server-Side Outlook Calendar OBO & Client Graph (Calendar / To Do / Profile Photo) | **Requires External Configuration / Client Read-Only** | Client calls `/me`, `/me/photo/$value`, `/me/calendarView`, `/me/todo/...` read-only ([graph.js](../../../client/src/lib/graph.js)). Server OBO requires `ENTRA_PLANNING_CLIENT_SECRET` + tenant `Calendars.Read` consent ([planningOutlook.js](../../../server/src/planningOutlook.js)). |
-| Power Automate Email Intake | **Partially Implemented (Backend Only)** | Ingestion (`POST /api/integrations/email-intake`) and manager read endpoints (`GET /api/case-intake`, `GET /api/case-intake/:id`) implemented in [emailIntake.js](../../../server/src/emailIntake.js); client intake review UI and case-creation trigger are not yet built. |
-| Client My Tasks Ranking, Static Setup Badges, Ripple Intelligence, Attendance, Hierarchical Case Approvals | **Planned / Prototype-Only / Stubbed (`501`)** | `MemberPortal` `tasks` section renders Microsoft To Do inside a `ComingSoon` shell ([MemberPortal.jsx](../../../client/src/pages/MemberPortal.jsx)). Ripple (`prototype/js/pages/ripple.js`) and Attendance (`prototype/js/pages/attendance.js`) exist only in `prototype/`. Case closure requests by members, reopening closed cases, approval decisions (`/request/decision`), and member reassignment (`/reassignment`) return `501 Not Implemented` ([app.js](../../../server/src/app.js), [caseRules.js](../../../server/src/caseRules.js)). |
+| **Entra ID Auth, RBAC, Users, Teams & Governance Audit (`Category G` core)** | **Fully Implemented** | End-to-end across [`msal.js`](../../../client/src/auth/msal.js), [`auth.js`](../../../server/src/auth.js), [`AdminPortal.jsx`](../../../client/src/pages/AdminPortal.jsx), [`teams.js`](../../../server/src/teams.js), and [`db.js`](../../../server/src/db.js). |
+| **Case Action Centre (`Category C` CRUD, Evidence Revisions, Checkpoints, Blockers, Comms)** | **Fully Implemented** | End-to-end across [`cases.js`](../../../server/src/cases.js), [`caseRules.js`](../../../server/src/caseRules.js), [`caseComms.js`](../../../server/src/caseComms.js), [`evidenceFiles.js`](../../../server/src/evidenceFiles.js), and [`CaseActionCentre.jsx`](../../../client/src/features/cases/CaseActionCentre.jsx). |
+| **WhatsApp Cloud API, Routing, Per-User Unreads, Private Drafts & SSE Push (`Category C`)** | **Implemented & Webhook Live-Verified** *(API/Frontend awaiting full-stack Railway deploy)* | [`whatsapp.js`](../../../server/src/whatsapp.js), [`whatsappStream.js`](../../../server/src/whatsappStream.js), [`webhookServer.js`](../../../server/src/webhookServer.js), [`WhatsAppIntegrationCard.jsx`](../../../client/src/components/WhatsAppIntegrationCard.jsx). Live `syncai-webhook` verified; outbound template UI kept hidden (`SHOW_WHATSAPP_TEMPLATES = false`) in MVP while template routes remain active. |
+| **Smart Planning & Duty Scheduling (`Category B`: `B011–B020`, `A001` Quick Tasks, Travel, Splits)** | **Implemented (Verification Gaps Noted)** | [`dutyStore.js`](../../../server/src/dutyStore.js), [`smartSchedule.js`](../../../server/src/smartSchedule.js), [`TeamCalendar.jsx`](../../../client/src/features/planning/TeamCalendar.jsx). `B014` verified on a personal Microsoft account; school/EMS tenant consent, live MS manager sign-in, and Railway `syncai-api` runtime verification for V12–V14 remain open (`F-55`, `F-30`). |
+| **Email-to-Smart-Planning Pilot (`A003`, `A007`, `A010`)** | **Implemented (Synthetic Pilot Only)** | Restricted strictly to approved synthetic To Do tasks ([`emailPlanning.js`](../../../server/src/emailPlanning.js), [`duplicateIssues.js`](../../../server/src/duplicateIssues.js), [`emailTaskAi.js`](../../../server/src/emailTaskAi.js)). |
+| **AI Services (Ask SyncAI, Case Briefs, Comms Intelligence, Planning AI)** | **External Groq Optional (with Deterministic / Restricted Fallback)** | Calls Groq `openai/gpt-oss-120b` ([`assistant.js`](../../../server/src/assistant.js)) when `GROQ_API_KEY` is configured; deterministic fallbacks handle unconfigured/timeout states on Ask SyncAI & Cases. Planning AI (`planningAdvisor.js`) runs strictly on synthetic fixtures. |
+| **Microsoft Graph Read-Only (Outlook Calendar, Microsoft To Do, Profile) & Server OBO** | **Client Read-Only Implemented; Server OBO Requires Secret + Consent** | Client executes `GET /v1.0/me/*` ([`graph.js`](../../../client/src/lib/graph.js)) without server persistence; [`planningOutlook.js`](../../../server/src/planningOutlook.js) exchanges OBO `Calendars.Read` when `ENTRA_PLANNING_CLIENT_SECRET` + tenant consent exist. |
+| **Power Automate Case Email Intake** | **Backend Implemented (UI Pending)** | `POST /api/integrations/email-intake` and `GET /api/case-intake*` implemented in [`emailIntake.js`](../../../server/src/emailIntake.js); Case Action Centre intake triage UI not yet built ([handover](../category-b/case-action-centre-email-handover.md)). |
+| **My Tasks (`Phase 5B`), Ripple Intelligence (`Category D`), Attendance & Case Approvals (`Category G` workflow)** | **Proposed / Prototype-Only / `501` Stubs** | Client `tasks` tab hosts Microsoft To Do inside a `ComingSoon` shell ([`MY_TASKS_PROPOSAL.md`](../category-b/MY_TASKS_PROPOSAL.md)). Ripple (`ripple.js`) & Attendance (`attendance.js`) & Approval Queue (`approval-governance.js`) run in `prototype/`; full-stack `/request/decision`, `/reassignment`, member closure requests & closed reopen return `501` ([`app.js`](../../../server/src/app.js)). |
 
 ---
 
-## 2. Main System Architecture Diagram
+## 2. Authoritative Group System Architecture Diagram
 
 ```mermaid
 flowchart TB
-    subgraph Users["User Layer"]
-        Admin["Admin User<br/>(Account & Team Governance)"]
-        Manager["Manager / Supervisor<br/>(Team Operations & Sign-Off)"]
-        Officer["Team Member / Property Officer<br/>(Assigned Casework & Daily Plan)"]
-        ExternalContact["External Resident / Contractor<br/>(WhatsApp Mobile Client)"]
-        PowerAutomate["Power Automate Flow<br/>(Configured Outlook Mailbox Intake)"]
+    subgraph Users["Users & External Actors"]
+        Admin["Admin User<br/>(Account, Team, Audit & Org WA Governance)"]
+        Manager["Manager / Supervisor<br/>(Team Cases, Planning Approvals, Intake Queue)"]
+        Member["Team Member / Property Officer<br/>(Own Cases, Personal Plan, Own Tasks, To Do)"]
+        Resident["External Resident / Contractor<br/>(WhatsApp Mobile & Email Sender)"]
     end
 
-    subgraph InfraCI["Source Control, CI/CD & Client Delivery"]
-        GitHubRepo["GitHub Repository<br/>(branch: feature/whatsapp-webhook)"]
-        GitHubCI["GitHub Actions CI<br/>(.github/workflows/ci.yml:<br/>Prototype + Server + Postgres 16 Tests)"]
-        GitHubPages["GitHub Pages<br/>(deploy-pages.yml:<br/>Prototype Only from main)"]
+    subgraph DevOps["CI/CD & Source Delivery"]
+        GitHub["GitHub Repository (feliciatanxl/SyncAI)<br/>main + feature/railway-fullstack-deployment"]
+        GHA["GitHub Actions CI/CD<br/>.github/workflows/ci.yml (Proto/Server PG 16&18/Client Docker)<br/>deploy-pages.yml (Prototype -> GitHub Pages)"]
     end
 
-    subgraph Presentation["Presentation Layer — React 19 + Vite + Fluent UI 9 (client/)"]
-        MSAL["MSAL Browser Client<br/>(@azure/msal-browser)<br/>API + Incremental Graph Consent"]
-        PortalShell["PortalShell, RequireAuth & Workspace<br/>(Collapsible Rail, Notifications, Settings)"]
-        AdminUI["AdminPortal<br/>(People, TeamsAdmin, ActivityLog,<br/>Graph Test, WhatsAppIntegrationCard)"]
-        MemberUI["MemberPortal Overview<br/>(KPI Workload Grid, Today's Plan,<br/>MyTeam, Read-Only WA Status)"]
-        CaseUI["Case Action Centre (Category C)<br/>(List/Board, CaseDetails Modal,<br/>CaseCommsWorkspace, FollowUpRadar)"]
-        PlanUI["Smart Planning (Category B)<br/>(TeamCalendar FullCalendar, Drafts, Preferences)"]
-        AssistUI["Ask SyncAI Chat & Offline Help Guide"]
-        LegacyUI["Microsoft To Do (ComingSoon Shell)<br/>& Static Landing / Status Pages"]
-    end
-
-    subgraph AppServices["Application Layer — Node.js 22 + Express 5 (server/)"]
-        subgraph MainAPI["Main SyncAI API Service (server/src/index.js — Port 3000)"]
-            RateSec["Rate Limit (300/15m IP, Tighter AI/WA)<br/>& Security Headers + JSON 100kb / 5MB Multipart"]
-            AuthMW["Entra JWT Verifier (jose JWKS)<br/>& RBAC / Active Team Scope (app.js, teams.js)"]
-            IdentityMod["User, Team & Activity Store (db.js, activity.js)"]
-            CaseMod["Case Action Centre Store<br/>(cases.js, caseRules.js, evidenceFiles.js)"]
-            CommsMod["WhatsApp Comms & Routing Store<br/>(caseComms.js, whatsapp.js)"]
-            SyncBus["Live SSE Sync Bus (whatsappStream.js)<br/>GET /api/whatsapp/stream + PG LISTEN"]
-            PlanMod["Smart Planning & Duty Engine<br/>(dutyStore.js, smartSchedule.js, duties.js)"]
-            IntakeMod["Email Intake Service<br/>(emailIntake.js: 64-hex Bearer Auth)"]
-            AIService["AI Orchestrator & PDPA Guardrails<br/>(assistant.js, planningAdvisor.js, guardrails.js)"]
-        end
-
-        subgraph WebhookSvc["Dedicated WhatsApp Webhook Receiver (server/src/webhookServer.js)"]
-            WebhookRoutes["Isolated Endpoints ONLY:<br/>GET /health, GET/POST /api/webhooks/whatsapp"]
-            WebhookVerify["HMAC-SHA256 Raw Body Signature &<br/>Verify Token Check (whatsappWebhook.js)"]
-            WebhookIngest["Resilient DB Retry + Inbound Router<br/>(dbRetry.js, caseComms.processWebhookPayload)"]
+    subgraph EdgeHost["Production Frontend Host & Reverse Proxy — syncai-frontend (Prepared)"]
+        RailwayEdge["Railway Edge TLS Proxy<br/>Public HTTPS Domain"]
+        Caddy["Caddy 2 Web Server (client/Dockerfile + Caddyfile)<br/>• Serves React 19 + Vite Static dist/<br/>• SPA Fallbacks (/login, /app, /status/*) & /healthz<br/>• Security Headers, CSP, Cache Policy<br/>• Unbuffered Reverse Proxy /api/* (flush_interval -1)"]
+        subgraph ClientSPA["React 19 + Vite SPA (Browser Runtime — Only VITE_* Public Config)"]
+            MSAL["MSAL Browser (@azure/msal-browser)<br/>OIDC PKCE + Incremental Graph Consent"]
+            Portals["PortalShell, Auth Gate, AdminPortal, MemberPortal,<br/>CaseActionCentre, TeamCalendar, AssistantChat,<br/>MicrosoftToDo, EmailPlanningReview, Notifications"]
         end
     end
 
-    subgraph DataLayer["Data Layer — Shared Railway PostgreSQL"]
-        PGCore[("Identity & Governance<br/>users, teams, team_memberships, activity")]
-        PGCases[("Category C Casework & Evidence<br/>cases, case_blockers, case_checkpoints,<br/>case_evidence + files + revisions,<br/>case_events + revisions, case_history, user_notification_reads")]
-        PGComms[("WhatsApp Comms & Routing<br/>case_whatsapp_messages (NOTIFY trigger + attribution),<br/>case_whatsapp_message_reads, case_whatsapp_drafts,<br/>whatsapp_conversation_routes, whatsapp_webhook_events,<br/>whatsapp_org_settings")]
-        PGPlan[("Smart Planning & Email Intake<br/>duties, duty_assignments, duty_assignment_history,<br/>schedule_*, planning_exceptions, duty_progress,<br/>case_email_intake, case_email_intake_audit, schema_migrations")]
+    subgraph PrivateNet["Railway Private Network (Zero Public Ingress on API & DB)"]
+        subgraph MainAPI["Express 5 API Backend — syncai-api:3000 (Prepared; TRUST_PROXY=2)"]
+            SecMW["Rate Limits (300/15m IP, AI/WA/Intake), Headers,<br/>JSON 100KB / Intake 48KB / Multipart 5MB"]
+            AuthMW["Entra JWT Verifier (auth.js: RS256 JWKS)<br/>+ Active DB Role/Status Check"]
+            CaseDomain["Case Action Centre & Comms<br/>(cases.js, caseRules.js, caseComms.js,<br/>evidenceFiles.js, whatsapp.js)"]
+            PlanDomain["Smart Planning & Email Intake<br/>(dutyStore.js, smartSchedule.js, duties.js,<br/>scheduleWorkflow.js, emailPlanning.js, emailIntake.js)"]
+            SSEBus["Real-Time Stream Bus (whatsappStream.js)<br/>GET /api/whatsapp/stream + PG LISTEN<br/>POST /api/assistant (Streaming Text)"]
+            AIAdapter["AI Orchestrator & Guardrails<br/>(assistant.js, planningAdvisor.js, guardrails.js)<br/>PII Redaction & Deterministic Fallbacks"]
+            OBOAdapter["Outlook OBO Client (planningOutlook.js)<br/>+ Graph Task Verifier"]
+        end
+
+        PG[("Railway Postgres (LIVE — postgres.railway.internal:5432)<br/>34 Tables Across V1-V14 + Baseline SCHEMA & DUTY_SCHEMA<br/>• Core: users, teams, team_memberships, activity<br/>• Category C: cases, case_*, user_notification_reads, whatsapp_*<br/>• Category B: duties, duty_*, schedule_*, planning_*, case_email_intake*<br/>• Trigger: notify_whatsapp_sync() -> NOTIFY syncai_wa_sync")]
     end
 
-    subgraph External["External Cloud Integrations"]
-        EntraID["Microsoft Entra ID<br/>(OAuth 2.0 / OIDC + Common JWKS + OBO)"]
-        GraphAPI["Microsoft Graph API v1.0<br/>(Calendars.Read, Tasks.Read, User.Read)"]
-        MetaAPI["Meta WhatsApp Business Cloud API<br/>(Graph API Messages, Templates & Webhooks)"]
-        GroqAPI["Groq Inference API<br/>(openai/gpt-oss-120b JSON/Stream)"]
+    subgraph WebhookIsolated["Isolated Public Webhook Service — syncai-webhook (LIVE on Railway)"]
+        HookApp["Standalone Express Ingress (webhookServer.js — TRUST_PROXY=1)<br/>• Mounts ONLY GET /health, GET/POST /api/webhooks/whatsapp<br/>• Zero Entra, Groq, Email Intake, or Outbound WA Tokens<br/>• HMAC-SHA256 Raw Body Check + dbRetry Exponential Backoff"]
     end
 
-    Admin & Manager & Officer -->|HTTPS UI| PortalShell
-    PortalShell --> AdminUI & MemberUI & CaseUI & PlanUI & AssistUI & LegacyUI
-    MSAL <-->|OIDC Login + Scope Tokens| EntraID
-    MSAL -->|Direct Read-Only GET Bearer Token| GraphAPI
-    CaseUI & AdminUI & MemberUI & PlanUI & AssistUI -->|HTTPS REST JSON + Multipart + SSE Bearer Token| RateSec
+    subgraph ExternalServices["External Cloud & Microsoft 365 Services"]
+        EntraID["Microsoft Entra ID<br/>(OIDC Login, JWKS Public Keys, OBO Token Exchange)"]
+        GraphCal["Microsoft Graph: Outlook Calendar<br/>(/me/calendarView — Browser Display & Server OBO Busy Free/Busy)"]
+        GraphToDo["Microsoft Graph: Microsoft To Do<br/>(/me/todo/lists — Browser Display & Import Source Check)"]
+        PowerAuto["Power Automate Cloud Flow<br/>(Shared Mailbox -> HTTP POST 64-Hex Bearer)"]
+        GroqAPI["Groq AI API<br/>(openai/gpt-oss-120b JSON & Stream)"]
+        MetaWA["Meta WhatsApp Cloud API<br/>(Outbound Send/Templates & Inbound/Status Webhooks)"]
+    end
 
-    RateSec --> AuthMW
-    AuthMW -->|Validate JWT Keys| EntraID
-    AuthMW --> IdentityMod & CaseMod & CommsMod & PlanMod & AIService & IntakeMod
-    CommsMod <-->|In-Process + PG LISTEN syncai_wa_sync| SyncBus
+    Admin & Manager & Member -->|HTTPS SPA + Bearer SSE| RailwayEdge
+    RailwayEdge --> Caddy
+    Caddy --> ClientSPA
+    Caddy -->|Private HTTP /api/* + SSE Stream| SecMW
 
-    PlanMod -->|Server OBO Token Exchange + Calendars.Read| GraphAPI
-    CommsMod -->|HTTPS POST Outbound Send / Template List| MetaAPI
-    AIService -->|Masked Non-PII Prompt JSON / Stream| GroqAPI
-    PowerAutomate -->|HTTPS POST Bearer 64-hex Secret| IntakeMod
+    MSAL <-->|OIDC + Scope Tokens| EntraID
+    Portals -->|Direct Read-Only GET Bearer Token| GraphCal
+    Portals -->|Direct Read-Only GET Bearer Token| GraphToDo
 
-    ExternalContact <-->|WhatsApp Messages & Receipts| MetaAPI
-    MetaAPI -->|HTTPS Webhook POST + X-Hub-Signature-256| WebhookRoutes
-    WebhookRoutes --> WebhookVerify --> WebhookIngest
+    SecMW --> AuthMW
+    AuthMW -->|Validate JWKS| EntraID
+    AuthMW --> CaseDomain & PlanDomain & SSEBus & AIAdapter
 
-    IdentityMod -->|Parameterized SQL pg| PGCore
-    CaseMod -->|Transactional SQL + Audit| PGCases
-    CommsMod -->|Transactional SQL + Routing| PGComms
-    PlanMod & IntakeMod -->|Parameterized SQL pg| PGPlan
-    WebhookIngest -->|Shared Private DB Connection pg| PGComms
-    PGComms -.->|AFTER INSERT/UPDATE pg_notify syncai_wa_sync| SyncBus
+    CaseDomain <-->|Outbound Send / Templates| MetaWA
+    PlanDomain --> OBOAdapter
+    OBOAdapter -->|OBO Grant| EntraID
+    OBOAdapter -->|Calendars.Read & Task Verify| GraphCal & GraphToDo
+    AIAdapter -->|Sanitised Non-PII / Synthetic Only| GroqAPI
+    PowerAuto -->|HTTPS POST /api/integrations/email-intake| SecMW
 
-    GitHubRepo -.->|Push/PR to main| GitHubCI
-    GitHubRepo -.->|prototype/** on main| GitHubPages
+    Resident <-->|WhatsApp Mobile| MetaWA
+    Resident -->|Email| PowerAuto
+    MetaWA -->|Signed Webhook POST| HookApp
+
+    CaseDomain & PlanDomain -->|Parameterized SQL pg| PG
+    HookApp -->|Private SQL + Retry Backoff| PG
+    PG -.->|AFTER INSERT/UPDATE NOTIFY syncai_wa_sync| SSEBus
+    SSEBus -.->|SSE wa_sync Frames & Stream Chunks| Caddy
+
+    GitHub -->|Push / PR| GHA
+    GHA -.->|Wait for CI Deploy| EdgeHost & MainAPI
 ```
-*Figure 1: Complete SyncAI system architecture showing integrated frontend portals, separated Express API and standalone WhatsApp webhook services, shared PostgreSQL storage domains, CI/CD, and external cloud integrations.*
+*Figure 1: Authoritative SyncAI Group System Architecture showing production React/Caddy hosting, private Express API & Postgres networking, live isolated WhatsApp webhook ingress, Microsoft 365 & Entra boundaries, Groq guardrails, SSE real-time flow, and CI/CD pipeline.*
 
 ---
 
-## 3. Architecture Communication Flows
+## 3. Architecture Communication & Security Flows
 
-| Flow | Source -> Destination | Protocol & Security Mechanism | Key Behaviour |
+| Flow | Source -> Destination | Protocol & Security Boundary | Key Behaviour & Ownership |
 | :--- | :--- | :--- | :--- |
-| **User Authentication & Session Audit** | Browser MSAL -> Entra ID -> Express `/api/signin` or `/api/me` | OAuth 2.0 Auth Code (PKCE) + `RS256` Bearer JWT (`api://<ENTRA_CLIENT_ID>/access_as_user`) validated against Microsoft JWKS | MSAL caches tokens in `sessionStorage`; `Workspace.jsx` sends UUID `eventId` to `/signin` or `/workspace-open` for idempotent recording in `activity`. |
-| **Frontend API & Live Updates** | React SPA (`client/src/lib/api.js`) -> Express API (`/api/...`) | HTTPS JSON, `multipart/form-data` (evidence up to 5 MB), binary downloads, and `fetch`-based SSE (`GET /api/whatsapp/stream`) | Vite proxies `/api` to `localhost:3000` in development; SSE sends `Authorization: Bearer` in headers rather than query URLs to avoid secret exposure in logs. |
-| **Microsoft Graph Access** | Browser (`graph.js`) / Express (`planningOutlook.js`) -> Graph `v1.0` | Browser delegated scopes (`User.Read`, `Calendars.Read`, `Tasks.Read`) & Server OBO grant (`Calendars.Read`) | Client fetches are strictly `GET` and never persisted locally. Server OBO exchanges the officer's API JWT via `ENTRA_PLANNING_CLIENT_SECRET`; misses fail closed with `unknown` availability. |
-| **AI Inference & PDPA Guardrails** | Case / Planning / Chat Routes -> `guardrails.js` / `caseComms.js` -> Groq API | HTTPS `POST` with server-side `GROQ_API_KEY` (`openai/gpt-oss-120b`) | Strips NRIC/FIN, emails, phone numbers, unit/block/postal codes, and blocks prompt injection patterns locally; substitutes rule-based fallback if unconfigured or timed out. |
-| **Inbound WhatsApp Webhook** | Meta Cloud API -> Webhook Receiver -> Railway PostgreSQL -> Main API SSE | HTTPS JSON verified with `X-Hub-Signature-256` (`HMAC-SHA256` over raw bytes) + shared `pg_notify('syncai_wa_sync')` | Webhook service deduplicates via `whatsapp_webhook_events`, normalizes E.164 phones, resolves unambiguous case or `whatsapp_conversation_routes`, stores message, and PostgreSQL trigger wakes SSE clients. |
-| **Outbound WhatsApp Delivery** | Officer -> Main API `/cases/:id/whatsapp/send` -> Meta Cloud API -> Webhook Status | Entra Bearer + confirmation gate (`confirmed: true`) + `client_request_id` idempotency -> HTTPS `POST /{version}/{phoneId}/messages` | Enforces active contact, documented consent, test allowlist, and 24-hour customer window; writes `sending` row before Meta HTTP call, updates to `accepted`/`failed`/`delivery_unknown`, later updated monotonically (`sent` -> `delivered` -> `read`) via webhook. |
-| **Power Automate Email Intake** | Power Automate -> Main API `/integrations/email-intake` | HTTPS JSON (max 48 KB) + `Authorization: Bearer <64-hex EMAIL_INTAKE_SECRET>` | Constant-time `timingSafeEqual` verification, 60 req/min rate limit, deterministic header/body field extraction, persisted in `case_email_intake` for manager review. |
-
-### Main Express Backend vs Standalone Webhook Receiver
-
-- **Main Express API (`server/src/index.js`):** Runs full authentication (`ENTRA_CLIENT_ID`), Groq integrations (`GROQ_API_KEY`), Outlook OBO (`ENTRA_PLANNING_CLIENT_SECRET`), outbound WhatsApp sending (`WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_ENABLED`), local auto-migration (when `DATABASE_URL` points to localhost), and `LISTEN syncai_wa_sync`.
-- **Standalone Webhook Service (`server/src/webhookServer.js`):** Configured separately via [server/railway.webhook.toml](../../../server/railway.webhook.toml) (`npm run start:webhook`). Intentionally omits `ENTRA_CLIENT_ID`, `GROQ_API_KEY`, `EMAIL_INTAKE_SECRET`, and `WHATSAPP_ACCESS_TOKEN`, connects read-only verified (`verifySchema`) to Railway PostgreSQL with retry backoff (`dbRetry.js`) for cold DB wakes, exposes `X-SyncAI-Webhook-Routing: v9_persistent` on `GET /health`, and mounts only `/health` and `/api/webhooks/whatsapp`.
+| **Entra Authentication & RBAC** | Browser MSAL -> Entra ID -> `syncai-frontend` -> `syncai-api` | OAuth 2.0 PKCE + `RS256` Bearer JWT (`api://<ENTRA_CLIENT_ID>/access_as_user`) checked against Entra JWKS (`jose`) | New sign-ins enter as `pending` (`member` role); `admin` approves accounts and manages `teams`/`team_memberships`. DB role/status overrides every request; `admin` receives `403` on cases, comms, and planning. |
+| **Production Reverse Proxy & Streaming** | Browser -> Railway Edge -> `syncai-frontend` (Caddy 2) -> `syncai-api` (`syncai-api.railway.internal:3000`) | Public HTTPS -> Private HTTP (`TRUST_PROXY=2`, `API_UPSTREAM`, `flush_interval -1`) | Preserves `/api/*` paths, Bearer headers, 5 MB multipart uploads/downloads, `GET /api/whatsapp/stream` SSE frames, and `POST /api/assistant` `text/plain` streaming without proxy buffering or CORS cross-origin exposure. |
+| **Outlook Calendar & Microsoft To Do** | Browser (`graph.js`) & `syncai-api` (`planningOutlook.js`, `emailPlanning.js`) -> Microsoft Graph | Direct delegated browser GET (`User.Read`, `Calendars.Read`, `Tasks.Read`) & Server OBO (`ENTRA_PLANNING_CLIENT_SECRET`, `Calendars.Read`) | Client calendar/To Do lists remain transient display only (not persisted in PG). Server OBO fails closed (`outlookStatus: 'unknown'`) when unavailable, blocking schedule edits/acceptance safely (`409 outlook_unverified`). |
+| **Groq AI & PDPA Guardrails** | Case / Planning / Ask SyncAI -> `guardrails.js` / `caseComms.js` / `planningAdvisor.js` -> Groq API | HTTPS `POST` (`GROQ_API_KEY`, server-side only, `openai/gpt-oss-120b`) | Strips NRIC/FIN, phones, emails, blocks, units, and postal codes; rejects prompt injections; restricts Planning AI & Email Task AI strictly to approved synthetic fixtures; uses deterministic fallbacks if unset/timeout. |
+| **Inbound WhatsApp Webhook & Live SSE** | Meta Cloud API -> `syncai-webhook` -> Railway `Postgres` -> `syncai-api` (`whatsappStream.js`) -> Client | Raw-byte `X-Hub-Signature-256` (`HMAC-SHA256`) + `pg_notify('syncai_wa_sync')` + Bearer `fetch` SSE (`25s` keepalive, `60ms` coalesce) | `syncai-webhook` holds no Entra/Groq/outbound WA secrets; deduplicates via `whatsapp_webhook_events`; routes via `whatsapp_conversation_routes`; DB trigger wakes `syncai-api`, which scope-filters `wa_sync` frames per user. |
+| **Outbound WhatsApp Send & Attribution** | Officer/Manager -> `syncai-api` -> Meta Cloud API -> Webhook Receipts | Entra Bearer + `confirmed: true` + `client_request_id` + 24h customer-initiated window -> HTTPS `POST` | Checks active contact, `consent_status = 'granted'`, allowlist, and 24h window; inserts `'sending'` row before calling Meta; tracks per-user unreads (`case_whatsapp_message_reads`), private drafts, and retries. |
+| **Power Automate Case Email Intake** | Power Automate -> `syncai-frontend` / `syncai-api` `/api/integrations/email-intake` -> `Postgres` | HTTPS JSON (`48 KB`, UTF-8) + constant-time `64-hex` `EMAIL_INTAKE_SECRET` (`60 req/min`) | Maps allowlisted mailbox to `team_id`; deduplicates `(source_mailbox, message_id)`; stores deterministic extraction in `case_email_intake` (`GET /api/case-intake*` for managers; intake review UI pending). |
 
 ---
 
-## 4. Component Responsibility & Infrastructure Design
+## 4. Infrastructure, Secrets Isolation & CI/CD
 
-### 4.1 Component Responsibility Table
+### 4.1 Secrets Separation Across Services
 
-| Component | Technology | Responsibility | Communication Method | Key Dependencies |
-| :--- | :--- | :--- | :--- | :--- |
-| **SPA Shell & Portals** | React 19, Fluent UI 9, Vite 8 | Role-adaptive navigation (`AdminPortal`, `MemberPortal`), responsive CSS design tokens, notifications | REST/SSE via `api.js`, Graph `GET`, MSAL browser | `@azure/msal-browser`, `@fluentui/react-components`, React Router 7 |
-| **Case Action Centre UI** | React 19, Fluent UI 9 | Case list/Kanban (`CaseViews.jsx`), `CaseDetails` overlay, CRUD dialogs, `CaseCommsWorkspace` | JSON REST, `FormData` upload, Bearer SSE | `caseService.js`, `caseLogic.js` |
-| **Smart Planning UI** | FullCalendar 7, React 19 | Calendar view, draft generation/segment editing, exceptions, preferences, duty progress, AI review cards | JSON REST + browser Graph calendar overlay | `TeamCalendar.jsx`, `useOutlookEvents.js` |
-| **Express API Core** | Node.js 22, Express 5, `jose` | HTTP routing, 405 Method Not Allowed enforcement, rate limiting, security headers, Entra JWT validation | HTTPS / REST JSON & SSE | `app.js`, `auth.js`, `teams.js` |
-| **Case & Comms Engine** | Node.js 22, `pg`, `node:crypto` | Case lifecycle invariants, evidence byte verification, E.164 normalization, routing, consent, 24h window | Transactional PostgreSQL (`FOR UPDATE`, advisory locks) | `cases.js`, `caseRules.js`, `caseComms.js`, `evidenceFiles.js`, `whatsapp.js` |
-| **AI & Guardrail Layer** | Node.js `fetch`, RegExp PII filters | Ask SyncAI chat/stream, Case Briefs, reply drafts, summaries, translations, action extraction, planning fixtures | HTTPS JSON/SSE to Groq API | `assistant.js`, `planningAdvisor.js`, `guardrails.js` |
-| **Planning Engine** | Pure JS scheduler + OBO adapter | Availability intersection, multi-day flexible splitting, field travel buffers, conflict validation | SQL (`dutyStore.js`) + Graph OBO `fetch` | `smartSchedule.js`, `scheduleWorkflow.js`, `planningOutlook.js` |
-| **Webhook Receiver** | Standalone Express 5 (`webhookServer.js`) | Public webhook endpoint verification & Meta webhook persistence without holding API/AI secrets | HTTPS JSON (`X-Hub-Signature-256`) + PostgreSQL | `whatsappWebhook.js`, `dbRetry.js`, `cases.js` |
-| **Shared Persistence** | PostgreSQL (Railway) | Relational state across Identity, Cases, Planning, Comms, Intake; append-only audit trails; `pg_notify` bus | `pg` connection pool (`ssl` / private Railway URL) | `db.js`, `dutySchema.js`, `scripts/migrate.js` |
+- **`syncai-frontend` (Public Build Only):** Contains `VITE_ENTRA_CLIENT_ID`, `VITE_ENTRA_TENANT_ID`, `VITE_API_BASE_URL=/api`, optional `VITE_ENTRA_REDIRECT_URI`/`VITE_API_SCOPE`, and private `API_UPSTREAM`. Zero server credentials (`DATABASE_URL`, `GROQ_API_KEY`, Meta tokens, client secrets).
+- **`syncai-api` (Private Express Container):** Holds `DATABASE_URL`, `ENTRA_CLIENT_ID`, `ALLOWED_TENANT_IDS`, `ADMIN_EMAILS`, `ENTRA_PLANNING_CLIENT_SECRET`, `GROQ_API_KEY`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, and optional `EMAIL_INTAKE_*`. Configured with `TRUST_PROXY=2` and read-only startup `verifySchema()`.
+- **`syncai-webhook` (Public Isolated Webhook Ingress):** Holds only `DATABASE_URL`, `PORT`, `TRUST_PROXY=1`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_API_VERSION`, `WHATSAPP_RETENTION_DAYS`.
 
-### 4.2 Infrastructure, Deployment & Secrets Separation
+### 4.2 CI/CD Pipeline & Deployment Runbook
 
-- **Hosting & Build Tooling:**
-  - **PostgreSQL:** Hosted on Railway. Local development servers auto-run `migrate()` when connected to `localhost`/`127.0.0.1`/`::1`; remote Railway hosts enforce read-only `verifySchema()` on startup so schema upgrades happen explicitly via [migrate.js](../../../server/scripts/migrate.js) (`MIGRATE_REMOTE_DATABASE=true`) after backups.
-  - **Standalone Webhook Service:** Deployed to Railway using Railpack ([server/railway.webhook.toml](../../../server/railway.webhook.toml)) with `startCommand = "npm run start:webhook"`, `healthcheckPath = "/health"`, and `.railwayignore` stripping `.env*`, tests, backups, and `client/`/`prototype/` folders from uploads.
-  - **Main Backend & Client:** Runs via `npm start` / `npm run dev` in `server/` and Vite build (`dist/`) in `client/` (development proxy `/api -> http://localhost:3000`; `VITE_API_BASE_URL` configures deployed frontend targets).
-  - **CI/CD Workflows:** `.github/workflows/ci.yml` executes prototype tests (under `faketime`) and `server` unit + PostgreSQL 16 integration tests on pushes/PRs to `main`. `.github/workflows/deploy-pages.yml` deploys the static `./prototype` folder to GitHub Pages.
-- **Secrets Management (Conceptual):** All confidential credentials (`DATABASE_URL`, `ENTRA_PLANNING_CLIENT_SECRET`, `GROQ_API_KEY`, `EMAIL_INTAKE_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`) remain strictly server-side in environment variables. Only public OIDC identifiers (`VITE_ENTRA_CLIENT_ID`, `VITE_ENTRA_TENANT_ID`, `VITE_API_SCOPE`) exist in client build variables (`client/.env.example`).
+- **GitHub Actions ([`.github/workflows/ci.yml`](../../../.github/workflows/ci.yml)):** Runs `prototype/tests/*.test.mjs` under `faketime '2026-11-16 09:00:00'`, runs `server` unit & PostgreSQL `16-alpine` + `18-alpine` integration suites with `SYNCAI_REQUIRE_DB_TESTS=true` (`skipped 0` gate), runs `client` `oxlint`, Vitest, and `vite build`, validates `docker build` for `client/Dockerfile` (`caddy validate`), and executes a live `caddy-ci` container runtime check (SPA routing, security headers, streaming, and proxy header handling). Verified green on PR #42 (`060d884`, CI run `53153470085`) alongside CodeQL (`53153468311`, `0` alerts).
+- **GitHub Pages ([`.github/workflows/deploy-pages.yml`](../../../.github/workflows/deploy-pages.yml)):** Publishes static `prototype/` on pushes to `main`.
+- **Railway Deployment Runbook:** See [`docs/railway-deployment.md`](../../railway-deployment.md) for service root directories, reference variables (`${{Postgres.DATABASE_URL}}`, `${{syncai-api.RAILWAY_PRIVATE_DOMAIN}}`), Entra SPA production redirect URI registration, smoke checks, and rollback procedures.
+- **Database Safeguard (F-55 / F-30):** Remote deployments never run automatic schema migrations (`verifySchema()` fails closed on mismatch); migrations V12–V14 are recorded in the shared PostgreSQL deployment ledger, and live `verifySchema` confirms database readiness when `syncai-api` starts.
 
 ---
 
 ## 5. Supplementary Sequence Diagrams
 
-### 5.1 Microsoft Entra ID Authentication & Session Recovery
+### 5.1 Microsoft Entra ID Authentication & Session Lifecycle
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor User as Officer / Manager / Admin
-    participant Login as Client SPA (msal.js / Workspace.jsx)
+    participant SPA as syncai-frontend (MSAL + Caddy)
     participant Entra as Microsoft Entra ID
-    participant API as Express Auth Middleware (auth.js)
-    participant DB as PostgreSQL (users / activity)
+    participant API as syncai-api (auth.js)
+    participant DB as Railway PostgreSQL (users / activity)
 
-    User->>Login: Click "Sign in with Microsoft"
-    Login->>Entra: OIDC loginRedirect (openid, profile, User.Read, api scope)
-    Entra-->>Login: Redirect with auth code & state -> Access Token + Account
-    Login->>Login: Store account in sessionStorage + acquireTokenSilent(api scope)
-    Login->>API: POST /api/signin { eventId, switched } + Bearer Token
-    API->>Entra: Fetch signing keys (JWKS cached by jose)
-    API->>API: Verify RS256 signature, tid allowlist, v2.0 issuer, audience, exp
+    User->>SPA: Open /login -> "Sign in with Microsoft"
+    SPA->>Entra: OIDC PKCE (openid, profile, User.Read, access_as_user)
+    Entra-->>SPA: Access Token & Account (cached in sessionStorage)
+    SPA->>API: POST /api/signin { eventId, switched } (via Caddy /api/*)
+    API->>Entra: Fetch JWKS public signing keys (jose)
+    API->>API: Verify RS256 signature, tid, v2.0 issuer, audience, scope
     alt Invalid / Expired / Network Error
-        API-->>Login: 401 token_expired / 403 tenant_not_allowed / 503 auth_service_unavailable
+        API-->>SPA: 401 token_expired / 403 tenant_not_allowed / 503 auth_service_unavailable
     else Valid Token
-        API->>DB: Upsert user (first ADMIN_EMAILS as active admin, others as pending) and record activity
-        API-->>Login: 200 OK { id, role, status, teams }
-        Login->>API: POST /api/workspace-open { eventId }
-        Login-->>User: Render AdminPortal or MemberPortal
+        API->>DB: Upsert user (pending unless bootstrap ADMIN_EMAILS) + idempotent activity row
+        API-->>SPA: 200 OK { id, role, status, teams }
+        SPA->>API: POST /api/workspace-open { eventId }
+        SPA-->>User: Render AdminPortal or MemberPortal
     end
 ```
 *Figure 2: Microsoft Entra ID sign-in, JWKS JWT verification, idempotent session audit logging, and portal routing.*
@@ -232,118 +207,91 @@ sequenceDiagram
     autonumber
     actor Officer as Officer / Manager
     participant Cal as TeamCalendar.jsx
-    participant API as Express Planning Routes
-    participant OBO as Planning Outlook Adapter (planningOutlook.js)
+    participant API as syncai-api Planning Routes
+    participant OBO as planningOutlook.js
     participant Graph as Microsoft Graph API
-    participant Sched as Smart Schedule Engine (smartSchedule.js)
-    participant DB as PostgreSQL (duties / schedule_*)
+    participant Sched as smartSchedule.js
+    participant DB as Railway PostgreSQL (duties / schedule_*)
 
     Officer->>Cal: Open My Plan / Request Draft Schedule
-    par Client Visual Calendar Overlay
+    par Client Visual Overlay
         Cal->>Graph: GET /v1.0/me/calendarView (browser Calendars.Read)
     and Server Planning State
         Cal->>API: GET /api/planning/calendar + GET /api/planning/drafts
-        API->>DB: Query duties, duty_assignments, exceptions, preferences
+        API->>DB: Query duties, assignments, exceptions, preferences, progress
         API-->>Cal: Return duties, active draft & progress
     end
     Officer->>Cal: Click "Generate schedule" -> POST /api/planning/drafts
-    API->>OBO: Exchange user API token via OBO (ENTRA_PLANNING_CLIENT_SECRET)
+    API->>OBO: Exchange user token via OBO (ENTRA_PLANNING_CLIENT_SECRET)
     OBO->>Graph: GET /v1.0/me/calendarView ($select start,end,isAllDay,showAs)
     alt OBO Secret Missing / Consent Denied / Incomplete
         Graph-->>OBO: Error or incomplete paging
         OBO-->>API: Fail-closed { complete: false, issue }
     else Complete Outlook Free/Busy
         Graph-->>OBO: Busy intervals in Asia/Singapore
-        API->>Sched: Compute capacity-aware day/week slots (splits, travel legs, lunch, SLA order)
-        API->>DB: Persist draft in schedule_drafts + schedule_entries
+        API->>Sched: Place day/week slots (splits, travel legs, lunch, SLA order)
+        API->>DB: Persist schedule_drafts + schedule_entries
         API-->>Cal: 201 Created { draft }
     end
 ```
-*Figure 3: Smart Planning workflow combining direct client Graph calendar display with fail-closed server-side Outlook OBO availability checks.*
+*Figure 3: Smart Planning workflow combining direct client Graph calendar display with fail-closed server Outlook OBO availability checks.*
 
-### 5.3 Case Creation & Transactional Operational Updates
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Officer as Manager / Officer
-    participant UI as CaseActionCentre / CaseDetails
-    participant API as Express Case Routes
-    participant Store as cases.js & caseRules.js
-    participant DB as PostgreSQL
-
-    Officer->>UI: Submit Case Create / Stage Move / Blocker / Evidence Upload
-    UI->>API: POST /api/cases or /blockers or /evidence (Bearer JWT)
-    API->>API: Authenticate JWT + Verify active manager/member role
-    API->>Store: Load case scoped by team_memberships / owner_id (404 if out of scope)
-    Store->>Store: Enforce caseRules invariants (version lock, editable state, closure gaps, safety gates)
-    alt Business Rule or Permission Violated
-        Store-->>API: RuleError (400 / 403 / 409 / 413 / 501)
-        API-->>UI: JSON error { code, message }
-    else Valid Mutation
-        Store->>DB: BEGIN -> Update operational table + bump cases.version -> Insert case_history + Insert activity -> COMMIT
-        API-->>UI: 200 OK / 201 Created (updated hydrated case + history)
-    end
-```
-*Figure 4: Single-transaction operational mutation with optimistic version checking, scope isolation, and append-only audit persistence.*
-
-### 5.4 Inbound Routing & Outbound WhatsApp Messaging with Live SSE Synchronisation
+### 5.3 Inbound WhatsApp Webhook, PostgreSQL NOTIFY & Live SSE Flow
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor Contact as Resident / Contractor
     participant Meta as Meta WhatsApp Cloud API
-    participant Hook as Standalone Webhook Receiver
-    participant DB as Railway PostgreSQL
-    participant Bus as Main API SSE Bus (whatsappStream.js)
-    participant Officer as CaseCommsWorkspace.jsx
+    participant Hook as syncai-webhook (LIVE)
+    participant PG as Railway Postgres (LIVE)
+    participant API as syncai-api (whatsappStream.js)
+    participant Caddy as syncai-frontend (Caddy flush_interval -1)
+    participant UI as CaseCommsWorkspace.jsx
 
-    Note over Officer,Bus: Persistent GET /api/whatsapp/stream (Bearer SSE) subscribed via LISTEN syncai_wa_sync
+    Note over UI,API: Active GET /api/whatsapp/stream (Bearer SSE) listening on syncai_wa_sync
     Contact->>Meta: Send inbound WhatsApp message
     Meta->>Hook: POST /api/webhooks/whatsapp (X-Hub-Signature-256)
-    Hook->>Hook: Verify HMAC-SHA256 rawBody + parse & normalize E.164 phones
-    Hook->>DB: Dedup insert (whatsapp_webhook_events) + check active cases / whatsapp_conversation_routes
-    alt Unambiguous Active Case or Designated Route
-        Hook->>DB: Insert matched message into case_whatsapp_messages
-    else Ambiguous Multi-Case or Unlinked Number
-        Hook->>DB: Insert unmatched message with candidate_case_ids
-    end
-    DB-->>Bus: Trigger trg_case_whatsapp_messages_notify -> pg_notify('syncai_wa_sync')
-    Bus->>DB: filterScopedCaseIds(subscriber.user, candidateIds)
-    Bus-->>Officer: Push SSE event: wa_sync (contactId, senderUserId) -> mergeThreadMessages + per-user unread badge + stale-draft alert
-    Officer->>Bus: Staff edits reply, ticks Confirm -> POST /api/cases/:id/whatsapp/send (client_request_id, sendMethod)
-    Bus->>DB: Lock case/contact (consent, active, allowlist, 24h window) -> Insert status='sending' + sender_role/send_method
-    Bus->>Meta: POST /{apiVersion}/{phoneNumberId}/messages
-    Meta-->>Bus: 200 OK { messages: [{ id: wamid }] } (or error / timeout)
-    Bus->>DB: Update status='accepted' (or failed/delivery_unknown) + update shared reply state + delete caller draft + case_history + activity
-    Meta->>Hook: Async webhook status POST (sent -> delivered -> read)
-    Hook->>DB: Monotonic status update -> trigger pg_notify -> SSE updates bubble & sidebar status across authorised staff
+    Hook->>Hook: Verify HMAC-SHA256 + normalizeWebhookPhone (E.164)
+    Hook->>PG: Dedup (whatsapp_webhook_events) + check active cases / whatsapp_conversation_routes
+    Hook->>PG: Insert matched or unmatched row into case_whatsapp_messages
+    PG-->>API: Trigger notify_whatsapp_sync() -> NOTIFY syncai_wa_sync
+    API->>PG: filterScopedCaseIds(subscriber.user, candidateIds)
+    API-->>Caddy: SSE event: wa_sync (60ms coalesce, unbuffered)
+    Caddy-->>UI: Stream frame -> update thread, unread badge & notifications
+    Officer->>Caddy: Confirm reply -> POST /api/cases/:id/whatsapp/send
+    Caddy->>API: Private HTTP forward (Authorization + requestId preserved)
+    API->>PG: Lock case/contact (consent, allowlist, 24h window) -> insert 'sending' + attribution
+    API->>Meta: POST /{version}/{phoneNumberId}/messages
+    Meta-->>API: 200 OK { messages: [{ id: wamid }] }
+    API->>PG: Update 'accepted' + clear caller draft + case_history + activity
 ```
-*Figure 5: End-to-end inbound webhook routing, cross-process PostgreSQL LISTEN/NOTIFY SSE push, shared company WhatsApp attribution/per-user unread tracking, and duplicate-safe outbound messaging.*
+*Figure 4: End-to-end inbound webhook routing (`syncai-webhook`), cross-process PostgreSQL `LISTEN/NOTIFY` SSE streaming through Caddy, and duplicate-safe outbound Meta delivery (`syncai-api`).*
 
-### 5.5 AI-Assisted Communication Drafting & Case Intelligence
+### 5.4 AI Communication Intelligence, Synthetic Planning AI & Email Intake
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor Officer as Officer / Manager
-    participant Comms as CaseCommsWorkspace.jsx
-    participant API as Express Case Comms Routes
-    participant Guard as Privacy Context Builder (caseComms.js)
+    actor User as Officer / Manager
+    participant Client as React SPA (CaseComms / EmailReview)
+    participant Flow as Power Automate
+    participant API as syncai-api
+    participant Guard as guardrails.js / caseComms.js / planningAdvisor.js
     participant Groq as Groq API (openai/gpt-oss-120b)
+    participant DB as Railway Postgres
 
-    Officer->>Comms: Click Suggest Reply / Summarise / Translate / Identify Follow-ups
-    Comms->>API: POST /api/cases/:id/whatsapp/draft (or summarize / translate / analyze)
-    API->>Guard: buildDraftContext() — enforce case & contact scope
-    Guard->>Guard: Replace contact name with [Recipient], redact NRIC/phone/email/block/unit, check prompt injection
+    Flow->>API: POST /api/integrations/email-intake (64-hex Bearer Secret, 48 KB limit)
+    API->>DB: Dedup + deterministic extraction -> case_email_intake (+ audit)
+    User->>Client: Request Case Brief / WA Draft / Summary / Translation / Follow-ups
+    Client->>API: POST /api/cases/:id/brief or /whatsapp/draft etc.
+    API->>Guard: Redact PII ([Recipient], strip NRIC/phone/email/block/unit) + injection filter
     alt GROQ_API_KEY Configured
-        API->>Groq: POST chat/completions (temperature 0.2, only sanitized payload & counts)
-        Groq-->>API: Structured JSON { draft, cautions } (or summary / actions / translation)
-    else Groq Unconfigured / Timeout / Failure
-        API->>API: Execute deterministic fallback (buildDeterministicReply / Summary / Actions)
+        API->>Groq: POST chat/completions (temperature 0.2, sanitized payload / synthetic fixtures only)
+        Groq-->>API: Strict JSON response
+    else Unconfigured / Timeout / Failure
+        API->>API: Deterministic fallback response (or status: disabled/unavailable in Planning)
     end
-    API-->>Comms: Return editable text + fallbackReason + privacy preview metadata
-    Comms-->>Officer: Populate editable composer / review cards (human review required before Send or Save Checkpoint)
+    API-->>Client: Editable proposal (human confirmation required before Send or DB commit)
 ```
-*Figure 6: Privacy-minimised AI communication workflow enforcing PII redaction, injection checks, deterministic fallbacks, and human confirmation before outbound or database commits.*
+*Figure 5: Power Automate email intake ingestion alongside PII-redacted Case AI and synthetic-fixture Planning AI workflows.*

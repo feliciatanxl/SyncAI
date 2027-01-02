@@ -1,8 +1,8 @@
-# SyncAI Architecture Specification
+# SyncAI Architecture Specification (Domain & Requirements Reference)
 
-SyncAI is an AI-enabled **Smart Work Planner** developed for Town Council Property Officers and their supervisory managers. Built for **EM Services (EMS) Challenge PS 12i — Smart Work Planner (Microsoft-based)** (IT2134 Team 24, November 2026).
+SyncAI is an AI-enabled **Smart Work Planner** developed for Town Council Property Officers and their supervisory managers. Built for **EM Services (EMS) Challenge PS 12i — Smart Work Planner (Microsoft-based)** (IT2134 Team 24).
 
-This document details the architectural design of SyncAI, separating the **implemented full-stack foundation**, the **implemented static prototype intelligence**, and the **planned Microsoft 365 and backend integrations**.
+> **Authoritative Week 13 System Architecture Diagram:** For the current integrated production & Railway deployment architecture across React 19, Caddy reverse proxy, Express API, standalone WhatsApp webhook ingress, 34-table PostgreSQL schema, Entra ID, Microsoft Graph, Groq AI, Meta WhatsApp Cloud API, Power Automate intake, SSE, and GitHub Actions CI/CD, see [`docs/assessment/group/system-architecture.md`](assessment/group/system-architecture.md) and [`docs/assessment/group/entity-relationship-diagram.md`](assessment/group/entity-relationship-diagram.md). This document retains the November 2026 EMS design rationale and domain contracts alongside current implementation statuses.
 
 ---
 
@@ -10,12 +10,12 @@ This document details the architectural design of SyncAI, separating the **imple
 
 | PS 12i Requirement | Architectural Solution | Implementation Status |
 | --- | --- | --- |
-| **Organise tasks and schedules** | Centralised task management with time-blocking around calendar commitments, meetings, and travel buffers. | • Static Prototype: Implemented (`prototype/js/planner.js`, `smartSchedule.js`)<br/>• Full-Stack: Team and user foundation built; task engine migration in development. |
-| **Task & Case Visibility (Category C)** | Interactive Case Action Centre, List & Kanban views, and deterministic Loose-End Detector ("Follow-Up Radar") flagging unresolved commitments. | • Static Prototype: Implemented (`prototype/js/pages/cases.js`)<br/>• Full-Stack: Read-only Graph To Do tasks in client (`Tasks.Read`); persistent case and task engine in development. |
-| **Prioritise work by deadline and effort** | Explainable, deterministic priority scoring evaluating safety, statutory compliance, service impact, and long-term consequences. | • Static Prototype: Implemented (`prototype/js/ai.js`)<br/>• Full-Stack: Logic documented and tested; API port planned. |
-| **Suggest realistic daily or weekly plans (Category B)** | Capacity-aware scheduling engine detecting overbooked days, meeting conflicts, and mathematically impossible deadlines. | • Static Prototype: Implemented (`prototype/js/smartSchedule.js`, `planner.js`)<br/>• Full-Stack: Read-only Outlook Calendar in client (`Calendars.Read`); API port planned. |
-| **Operational Ripple Intelligence (Category D — USP Differentiator)** | Multi-level dependency cascade analysis evaluating the downstream effect of disruptions and comparing 3 operational alternatives. | • Static Prototype: Implemented (`prototype/js/ripple.js`)<br/>• Full-Stack: API port planned. |
-| **Enterprise Identity & Governance (Category G)** | Microsoft Entra ID single sign-on, role-based access control, admin approval workflows, and append-only audit logging. | • Full-Stack: **Implemented** in React (`client/`) and Express (`server/`) with PostgreSQL.<br/>• Static Prototype: Implemented hierarchical manager approval workflow and audit trails. |
+| **Organise tasks and schedules** | Centralised duty assignment & calendar time-blocking around Outlook busy windows, meetings, exceptions, and travel buffers. | • **Full-Stack Implemented:** `server/src/dutyStore.js`, `smartSchedule.js`, `client/src/features/planning/` (34-table DB schema, migrations V1–V14).<br/>• Static Prototype: `prototype/js/planner.js`, `smartSchedule.js`. |
+| **Task & Case Visibility (Category C)** | Interactive Case Action Centre, List & Kanban views, deterministic Follow-Up Radar, WhatsApp Cloud API comms, evidence revisions, and audit history. | • **Full-Stack Implemented:** `server/src/cases.js`, `caseComms.js`, `webhookServer.js`, `client/src/features/cases/` (migrations V1, V3, V4, V7–V9, V11) + read-only To Do (`Tasks.Read`). |
+| **Prioritise work by deadline and effort** | Explainable priority ordering (earlier deadline/SLA, manual priority, recorded factors) and prototype 4-tier score breakdown. | • **Full-Stack:** Earliest deadline/SLA + manual priority + recorded factors (`smartSchedule.js`, `duties.js`).<br/>• Static Prototype: Explicit 0–100 weighted breakdown (`prototype/js/ai.js`). |
+| **Suggest realistic daily or weekly plans (Category B)** | Capacity-aware scheduler detecting conflicts, travel gaps, focus periods, task splits, and carry-over progress. | • **Full-Stack Implemented:** `B011–B020`, `A001` Quick Task Capture, synthetic email import/duplicate pilot (`A003`, `A007`, `A010`), Outlook OBO (`Calendars.Read`). |
+| **Operational Ripple Intelligence (Category D — USP Differentiator)** | Multi-level dependency cascade analysis evaluating disruptions, Attendance/MC reshuffles, and 3 operational alternatives. | • **Static Prototype Only:** `prototype/js/ripple.js`, `rippleBoard.js`, `attendance.js` (`integrations.rippleApi: false` on API). |
+| **Enterprise Identity & Governance (Category G)** | Microsoft Entra ID single sign-on, RBAC, admin user/team governance, append-only audit logs, and hierarchical approvals. | • **Full-Stack Core Implemented:** Entra ID MSAL/JWKS, user approvals, teams, `activity` audit log (`client/` + `server/`).<br/>• **Prototype / `501` Stubs:** Case closure/reassignment approval queue (`approval-governance.js`; `501` on `POST /cases/:id/request/decision`, `/reassignment`). |
 
 ### Core Differentiators
 
@@ -24,106 +24,33 @@ This document details the architectural design of SyncAI, separating the **imple
 
 ---
 
-## 2. System Architecture
+## 2. System Architecture Overview *(See Authoritative Diagram)*
 
-To maintain clarity and engineering truthfulness, SyncAI distinguishes between the **currently implemented full-stack application** and the **target smart planning architecture**.
+The consolidated system architecture has moved to **[Group System Architecture Specification](assessment/group/system-architecture.md#2-authoritative-group-system-architecture-diagram)**.
 
-### Diagram 1: Implemented Full-Stack Architecture
-
-The live full-stack system provides enterprise identity, role governance, team management, and audit logging.
+Below is a summary overview connecting the React/Vite SPA (Caddy reverse proxy in Railway production), the Express API (`syncai-api`), the standalone WhatsApp webhook ingress (`syncai-webhook`), the shared 34-table Railway PostgreSQL database, Microsoft Entra ID & Microsoft Graph (`Calendars.Read` / `Tasks.Read`), Groq AI (`openai/gpt-oss-120b`), Meta WhatsApp Cloud API, Power Automate intake, and GitHub Actions CI/CD.
 
 ```mermaid
-flowchart TD
-    subgraph Browser["User Browser (Single Page Application)"]
-        ReactApp["React 19 + Vite + Fluent UI<br/>(Portals: Admin, Manager, Team Member)"]
-        MSALClient["@azure/msal-browser<br/>Authentication Client"]
-    end
+flowchart TB
+    Browser["React 19 + Vite SPA (MSAL PKCE + Fluent UI 9)"]
+    Caddy["syncai-frontend Caddy Proxy (Static Dist + /api/* Unbuffered)"]
+    Entra["Microsoft Entra ID + Graph API (Outlook Calendar & To Do)"]
+    API["syncai-api Express 5 (Auth, RBAC, Cases, Planning, Groq AI, SSE)"]
+    Hook["syncai-webhook Standalone Express (HMAC Webhook Ingress)"]
+    PG[("Railway PostgreSQL (34 Tables, V1-V14, LISTEN/NOTIFY)")]
+    External["Meta WhatsApp Cloud API, Groq AI & Power Automate Intake"]
 
-    subgraph IdentityProvider["Identity Provider"]
-        EntraID["Microsoft Entra ID<br/>(Personal & Work/School Accounts)"]
-    end
-
-    subgraph BackendAPI["Backend API Service (Express 5 on Node.js 22)"]
-        RateLimiter["express-rate-limit<br/>(300 req / 15 min per IP)"]
-        SecurityHeaders["Security Headers Middleware<br/>(CSP, HSTS, no-store, nosniff)"]
-        JWTMiddleware["JWT Validation Middleware (jose)<br/>• Microsoft JWKS signature check<br/>• Issuer & Tenant validation<br/>• Audience: api://<client-id><br/>• Scope: access_as_user"]
-        RBACMiddleware["RBAC & Status Enforcement<br/>• Check active status in DB<br/>• Check admin/manager role<br/>• Reject pending/disabled"]
-        RouteControllers["API Route Handlers<br/>• /api/me & /api/signin<br/>• /api/users (Admin approvals)<br/>• /api/teams (Team placement)<br/>• /api/activity (12M Audit log)"]
-    end
-
-    subgraph DataStorage["Relational Database Tier"]
-        PostgreSQL[("PostgreSQL Database (Hosted on Railway)<br/>• users (auth & roles)<br/>• teams & team_memberships<br/>• activity (append-only audit trail)")]
-    end
-
-    ReactApp -->|1. Trigger Sign-In| MSALClient
-    MSALClient -->|2. OAuth 2.0 / OIDC Flow| EntraID
-    EntraID -->|3. Issue JWT Access Token| MSALClient
-    MSALClient -->|4. Return Bearer Token| ReactApp
-    ReactApp -->|5. HTTPS API Request + Bearer Token| RateLimiter
-    RateLimiter --> SecurityHeaders
-    SecurityHeaders --> JWTMiddleware
-    JWTMiddleware --> RBACMiddleware
-    RBACMiddleware --> RouteControllers
-    RouteControllers -->|6. Parameterized SQL Queries (pg)| PostgreSQL
+    Browser <-->|OIDC & Read-Only Graph| Entra
+    Browser -->|HTTPS| Caddy
+    Caddy -->|Private Network /api/*| API
+    API -->|JWT & OBO| Entra
+    API <--> External
+    External -->|Webhook POST| Hook
+    API -->|SQL + LISTEN| PG
+    Hook -->|SQL| PG
 ```
 
-### Diagram 2: Target Smart Planning Architecture
-
-The target architecture incorporates the port of the prototype's deterministic rules and ripple engine into the Express API, integrated with Microsoft Graph and Power Automate.
-
-```mermaid
-flowchart TD
-    subgraph Client["React Client Application"]
-        UI_Dash["Property Officer Daily View"]
-        UI_Plan["Smart Planner & Calendar"]
-        UI_Sim["What-If Disruption Simulator"]
-        UI_Audit["Admin Governance & Audit"]
-    end
-
-    subgraph CoreBackend["SyncAI Express API (Planned Engine Migration)"]
-        AuthModule["Entra ID Token Verification (Implemented)"]
-        TeamModule["User & Team Management (Implemented)"]
-        AuditModule["12-Month Audit Service (Implemented)"]
-        
-        subgraph PlanningService["Planning & Intelligence Engine (In Development)"]
-            ScoreEngine["Consequence-Aware Priority Scorer<br/>(Ported from prototype ai.js)"]
-            FeasibilityEngine["Capacity & Calendar Feasibility Engine<br/>(Ported from prototype planner.js)"]
-            RippleEngine["Operational Ripple Intelligence Service<br/>(Ported from prototype ripple.js)"]
-            AlternativeEngine["Three-Alternative Scenario Evaluator<br/>(Ported from prototype ripple.js)"]
-        end
-    end
-
-    subgraph Storage["PostgreSQL Database"]
-        DB_Users[("users & teams (Implemented)")]
-        DB_Audit[("activity audit log (Implemented)")]
-        DB_Tasks[("tasks & dependencies (Planned)")]
-        DB_Plans[("schedules & overrides (Planned)")]
-    end
-
-    subgraph M365["Microsoft 365 Cloud (Planned / Subject to EMS Access)"]
-        GraphAPI["Microsoft Graph API"]
-        OutlookCal["Outlook Calendar (Meetings & Free/Busy)"]
-        ToDoTasks["Microsoft To Do (Tasks & Due Dates)"]
-        PowerAutomate["Power Automate Approval Flows"]
-        TeamsClient["Microsoft Teams (Adaptive Cards & Alerts)"]
-    end
-
-    Client <-->|HTTPS + Bearer Token| AuthModule
-    AuthModule --> TeamModule
-    AuthModule --> AuditModule
-    AuthModule --> PlanningService
-    
-    TeamModule --> DB_Users
-    AuditModule --> DB_Audit
-    PlanningService --> DB_Tasks
-    PlanningService --> DB_Plans
-
-    PlanningService -.->|Sync Availability| GraphAPI
-    GraphAPI -.-> OutlookCal
-    GraphAPI -.-> ToDoTasks
-    PlanningService -.->|Trigger Reassignment Approval| PowerAutomate
-    PowerAutomate -.->|Post Approval Card| TeamsClient
-```
+*(Note: Historical November 2026 two-diagram split—when only identity and teams existed in `server/`—has been superseded by the integrated architecture in `docs/assessment/group/system-architecture.md`.)*
 
 ---
 
@@ -150,81 +77,35 @@ The production foundation is fully functional in `client/` and `server/`:
      - Each member belongs to at most one team; managers may lead multiple teams.
      - Role demotions automatically remove invalid team assignments within a single database transaction.
 4. **Append-Only Audit Activity Logging:**
-   - All access changes (approvals, role adjustments, status changes, team creations, member assignments) and sign-ins are recorded to PostgreSQL.
+   - All access changes (approvals, role adjustments, status changes, team creations, member assignments), de-identified case actions, and sign-ins are recorded in PostgreSQL (`activity`).
    - Records are append-only (no update or delete endpoints).
-   - Automated retention cleanup purges records older than `ACTIVITY_RETENTION_DAYS` (default: 365 days) daily.
+   - Retention past `ACTIVITY_RETENTION_DAYS` (default: 365 days) is enforced via the explicit maintenance command [`server/scripts/purge-activity.js`](../server/scripts/purge-activity.js) (`--check` / `--yes`).
 
-### 3.2 Implemented Microsoft Graph Read-Only Calendar & To Do
+### 3.2 Implemented Microsoft Graph Integration (Client Read-Only + Server OBO)
 
-The React client (not the Express API) calls Microsoft Graph with the signed-in person's own delegated token:
+The React client calls Microsoft Graph directly with the signed-in person's own delegated token (`Calendars.Read` and `Tasks.Read` via incremental consent), and the Express planning backend exchanges the caller's Entra token on-behalf-of (`ENTRA_PLANNING_CLIENT_SECRET`, `Calendars.Read` in `server/src/planningOutlook.js`) during server schedule checks:
 
-- **Scopes:** `User.Read` at sign-in; `Calendars.Read` (read-only) by incremental consent when the person clicks *Connect calendar*. No write scope, no `.default`, no application permissions, no client secret.
-- **Calls:** `GET /v1.0/me` (connection status and profile) and `GET /v1.0/me/calendarView` (next 7 days, UTC, paged via `@odata.nextLink`).
-- **Token separation:** Graph tokens go only to `graph.microsoft.com`; the Express API continues to accept only `api://<client-id>/access_as_user` tokens.
-- **Where it shows:** *My Plan* for active members and managers (own calendar only); a profile-only connection test in Admin *Settings*. Pending and disabled accounts have no *My Plan*.
-- **Microsoft To Do:** `Tasks.Read` by its own incremental consent (*Connect Microsoft To Do* in *My Tasks*), calling `GET /v1.0/me/todo/lists` and `GET /v1.0/me/todo/lists/{id}/tasks`. Active members and managers see their own lists only; nothing is created, completed, edited or deleted.
-- **Limits:** nothing is written to Outlook or To Do, or stored in PostgreSQL, there is no team or organisation-wide calendar view, and the planning engine does not consume these events yet. Because the browser talks to Graph directly, the backend's `active` check gates the SyncAI screen, not Microsoft's own API. See `client/README.md` for account compatibility and the manual test.
+- **Scopes:** `User.Read` at sign-in; `Calendars.Read` (read-only) for My Plan & server OBO availability; `Tasks.Read` for My Microsoft To Do & synthetic email-to-planning import verification.
+- **Calls:** `GET /v1.0/me`, `GET /v1.0/me/photo/$value`, `GET /v1.0/me/calendarView`, and `GET /v1.0/me/todo/lists` (client display never stored in PostgreSQL; synthetic email imports store reviewed duty metadata & source IDs in `planning_email_imports` only after verification).
+- **Token separation:** Graph tokens go only to `graph.microsoft.com` (or transiently to `emailPlanning.js` for source ownership/freshness checks without persistence); the Express API validates `api://<client-id>/access_as_user` JWTs.
 
-### 3.3 Implemented Static Prototype Intelligence
+### 3.3 Full-Stack & Prototype Capabilities Comparison
 
-Demonstrated in `prototype/` with **88 passing automated tests across 8 suites**:
+*(Historically drafted around the November 2026 prototype; updated with current `client/` + `server/` implementation status)*:
 
-1. **Deterministic Priority Scoring & Client-Criteria Alignment (`prototype/js/ai.js`):**
-   - Scores tasks on a 0–100 scale:
-     $$\text{Score} = \text{Base Priority} + \text{Deadline Urgency} + \text{Safety} + \text{Statutory} + \text{Consequence} + \text{Feasibility Margin} + \text{Unblocks Others} + \text{SLA Urgency}$$
-   - **Client 4-Tier Assessment Breakdown:** Maps tasks to EM Services' stated priorities:
-     - *1. Service Focus:* Routine service requests, estate cleanliness, and public communications.
-     - *2. Safety Focus:* Structural integrity, lift operations, fire risks, and electrical hazards.
-     - *3. Residents' Well-Being:* Habitability, noise mitigation, environmental health, and water supply.
-     - *4. Actual Concern / Urgency:* SLA response targets and time-critical operational escalations.
-   - **Operational Safeguards:** Routine service requests **never** automatically outrank genuine imminent physical danger or statutory compliance obligations.
-   - **Repeat Complaints (0 pts):** Resident complaint volume awards 0 points to prevent loudest-voice bias.
-   - **Explicit Disclaimer:** Explanations clearly state that scoring weights represent Team 24's proposed operational model awaiting formal validation with EMS.
-2. **Task Visibility & Case Action Centre (`prototype/js/pages/cases.js` — Category C):**
-   - **Interactive Case Workspace:** Directory of operational cases with List view and Kanban board view, filtered by estate, urgency, and lifecycle status.
-   - **Operational Loose-End Detector ("Follow-Up Radar"):** Deterministic 8-rule engine flagging unfulfilled commitments: outstanding resident callbacks, pending contractor work order confirmations, inspections lacking documented findings, stale cases, missing photographic/notice evidence, premature closure checkpoint violations, uncompleted reassignments, and unconfirmed tenant appointments.
-   - **Case Journey Drawer:** Chronological event timeline linking inspections, contractor updates, resident calls, and management decisions to source records.
-   - **Closure Readiness Checker:** Multi-checkpoint evaluation preventing premature archival of unverified cases.
-   - **Evidence-Linked AI Case Brief:** Deterministic summary generator with one-click clipboard copying.
-3. **Smart Planning & Schedule Preferences (`prototype/js/smartSchedule.js` & `planner.js` — Category B):**
-   - Calculates working hours against Outlook meetings, lunch breaks, focus periods, and travel buffers.
-   - **Schedule Preferences:** Configures custom working days, daily hour caps, and lunch windows.
-   - **SLA Deadline Engine:** Monitors `slaDue` cut-offs, raising high-risk alerts for breached SLAs and medium warnings for tight margins (<60m).
-   - **Fixed Resident Appointments:** Protects specific site appointment windows (`appointmentTime`, `commitmentWindow`), ensuring disruption re-plans do not displace committed resident appointments.
-   - **Weekly Plan Balancing:** Generates balanced Monday–Sunday schedule proposals without task duplication.
-4. **Operational Ripple Intelligence (`prototype/js/ripple.js` — Category D):**
-   - Multi-level dependency traversal with cycle detection (e.g. `t103` → `t104` → `t112`).
-   - Assesses capacity deficits resulting from emergency incidents or staff medical leave.
-   - Identifies exposed statutory deadlines, SLA breach risks, and long-term defect risks across the downstream cascade.
-5. **Three-Alternative Scenario Evaluation (`prototype/js/ripple.js` — Category D):**
-   - Side-by-side evaluation of **Alternative A: No Action**, **Alternative B: Reschedule Lower-Impact Work**, and **Alternative C: Reassign Eligible Work**.
-   - Validates candidate officer qualifications against category requirements (e.g., lift specialist certifications), flagging officers who have free time but lack required domain qualifications.
-   - Evaluates SLA protection and appointment protection across all three options.
-   - Enforces hierarchical management governance: highlights when reassignments or schedule slips require authorised supervisory sign-off.
-6. **Hierarchical Management Approval Engine (`prototype/js/state.js` — Category G):**
-   - Implements structured operational change governance:
-     $$\text{Team Member proposes} \longrightarrow \text{Assigned Manager reviews} \longrightarrow \text{Escalate / Approve / Reject} \longrightarrow \text{Immutable audit record}$$
-   - **Self-Approval Guardrail:** A Property Officer (`team_member`) cannot self-approve restricted schedule changes or cross-officer reassignments.
-   - Full audit trail captured in state with requester, approver, reason, operational impact, and decision timestamp.
-7. **Multi-Channel Simulated Notification Adapter Architecture (`prototype/js/state.js` & `pages/alerts.js`):**
-   - Models external notification dispatch across **In-App**, **Microsoft Teams (proposed)**, and **WhatsApp (proposed)**.
-   - **Zero External API / Meta Dependencies:** Operates strictly as a local simulated adapter—no real WhatsApp Business API, Meta credentials, or external network requests.
-   - **Privacy & Security Safeguards:** Previews contain zero sensitive resident personal data. Notifications contain deep links (`syncai://approval/...`) directing users into SyncAI for authenticated in-app approval and audit recording.
-8. **Operations Command Centre (OCC) Data Integration Boundary:**
-   - Complements OCC situational visibility rather than duplicating PS 12g Operations Hub.
-   - Ingests mock emergency telemetries and incident reports clearly labelled as `OCC (Mock)`.
+1. **Full-Stack Category C (`server/src/cases.js`, `caseComms.js`, `webhookServer.js`):** Persistent Case Action Centre CRUD, closure readiness (`closureGaps`), cancellation/archival lifecycle, 5 MB file evidence revisions, Meta WhatsApp Cloud API messaging, persistent conversation routing, SSE live sync, and Groq AI Case Briefs / reply drafting (`openai/gpt-oss-120b` + PII redaction + deterministic fallbacks).
+2. **Full-Stack Category B (`server/src/dutyStore.js`, `smartSchedule.js`, `emailPlanning.js`, `emailIntake.js`):** Daily/weekly draft scheduling (`B011–B020`), Outlook OBO availability, travel buffers, splits, carry-over progress, Quick Task Capture (`A001`), synthetic email import & duplicate review (`A003`, `A007`, `A010`), and Power Automate case email intake backend (`POST /api/integrations/email-intake`, UI pending handover).
+3. **Static Prototype Only (`prototype/` — 21 test suites under `prototype/tests/`):**
+   - **Priority Scoring (`prototype/js/ai.js`):** Explicit 0–100 point rubric & 4-tier breakdown.
+   - **Operational Ripple Intelligence & Attendance (`prototype/js/ripple.js`, `attendance.js`):** Multi-level dependency traversal, capacity deficits, MC reshuffle, and 3-alternative skill-matched comparisons.
+   - **Hierarchical Manager Approval Queue (`prototype/js/pages/approval-governance.js`):** Operational change/reassignment/closure request queue and self-approval guardrails (represented in `server/` as `501` stubs).
 
-### 3.4 Planned Backend Migrations & Microsoft Integrations
+### 3.4 Remaining Integration Roadmap
 
-1. **Migration of Intelligence Engine to Express:**
-   - Migrate scoring, scheduling, and ripple logic from client-side prototype JavaScript into modular Node.js services.
-   - Persist tasks, dependencies, officer availability, and generated plans into PostgreSQL tables.
-2. **Microsoft Graph API Integration:**
-   - Read-only calendar display is implemented in the client (section 3.2). Read-only To Do display is implemented too. Still planned: feeding calendar events and tasks into server-side planning, and (only if EMS wants write-back) `Tasks.ReadWrite`.
-3. **Power Automate & Microsoft Teams:**
-   - Dispatch Adaptive Cards to Microsoft Teams via Power Automate when supervisory reassignments or emergency re-plans require manager sign-off.
-4. **Optional Language Model Services:**
-   - Azure OpenAI integration evaluated strictly as a convenience layer for natural-language task creation and meeting minutes parsing. Core scheduling, constraint checking, and ripple intelligence remain strictly deterministic.
+1. **Full-Stack Railway Rollout:** Merge and deploy prepared `syncai-frontend` and `syncai-api` containers ([docs/railway-deployment.md](railway-deployment.md)) alongside live `Postgres` (V1–V14) and `syncai-webhook`.
+2. **Category D & G Full-Stack Port:** Port Ripple Intelligence, Attendance reshuffling, and hierarchical Case Approval / Reassignment request workflows from `prototype/` into Express/PostgreSQL (`integrations.rippleApi`, `integrations.approvalsApi`).
+3. **Case Email Intake UI:** Complete manager triage UI consuming existing `GET /api/case-intake*` routes ([case-action-centre-email-handover.md](assessment/category-b/case-action-centre-email-handover.md)).
+4. **School / EMS Tenant Consent:** Confirm `Calendars.Read` / OBO admin consent and live Microsoft manager verification in target EMS / school tenants.
 
 ---
 
@@ -234,16 +115,16 @@ The security model is aligned with OWASP Top 10 guidelines and Singapore Persona
 
 | Security Control | Implementation in SyncAI | Verification |
 | --- | --- | --- |
-| **Token Validation** | Validates Microsoft Entra ID JWTs using `jose` with published Microsoft JWKS keys. Verifies signature, expiry, issuer (`https://login.microsoftonline.com/{tenantid}/v2.0`), and audience (`api://<client-id>`). | Verified in `server/test/api.test.js` |
-| **Server-Side Authorization** | User role and approval status are queried from the database on every request. Client claims are never trusted for authorization decisions. | Verified in `server/test/api.test.js` |
-| **Database Security** | All SQL queries utilize parameterized inputs (`$1, $2`) via `pg` to prevent SQL injection. Migrations enforce relational integrity and unique constraints. | Parameterized across `server/src/db.js` |
-| **Separation of Duties** | Administrators cannot join operational teams or view officer schedules. Managers only see their assigned teams. Team members only see their own team and manager. | Verified in `server/test/teams.test.js` |
-| **Rate Limiting & DoS Defense** | `express-rate-limit` enforces a maximum of 300 requests per 15 minutes per IP address. Request body payloads are capped at 100 KB. | Verified in `server/test/api.test.js` |
-| **HTTP Security Headers** | Express responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`. | Verified in `server/test/api.test.js` |
-| **Privacy & Minimisation (PDPA)** | Minimal personal data stored (name, email, Microsoft OID). Absence data is recorded only as categorical "MC" or "leave"; medical details are strictly prohibited. | Verified in data model & tests |
-| **Append-Only Audit Trail** | Security-relevant events (sign-ins, role changes, approvals, team adjustments) are recorded in an append-only database table within the same transaction as the change. | Verified in `server/test/activity.test.js` |
-| **Notification Privacy & In-App Approvals** | Simulated notification adapters (In-App, Teams, WhatsApp) expose zero sensitive resident data. Previews contain generic summaries and deep links (`syncai://approval/...`) to enforce that all decisions occur inside SyncAI under full authentication and audit logging. | Verified in `prototype/tests/client-requirements.test.mjs` |
-| **Hierarchical Self-Approval Prevention** | Users cannot approve their own restricted schedule changes or reassignment requests. Approval requests enforce manager authorization before plan updates apply. | Verified in `prototype/tests/client-requirements.test.mjs` |
+| **Token Validation** | Validates Microsoft Entra ID JWTs using `jose` with published Microsoft JWKS keys. Verifies signature, expiry, issuer (`https://login.microsoftonline.com/{tenantid}/v2.0`), and audience (`api://<client-id>` / `<client-id>`). | Verified in `server/test/app.test.js` |
+| **Server-Side Authorization** | User role and approval status are queried from PostgreSQL on every request. Client claims are never trusted for authorization decisions. | Verified in `server/test/app.test.js`, `cases.test.js`, `duties.test.js` |
+| **Database Security** | 100% parameterized SQL queries (`$1, $2`) via `pg` to prevent SQL injection across 34 PostgreSQL tables (V1–V14). | Verified across `server/src/` & `server/test/*.test.js` |
+| **Separation of Duties** | Admins cannot join teams or view officer calendars/casework. Managers only access led teams. Members see own work. | Verified in `server/test/app.test.js`, `cases.test.js` |
+| **Rate Limiting & DoS Defense** | `express-rate-limit` enforces 300/15m IP limit (`TRUST_PROXY` configurable), tighter AI/WA per-user limits, 100 KB JSON / 48 KB intake / 5 MB multipart limits. | Verified in `server/test/app.test.js`, `evidenceFiles.test.js`, `emailIntake.test.js` |
+| **HTTP Security Headers** | Express and Caddy enforce `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, CSP, HSTS, and `no-store`. | Verified in `server/test/app.test.js` & Caddy config |
+| **Privacy & Minimisation (PDPA)** | Groq calls strip NRIC/phones/emails/blocks/units (`guardrails.js`, `caseComms.js`); planning AI uses synthetic fixtures only; contact phone reveals audited. | Verified in `guardrails.test.js`, `whatsapp.test.js`, `planningAdvisor.test.js` |
+| **Append-Only Audit Trail** | `activity`, `case_history`, `duty_assignment_history`, and `case_email_intake_audit` record immutable transitions within the same DB transaction. | Verified in `server/test/app.test.js`, `cases.test.js`, `duties.test.js` |
+| **Webhook Integrity & Secret Isolation** | Meta `X-Hub-Signature-256` HMAC-SHA256 verification and `webhookServer.js` isolation (zero Entra/Groq/WA access tokens). | Verified in `server/test/webhookServer.test.js`, `whatsapp.test.js` |
+| **Hierarchical Self-Approval Prevention** | Officers cannot self-approve restricted schedule/case changes (`501` stubs in API; full queue enforced in `prototype/`). | Verified in `prototype/tests/client-requirements.test.mjs`, `operational-change-approval.test.mjs` |
 
 ---
 
@@ -348,7 +229,7 @@ All four workstreams unite under SyncAI's single core product differentiator:
 - A duty may reference one case. Multiple duties, including standalone duties with no case reference, can coexist within a team. Managers create or change links through My Plan. The duty API validates the manager's existing assignment permissions and requires a case in the assignment's team.
 - Case information in duty responses is limited to ID, number, title, deadline and stage. The server includes this information for an authorised team manager or for an officer who is both assigned the duty and currently owns the case within that team. The Case Action Centre applies its own permission check to the case details endpoint. Changing case ownership changes visibility on the next fetch and leaves duty ownership intact.
 - A case deadline is shown as case information. Planning uses the duty's own deadline, priority factors and constraints. Changing the case deadline leaves existing duty deadlines and schedules intact.
-- An existing duty remains linked when its case closes, and My Plan marks the case closed. Managers can unlink it or link it to another eligible case. New links to closed cases return a conflict. The current Case Action Centre has no cancellation stage or working reassignment or deadline-edit endpoints. Those workflows, including any future team transfer policy, require agreement with the Case Action Centre owner.
+- An existing duty remains linked when its case closes or is cancelled, and My Plan marks closed/cancelled status cleanly. Managers can unlink it or link it to another active non-closed case; new or changed links to closed, cancelled, or archived cases are refused with `409` (`404` for officers on archived cases). Cancellation (`POST /api/cases/:id/cancel`), metadata edits (`PATCH /api/cases/:id`), and team reassignment (`POST /api/cases/:id/assignee`) are implemented in Category C (V3/V7). Any cross-team transfer policy still requires team agreement.
 - Duty completion writes to My Plan progress only. It does not change the case stage. Linking, relinking and unlinking alone preserve accepted slots, travel buffers, progress and scheduling history. The edit endpoint accepts the previous case ID to detect concurrent link-only changes. The scheduling history continues to record scheduling revisions.
 - Linked and standalone duties use the same planning pipeline, including conflict checks, travel buffers, splitting and carry-over. The existing AI advisor remains limited to approved synthetic fixtures. Case fields are excluded from recommendations sent to the model. Operational duties continue through the deterministic planner.
 
@@ -360,9 +241,9 @@ Before deployment, get explicit approval from the shared database owner and conf
 
 If a deployment fails during migration, inspect the transaction outcome and the migration ledger before retrying. For an application rollback after migration succeeds, retain the additive column and index so stored links survive. Dropping the column is a separate data rollback because it discards case references.
 
-### Proposed Power Automate email intake
+### Power Automate email intake & pilot tools
 
-Phase 3B.1 adds a pending email queue and authorised manager review endpoints alongside the existing case lifecycle. See the [API contract, synthetic pilot setup, and deployment runbook](power-automate-email-intake.md). Manager confirmation and case creation from the queue remain Phase 3B.2.
+The Power Automate email intake backend (`POST /api/integrations/email-intake`, `GET /api/case-intake`, `GET /api/case-intake/:id`) is implemented (`emailIntake.js`, V6) alongside the Case Action Centre pending queue contract, while the client intake review UI remains Phase 3B.2. Separately, the synthetic email-to-Smart-Planning pilot (`POST /api/planning/email-imports*`, V12–V13) lets officers submit approved synthetic To Do email tasks for manager duplicate review and scheduling. See the [API contract, synthetic pilot setup, and deployment runbook](assessment/category-b/power-automate-email-intake.md) and [Case Action Centre handover](assessment/category-b/case-action-centre-email-handover.md).
 
 1. Agree with the Case Action Centre and Microsoft 365 owners on the shared mailbox, team routing, triage owner, integration identity, and retention rules. Confirm mailbox access and tenant connector policy.
 2. Pilot the Office 365 Outlook shared mailbox trigger with test email. Send an allowlisted set of fields to a dedicated authenticated Case Action Centre intake endpoint. Start with plain-text content and keep attachments out of the first release. Provide a manual triage path for unsupported mail. [Office 365 Outlook connector](https://learn.microsoft.com/en-us/connectors/office365/)

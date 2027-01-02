@@ -139,7 +139,7 @@ const ALLOWED_METHODS = {
 }
 
 // `requestsPerWindow` is per IP address over 15 minutes; every API call checks a token and may write to the database.
-// `trustProxy` is how many proxies sit in front (Railway: 1), so the rate limit sees each person's real IP.
+// `trustProxy` is how many proxies sit in front (1 behind Railway Edge directly; 2 behind Railway Edge + Caddy), so the rate limit sees each person's real IP.
 // `cases` is the Case Action Centre store (see cases.js); without one the case routes answer 503.
 // `assistant` answers Ask SyncAI questions (see assistant.js); without one the route answers 503.
 export function createApp({ verifyToken, users, duties, cases = null, emailIntake = null, emailIntakePerMinute,

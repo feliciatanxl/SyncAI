@@ -1,0 +1,74 @@
+{
+	admin off
+	auto_https off
+	servers {
+		trusted_proxies static private_ranges 100.64.0.0/10 fc00::/7
+		trusted_proxies_strict
+	}
+}
+
+:{$PORT:8080} {
+	handle /healthz {
+		header {
+			Cache-Control "no-store"
+			X-Content-Type-Options "nosniff"
+			-Server
+		}
+		respond "ok" 200
+	}
+
+	@api path /api /api/*
+	handle @api {
+		reverse_proxy {$API_UPSTREAM:syncai-api.railway.internal:3000} {
+			flush_interval -1
+			transport http {
+				dial_timeout 10s
+				response_header_timeout 120s
+			}
+		}
+	}
+
+	handle {
+		root * /srv
+		encode zstd gzip
+
+		header {
+			X-Content-Type-Options "nosniff"
+			X-Frame-Options "DENY"
+			Referrer-Policy "strict-origin-when-cross-origin"
+			Strict-Transport-Security "max-age=31536000; includeSubDomains"
+			Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+			Cross-Origin-Opener-Policy "same-origin-allow-popups"
+			Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; connect-src 'self' https://login.microsoftonline.com https://login.live.com https://graph.microsoft.com; frame-src 'self' blob: https://login.microsoftonline.com https://login.live.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+			-Server
+		}
+
+		@existingAsset {
+			path /assets/*
+			file
+		}
+		header @existingAsset Cache-Control "public, max-age=31536000, immutable"
+
+		@staticAssets path /syncai-logo.png /icons.svg
+		header @staticAssets Cache-Control "public, max-age=3600, must-revalidate"
+
+		@missingAsset {
+			path /assets/*
+			not file
+		}
+		header @missingAsset Cache-Control "no-store"
+		respond @missingAsset 404
+
+		@spa {
+			not path /assets/*
+			not file
+		}
+		rewrite @spa /index.html
+		header @spa Cache-Control "no-cache, must-revalidate"
+
+		@rootIndex path / /index.html
+		header @rootIndex Cache-Control "no-cache, must-revalidate"
+
+		file_server
+	}
+}

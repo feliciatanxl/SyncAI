@@ -1,6 +1,8 @@
-# SyncAI — Operational Ripple Intelligence Demo Script
+# SyncAI — Operational Ripple Intelligence Demo Script *(Historical Prototype Walkthrough)*
 
-**A 7-minute presentation walkthrough of EM Services Challenge PS 12i — Smart Work Planner (Microsoft-based)**  
+> **Week 13 Assessment Note:** This document preserves the early 7-minute **static prototype (`prototype/`)** Ripple Intelligence presentation script. For the authoritative Week 13 single-laptop assessment guide covering the integrated **React 19 + Express 5 + PostgreSQL** application (Categories B, C, and G core) plus **Prototype-only Category D & G workflows** across 5-minute individual demonstrations and 3-minute Q&As, see **[Week 13 Technical Review & Demonstration Guide](week13-technical-review-guide.md)**.
+
+**Original Prototype Walkthrough Scope:** 7-minute presentation of EM Services Challenge PS 12i — Smart Work Planner (`prototype/`).  
 **Team:** IT2134 Team 24 | **Target Audience:** Lecturers, EM Services Representatives, and Solution Architects  
 **Core Message:** *"Know what matters. Understand what changes. Choose the safer plan."*
 
@@ -179,12 +181,8 @@
    - Emphasize: *The live schedule is never modified automatically by AI.* Every re-plan requires authorized human sign-off following the established management hierarchy.
 2. **Complementing Existing Systems:**
    > "SyncAI does not replace the Operations Command Centre. The OCC gives real-time situational tracking; SyncAI provides forward-looking operational planning, SLA compliance, and downstream consequence intelligence."
-3. **Current Build vs. Roadmap Truthfulness:**
-   > "What you have seen in this demonstration is our interactive prototype running deterministic, explainable intelligence with 88 automated tests across 8 test suites.
-   >
-   > In our separate production repository, we have already implemented the full-stack foundation: React 19, Express 5, PostgreSQL, and enterprise Microsoft Entra ID single sign-on with role-based access control, a 12-month audit trail, and read-only Microsoft Graph calendar and To Do integrations.
-   >
-   > Our active next step is migrating these proven scheduling and ripple intelligence algorithms into the Express backend and connecting with Microsoft Graph."
+3. **Current Build vs. Prototype Note *(Reconciled)*:**
+   > "In `prototype/`, all workflows run deterministically in browser storage (`21` test files in `prototype/tests/`). In the production full-stack application (`client/` + `server/` + Railway PostgreSQL), Team 24 has implemented Microsoft Entra ID authentication, RBAC/teams/audit logging, the full Category C Case Action Centre with real Meta WhatsApp Cloud API (`syncai-webhook` + SSE) and Groq AI guardrails, and Category B Smart Planning (`B011–B020`, `A001`, synthetic email-to-planning pilot, Outlook OBO) with Case Email Intake APIs — while Ripple Intelligence, Attendance reshuffling, and the hierarchical case approval queue remain demonstrated in the prototype alongside `501` backend workflow stubs."
 
 ---
 
@@ -196,7 +194,7 @@
 | **Did EM Services officially approve the scoring weights (+20 safety, +25 statutory)?** | No. These scoring weights represent our team's proposed baseline formulated from EMS kickstart guidance. The prototype also displays EMS's stated 4-tier criteria (Service, Safety, Well-being, Urgency). The weights are fully configurable and will be calibrated against EMS's Property Officer time studies. |
 | **Why doesn't Service outrank Safety if EMS listed Service first?** | In operational Town Council environments, imminent physical danger (trapped lift passengers, falling spalling concrete) and statutory regulations (BCA/SCDF) represent mandatory legal obligations that cannot be deferred for routine service requests. Our model treats safety and statutory compliance as non-negotiable boundaries while ranking service and well-being within achievable work. |
 | **Does SyncAI duplicate the Operations Command Centre (OCC)?** | Not at all. The OCC provides real-time situational tracking (GPS locations, active incident alerts). SyncAI operates as a personal and team planning layer: forecasting feasibility, building daily schedules, protecting SLAs, and calculating downstream ripple impacts before work is shifted. The prototype ingests mock OCC feeds (`OCC (Mock)`). |
-| **Is WhatsApp integrated with Meta APIs?** | No. WhatsApp is implemented strictly as a simulated notification adapter with privacy-safe payloads and secure deep links back to SyncAI. No external WhatsApp Business API, Meta credentials, or third-party connections are used. All approvals occur securely inside SyncAI. |
-| **How does hierarchical approval work?** | In accordance with EMS's management structure, Property Officers can request schedule shifts, but restricted changes require review and sign-off by their assigned Estate Manager. Front-line officers are technically prevented from self-approving their own restricted requests. |
-| **Are Microsoft 365 services live today?** | In the prototype, M365 interactions (Outlook meetings, Teams alerts, To Do sync) are simulated. In the full-stack app, Microsoft Entra ID authentication is fully implemented with MSAL and JWT signature verification. Microsoft Graph and Power Automate integrations are designed and awaiting EMS tenant permissions. |
+| **Is WhatsApp integrated with Meta APIs?** | **Prototype vs. Full-Stack:** In the **static prototype (`prototype/`)**, WhatsApp and Teams are simulated notification adapters without external credentials. In the **full-stack application (`server/` & `syncai-webhook`)**, Category C implements real Meta WhatsApp Cloud API messaging, HMAC-SHA256 webhook verification, persistent conversation routing, per-employee unread tracking, live SSE sync, and PII-sanitised Groq reply drafting behind opt-in consent and 24-hour window rules. |
+| **How does hierarchical approval work?** | In `prototype/`, Property Officers can request schedule shifts, operational changes, reassignments, and case closures, and self-approval is blocked. In the **full-stack app**, admins approve user accounts, managers approve email-derived duties (`POST /planning/email-imports/:id/approve`) and directly close/reassign/cancel cases, while officer-initiated closure/reassignment queue routes currently answer `501`. |
+| **Are Microsoft 365 services live today?** | In `prototype/`, M365 interactions are simulated. In the **full-stack app**, Microsoft Entra ID (MSAL PKCE + `jose` JWKS) and delegated Microsoft Graph (`Calendars.Read`, `Tasks.Read`, `User.Read`) are live in the client; server-side Outlook OBO is implemented (personal Microsoft account verified; school/EMS tenant admin consent pending); Power Automate case email intake API is implemented backend-only. |
 | **How does SyncAI protect resident and staff privacy (PDPA)?** | Minimal data collection. Staff absences record only general categories (MC or annual leave), never medical diagnoses. Audit logs are append-only and record access and governance actions only, with automated 12-month data retention policies. Simulated notifications omit resident personal details. |
