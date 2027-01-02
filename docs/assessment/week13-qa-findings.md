@@ -28,28 +28,28 @@ Checked on 2 January 2027 before proposing any new issues:
 
 | ID | Severity | Owner | Classification | Summary | Target PR | Verification Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **QA-01** | High | Category C | Confirmed defect | WhatsApp AI draft template placeholders (`[Recipient]`, `[Your Name]`) can be sent | `fix/category-c-production-readiness` | Pending implementation |
-| **QA-02** | High | Shared | Confirmed risk | Global `300` req / 15 min per-IP rate limit, SSE reopens on nav, `/api/health` counted, shared Wi-Fi collision | `fix/shared-production-readiness` | Fixed & verified in branch |
-| **QA-03** | Medium | Category C | Confirmed defect | AI suggestion preview box overflows horizontally (~2,400 px), clipping action buttons | `fix/category-c-production-readiness` | Pending implementation |
-| **QA-04** | Medium | B & C | Known limitation + misleading text | Case-linked Category B duties (`duties.case_id`) not surfaced in Case Action Centre; raw `/api/tasks` error shown | `fix/category-c-production-readiness` | Pending implementation |
+| **QA-01** | High | Category C | Confirmed defect | WhatsApp AI draft template placeholders (`[Recipient]`, `[Your Name]`) can be sent | `fix/category-c-production-readiness` | Fixed & verified locally in `fix/category-c-production-readiness` |
+| **QA-02** | High | Shared | Confirmed risk | Global `300` req / 15 min per-IP rate limit, SSE reopens on nav, `/api/health` counted, shared Wi-Fi collision | `fix/shared-production-readiness` | Fixed & verified locally in branch |
+| **QA-03** | Medium | Category C | Confirmed defect | AI suggestion preview box overflows horizontally (~2,400 px), clipping action buttons | `fix/category-c-production-readiness` | Fixed & verified locally in `fix/category-c-production-readiness` |
+| **QA-04** | Medium | B & C | Known limitation + misleading text | Case-linked Category B duties (`duties.case_id`) not surfaced in Case Action Centre; raw `/api/tasks` error shown | `fix/category-c-production-readiness` | Fixed & verified locally in `fix/category-c-production-readiness` |
 | **QA-05** | Medium | Category B | Confirmed defect | Officer name omitted on short/narrow calendar cards (`< 32 px` height rule) | Category B owner | Out of scope (teammate owned) |
-| **QA-06** | Medium | Category C | Confirmed defect | Case Action Centre toolbar/heading squeeze and `Create case` cutoff around ~880 px with sidebar | `fix/category-c-production-readiness` | Pending implementation |
+| **QA-06** | Medium | Category C | Confirmed defect | Case Action Centre toolbar/heading squeeze and `Create case` cutoff around ~880 px with sidebar | `fix/category-c-production-readiness` | Fixed & verified locally in `fix/category-c-production-readiness` |
 | **QA-07** | Medium | Category G | Confirmed defect | Admin People table overflows horizontally (~1,071 px in 879 px container) | Category G owner | Out of scope (teammate owned) |
 | **QA-08** | Medium | Category B | Confirmed defect | Closing `Assign duty` modal moves focus to header Notifications bell | Category B owner | Out of scope (teammate owned) |
 | **QA-09** | Medium | Category B | Known limitation | My Plan strings remain predominantly English in `zh` / `ms` / `ta` locales | Category B owner | Out of scope (teammate owned) |
-| **QA-10** | Medium | Category C | Rule correct; wording misleads | Pre-closure cases (`open` / `in_progress`) display green `"Ready for closure"` pill prematurely | `fix/category-c-production-readiness` | Pending implementation |
+| **QA-10** | Medium | Category C | Rule correct; wording misleads | Pre-closure cases (`open` / `in_progress`) display green `"Ready for closure"` pill prematurely | `fix/category-c-production-readiness` | Fixed & verified locally in `fix/category-c-production-readiness` |
 | **QA-11** | Medium | B & G | Scope gap | Planning duty and task mutations missing from Admin Activity Log | B & G owners | Out of scope (teammate owned) |
-| **QA-12** | Low | Category C | Confirmed defect | Case Action Centre stays stuck on error banner after transient/429 error clears | `fix/category-c-production-readiness` | Pending implementation |
-| **QA-13** | Low | Shared | Outdated text | Overview `Your setup` and `My tasks` label working Microsoft To Do and Outlook as `"Coming soon"` | `fix/shared-production-readiness` | Fixed & verified in branch |
-| **QA-14** | Low | Category C | Confirmed defect | `"Identify follow-ups"` / `"Create follow-up"` shows no message when 0 actions are extracted | `fix/category-c-production-readiness` | Pending implementation |
+| **QA-12** | Low | Category C | Confirmed defect | Case Action Centre stays stuck on error banner after transient/429 error clears | `fix/category-c-production-readiness` | Fixed & verified locally in `fix/category-c-production-readiness` |
+| **QA-13** | Low | Shared | Outdated text | Overview `Your setup` and `My tasks` label working Microsoft To Do and Outlook as `"Coming soon"` | `fix/shared-production-readiness` | Fixed & verified locally & in Chromium |
+| **QA-14** | Low | Category C | Confirmed defect | `"Identify follow-ups"` / `"Create follow-up"` shows no message when 0 actions are extracted | `fix/category-c-production-readiness` | Fixed & verified locally in `fix/category-c-production-readiness` |
 | **QA-15** | Low | Category B | Missing warning | Expired schedule draft still allows `Accept schedule` without expiry warning | Category B owner | Out of scope (teammate owned) |
 | **QA-16** | Low | Category B | Unclear wording | Outlook Calendar status wording mismatch between subtitle and connection banner | Category B owner | Out of scope (teammate owned) |
-| **QA-17** | Low | Category C | Confirmed defect | `"WhatsApp draft saved"` Activity Log filter has no matching backend `activity` writes | `fix/category-c-production-readiness` | Pending implementation |
-| **QA-18** | Low | Category C | Confirmed defect | Closed case header still displays deadline countdown and closure readiness badge | `fix/category-c-production-readiness` | Pending implementation |
-| **QA-19** | Low | Category C | Misleading text | AI Case Brief footer always cites `"fixed templates"` even when generated live by Groq | `fix/category-c-production-readiness` | Pending implementation |
-| **QA-20** | Low | Shared | Confirmed defect | Tamil workload pill (`myteam.workloadSummary`) overflows card badge in My Team | `fix/shared-production-readiness` | Fixed & verified in branch |
-| **QA-21** | Low | Shared | Confirmed defect | Light-theme muted/secondary grey text measures ~4.2–4.4:1 against WCAG AA 4.5:1 standard | `fix/shared-production-readiness` | Fixed & verified in branch |
-| **QA-22** | Low | Category C | Confirmed defect | Opening Insights drawer leaves focus on toolbar instead of moving into panel | `fix/category-c-production-readiness` | Pending implementation |
+| **QA-17** | Low | Category C | Confirmed defect | `"WhatsApp draft saved"` Activity Log filter has no matching backend `activity` writes | `fix/category-c-production-readiness` | Fixed & verified locally in `fix/category-c-production-readiness` |
+| **QA-18** | Low | Category C | Confirmed defect | Closed case header still displays deadline countdown and closure readiness badge | `fix/category-c-production-readiness` | Fixed & verified locally in `fix/category-c-production-readiness` |
+| **QA-19** | Low | Category C | Misleading text | AI Case Brief footer always cites `"fixed templates"` even when generated live by Groq | `fix/category-c-production-readiness` | Fixed & verified locally in `fix/category-c-production-readiness` |
+| **QA-20** | Low | Shared | Confirmed defect | Tamil workload pill (`myteam.workloadSummary`) overflows card badge in My Team | `fix/shared-production-readiness` | Fixed & verified locally & in Chromium |
+| **QA-21** | Low | Shared | Confirmed defect | Light-theme muted/secondary grey text measures ~4.2–4.4:1 against WCAG AA 4.5:1 standard | `fix/shared-production-readiness` | Fixed & verified locally & in Chromium (`>= 5.75:1`) |
+| **QA-22** | Low | Category C | Confirmed defect | Opening Insights drawer leaves focus on toolbar instead of moving into panel | `fix/category-c-production-readiness` | Fixed & verified locally in `fix/category-c-production-readiness` |
 
 ---
 
@@ -246,12 +246,12 @@ Checked on 2 January 2027 before proposing any new issues:
 
 ## 4. Earlier Category C Backlog Cross-Check (Phase 4)
 
-| Backlog Item | Status Entering Week 13 PR | Plan |
+| Backlog Item | Status Entering Week 13 PR | Resolution & Verification |
 | :--- | :--- | :--- |
-| **Default conversation selection (unread / recent without mid-draft switch)** | Needs hardening (`CaseCommsWorkspace.jsx`) | Prefer unread (`unreadCount > 0` / `needs_reply`) then most recent active contact on initial selection only; never switch away during active drafting. |
-| **AI suggestion controls overflow** | Overlapping `QA-03` | Fix container wrapping, bounded scrollable suggestion box, and responsive action button row (`caseTabs.css`). |
-| **Draft save / discard audit events** | Overlapping `QA-17` | Emit `case_whatsapp_draft_saved` and `case_whatsapp_draft_discarded` without draft text or PII (`caseComms.js`). |
-| **Responsive case tables & clipped case section tabs** | Needs hardening (`cases.css`, `caseTabs.css`) | Wrap `.case-table-wrap` scroll cleanly, fix tablet/mobile breakpoints (`~880px` & `<760px`), ensure horizontal/vertical `.case-ws-nav` tabs never clip labels. |
-| **Misleading `Reassign Case` actions for Team Members** | Open (`CaseDetails.jsx`) | Team Members cannot use the `501` reassignment request flow; remove/hide misleading `Reassign Case` overflow item for `member` role while approvals remain unintegrated. |
-| **Keyboard focus restoration after dialogs** | Partially covered | Ensure Case Action Centre dialogs (`Create`, `Edit`, `Stage`, `Archive`, `Created`, `Unmatched`, and Comms dialogs) return focus cleanly to their trigger elements on dismissal. |
+| **Default conversation selection (unread / recent without mid-draft switch)** | Hardened (`CaseCommsWorkspace.jsx`) | **Fixed & verified in `fix/category-c-production-readiness`:** `pickDefaultContactId` prefers unread (`unreadCount > 0` / `needs_reply`) then most recent active contact on initial selection only; never switches away during active drafting. |
+| **AI suggestion controls overflow** | Overlapping `QA-03` | **Fixed & verified in `fix/category-c-production-readiness`:** Fixed container wrapping, bounded scrollable suggestion box, and responsive action button row (`caseTabs.css`); verified in Chromium at `1440px`, `880px`, and `390px`. |
+| **Draft save / discard audit events** | Overlapping `QA-17` | **Fixed & verified in `fix/category-c-production-readiness`:** Emits `case_whatsapp_draft_saved` and `case_whatsapp_draft_discarded` without draft text or PII (`caseComms.js`, PG test in `whatsapp.test.js`). |
+| **Responsive case tables & clipped case section tabs** | Hardened (`cases.css`, `caseTabs.css`) | **Fixed & verified in `fix/category-c-production-readiness`:** Wraps `.case-table-wrap` card rows (`<= 960px`), fixes toolbar wrap (`<= 1120px`), prevents clipped vertical/horizontal `.case-ws-nav` tab labels; verified in Chromium. |
+| **Misleading `Reassign Case` actions for Team Members** | Closed (`CaseDetails.jsx`, `CaseTabs.jsx`) | **Fixed & verified in `fix/category-c-production-readiness`:** Team Members no longer see unavailable `Reassign Case` / `Request reassignment` controls while `approvalsApi` is unintegrated (`caseCrud.test.jsx`). |
+| **Keyboard focus restoration after dialogs** | Covered (`CaseActionCentre.jsx`) | **Fixed & verified in `fix/category-c-production-readiness`:** Case Action Centre dialogs (`Create`, `Edit`, `Stage`, `Archive`, `Created`, `Unmatched`) and Insights drawer restore focus cleanly to trigger controls (`caseCrud.test.jsx`, `responsive-layout.mjs`). |
 | **Earlier unexpected-send investigation** | **Resolved prior to Week 13** | Confirmed human clicked `Send`; not an auto-send defect. Manual confirmation & placeholder protection (`QA-01`) remain mandatory. |
