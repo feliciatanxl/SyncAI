@@ -93,7 +93,64 @@ export async function graphRequest(pathOrUrl, { getToken, signal, headers } = {}
       requestId: inner['request-id'] ?? res.headers.get('request-id') ?? null,
     })
   }
+  recordGraphConnectionFromUrl(url)
   return body
+}
+
+const connectedFeatures = new Set()
+const connectionListeners = new Set()
+const FEATURE_SCOPE = { tasks: 'tasks.read', calendar: 'calendars.read' }
+
+function recordGraphConnectionFromUrl(url) {
+  let changed = false
+  if (/\/me\/todo\//i.test(url) && !connectedFeatures.has('tasks')) {
+    connectedFeatures.add('tasks')
+    changed = true
+  }
+  if (/\/me\/(?:calendar|events)/i.test(url) && !connectedFeatures.has('calendar')) {
+    connectedFeatures.add('calendar')
+    changed = true
+  }
+  if (changed) {
+    for (const listener of [...connectionListeners]) listener()
+  }
+}
+
+function hasCachedGraphToken(account, feature) {
+  const wantedScope = FEATURE_SCOPE[feature]
+  if (!wantedScope || !account?.homeAccountId || typeof sessionStorage === 'undefined') return false
+  try {
+    const nowSec = Math.floor(Date.now() / 1000)
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const key = sessionStorage.key(i)
+      if (!key) continue
+      const raw = sessionStorage.getItem(key)
+      if (!raw || !raw.includes('"AccessToken"')) continue
+      const entry = JSON.parse(raw)
+      if (entry?.credentialType !== 'AccessToken') continue
+      if (entry.homeAccountId !== account.homeAccountId) continue
+      if (entry.expiresOn && Number(entry.expiresOn) <= nowSec) continue
+      const scopes = String(entry.target || '').toLowerCase().split(/\s+/)
+      if (scopes.some((s) => s === wantedScope || s.endsWith(`/${wantedScope}`))) return true
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
+// Non-intrusive check (in-memory Graph session + MSAL sessionStorage token cache) with zero hidden iframes.
+export function isGraphFeatureConnected(feature, account = null) {
+  return connectedFeatures.has(feature) || hasCachedGraphToken(account, feature)
+}
+
+export function subscribeGraphConnection(listener) {
+  connectionListeners.add(listener)
+  return () => { connectionListeners.delete(listener) }
+}
+
+export function resetGraphConnectionState() {
+  connectedFeatures.clear()
 }
 
 // One automatic attempt per key for each page load: remounts (React StrictMode, leaving and reopening a

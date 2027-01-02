@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
-import { createApp } from '../src/app.js'
+import { createApp, normalizeTrustProxy } from '../src/app.js'
 import { eventsForChange } from '../src/activity.js'
 import { claimsToIdentity } from '../src/auth.js'
 import { RuleError, checkPlacement, staleKinds } from '../src/teams.js'
@@ -185,25 +185,30 @@ test('maps Microsoft claims to an identity', () => {
   assert.throws(() => claimsToIdentity({ tid: 't' }))
 })
 
-test('rate-limits API requests per IP', async () => {
-  const server = createApp({ verifyToken, users: fakeUsers(), requestsPerWindow: 2 }).listen(0)
-  const url = `http://localhost:${server.address().port}/api/health`
+test('rate-limits unauthenticated API requests per IP without counting health checks against API quota', async () => {
+  const server = createApp({ verifyToken, users: fakeUsers(), requestsPerWindow: 2, healthPerWindow: 50 }).listen(0)
+  const port = server.address().port
+  const meUrl = `http://localhost:${port}/api/me`
+  const healthUrl = `http://localhost:${port}/api/health`
   try {
-    assert.equal((await fetch(url)).status, 200)
-    assert.equal((await fetch(url)).status, 200)
-    const blocked = await fetch(url)
+    // Health checks must not drain general API rate-limit quotas.
+    for (let i = 0; i < 5; i++) assert.equal((await fetch(healthUrl)).status, 200)
+    assert.equal((await fetch(meUrl)).status, 401)
+    assert.equal((await fetch(meUrl)).status, 401)
+    const blocked = await fetch(meUrl)
     assert.equal(blocked.status, 429)
+    assert.ok(Number(blocked.headers.get('retry-after')) >= 1)
     assert.match((await blocked.json()).message, /Too many requests/)
   } finally {
     server.close()
   }
 })
 
-test('trustProxy: 2 isolates per-client rate limits behind Railway Edge + Caddy proxy chain', async () => {
+test('trustProxy: 2 isolates per-client rate limits behind Railway Edge + Caddy proxy chain and blocks spoofing', async () => {
   const server = createApp({ verifyToken, users: fakeUsers(), requestsPerWindow: 1, trustProxy: 2 }).listen(0)
-  const url = `http://localhost:${server.address().port}/api/health`
+  const url = `http://localhost:${server.address().port}/api/me`
   try {
-    assert.equal((await fetch(url, { headers: { 'x-forwarded-for': '198.51.100.10, 100.64.0.1' } })).status, 200)
+    assert.equal((await fetch(url, { headers: { 'x-forwarded-for': '198.51.100.10, 100.64.0.1' } })).status, 401)
     assert.equal((await fetch(url, { headers: { 'x-forwarded-for': '198.51.100.10, 100.64.0.1' } })).status, 429)
     // Spoofed leftmost X-Forwarded-For, X-Real-IP, or Forwarded cannot evade 2-hop right-to-left client resolution.
     assert.equal((await fetch(url, {
@@ -213,7 +218,65 @@ test('trustProxy: 2 isolates per-client rate limits behind Railway Edge + Caddy 
         forwarded: 'for=203.0.113.251',
       },
     })).status, 429)
-    assert.equal((await fetch(url, { headers: { 'x-forwarded-for': '198.51.100.20, 100.64.0.1' } })).status, 200)
+    assert.equal((await fetch(url, { headers: { 'x-forwarded-for': '198.51.100.20, 100.64.0.1' } })).status, 401)
+  } finally {
+    server.close()
+  }
+})
+
+test('normalizes trustProxy safely and isolates verified authenticated users sharing the same Wi-Fi IP', async () => {
+  assert.equal(normalizeTrustProxy(2), 2)
+  assert.equal(normalizeTrustProxy('1'), 1)
+  assert.equal(normalizeTrustProxy(true), 0)
+  assert.equal(normalizeTrustProxy('true'), 0)
+  assert.equal(normalizeTrustProxy(-1), 0)
+
+  const users = fakeUsers()
+  for (const email of ['alice@x.com', 'bob@x.com', 'carol@x.com']) {
+    users.rows.set(`t1/${email}`, { id: randomUUID(), email, displayName: email, role: 'member', status: 'active', lastActiveAt: new Date() })
+  }
+  let upserts = 0
+  const baseUpsert = users.upsertFromToken.bind(users)
+  users.upsertFromToken = async (id) => {
+    upserts++
+    return baseUpsert(id)
+  }
+  const sseBus = { subscribe: (_req, res) => { res.status(200).end('connected') } }
+  const stubCases = { list: async () => ({ cases: [] }) }
+  const server = createApp({
+    verifyToken,
+    users,
+    cases: stubCases,
+    whatsappSync: sseBus,
+    requestsPerWindow: 2,
+    userRequestsPerWindow: 3,
+    sseConnectPerWindow: 5,
+    trustProxy: 2,
+  }).listen(0)
+  const base = `http://localhost:${server.address().port}/api`
+  const sharedWifi = { 'x-forwarded-for': '198.51.100.77, 100.64.0.1' }
+  const authed = (who) => ({ ...sharedWifi, authorization: `Bearer ${who}` })
+  try {
+    // Exhaust User A's per-user budget on the shared Wi-Fi IP.
+    for (let i = 0; i < 3; i++) assert.equal((await fetch(`${base}/me`, { headers: authed('alice@x.com') })).status, 200)
+    const aliceBlocked = await fetch(`${base}/me`, { headers: authed('alice@x.com') })
+    assert.equal(aliceBlocked.status, 429)
+    assert.ok(Number(aliceBlocked.headers.get('retry-after')) >= 1)
+
+    // User A hitting general API limit does NOT consume User A's SSE stream connect budget.
+    assert.equal((await fetch(`${base}/whatsapp/stream`, { headers: authed('alice@x.com') })).status, 200)
+
+    // User B on the exact same shared Wi-Fi IP retains a full independent verified-user budget.
+    for (let i = 0; i < 3; i++) assert.equal((await fetch(`${base}/me`, { headers: authed('bob@x.com') })).status, 200)
+
+    // Invalid token flood from the same IP gets blocked at the IP bucket without hitting DB upserts or blocking verified Carol.
+    const beforeUpserts = upserts
+    assert.equal((await fetch(`${base}/me`, { headers: { ...sharedWifi, authorization: 'Bearer bad' } })).status, 401)
+    assert.equal((await fetch(`${base}/me`, { headers: { ...sharedWifi, authorization: 'Bearer bad' } })).status, 401)
+    assert.equal(upserts, beforeUpserts)
+    const invalidLimited = await fetch(`${base}/me`, { headers: { ...sharedWifi, authorization: 'Bearer bad' } })
+    assert.equal(invalidLimited.status, 429)
+    assert.equal((await fetch(`${base}/me`, { headers: authed('carol@x.com') })).status, 200)
   } finally {
     server.close()
   }

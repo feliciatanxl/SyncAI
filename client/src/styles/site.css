@@ -597,6 +597,7 @@ code { font-size: 0.9em; }
 .setup-step.waiting .setup-icon, .setup-step.waiting .setup-state { color: var(--colorPaletteMarigoldForeground2); }
 .setup-step.off .setup-icon, .setup-step.off .setup-state { color: var(--colorPaletteRedForeground1); }
 .setup-step.soon .setup-state { color: var(--colorBrandForeground1); }
+.setup-step.not-connected .setup-icon, .setup-step.not-connected .setup-state { color: var(--colorNeutralForeground3); }
 
 .status-panel { grid-column: 1 / -1; flex-direction: row !important; align-items: flex-start !important; gap: 16px !important; }
 .status-panel.pending { border-color: var(--colorPaletteMarigoldBorderActive); box-shadow: inset 4px 0 0 var(--colorPaletteMarigoldBorderActive); }
@@ -1483,8 +1484,18 @@ code { font-size: 0.9em; }
   border-top: 1px solid var(--colorNeutralStroke2);
 }
 .managed-team-person-info,
-.managed-team-person-meta { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.managed-team-person-meta { display: grid; gap: 4px; overflow-wrap: anywhere; min-width: 0; }
 .managed-team-person-meta { justify-items: end; text-align: end; }
+.managed-team-person-meta .fui-Badge {
+  height: auto;
+  min-height: 20px;
+  max-width: 100%;
+  padding: 3px 10px;
+  border-radius: 10px;
+  white-space: normal;
+  line-height: 1.3;
+  text-align: center;
+}
 .managed-team-person-meta time { font-variant-numeric: tabular-nums; }
 .managed-team-empty { padding: 12px 0; border-top: 1px solid var(--colorNeutralStroke2); }
 .managed-team-empty h3, .managed-team-empty p { margin: 0; }

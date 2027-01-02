@@ -1,4 +1,4 @@
-import { createApp } from './app.js'
+import { createApp, normalizeTrustProxy } from './app.js'
 import { createTokenVerifier } from './auth.js'
 import { createAssistant } from './assistant.js'
 import { createPool, createUserStore, DEFAULT_DB_RETRY, migrate, retryTransientDbOperation, verifySchema } from './db.js'
@@ -89,7 +89,7 @@ const app = createApp({
   }) }),
   cases,
   emailIntake: intakeConfig && createEmailIntake(pool, intakeConfig),
-  trustProxy: Number(env.TRUST_PROXY) || 0,
+  trustProxy: normalizeTrustProxy(env.TRUST_PROXY),
   assistant: createAssistant({ apiKey: env.GROQ_API_KEY }),
   whatsapp,
   whatsappSync,

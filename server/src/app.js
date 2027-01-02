@@ -1,5 +1,5 @@
 import express from 'express'
-import { rateLimit } from 'express-rate-limit'
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit'
 import { ACTIONS } from './activity.js'
 import { UUID, calendarRange, dutyChange, dutyInput, ownTaskBatch, ownTaskChange } from './duties.js'
 import { emailIntakeReceiver } from './emailIntake.js'
@@ -22,6 +22,14 @@ const ROLES = ['admin', 'manager', 'member']
 const STATUSES = ['pending', 'active', 'disabled']
 
 const fail = (res, status, message) => res.status(status).json({ message })
+
+// Restricts Express `trust proxy` to a bounded non-negative proxy hop count (0 = direct, 1 = Railway Edge,
+// 2 = Railway Edge + Caddy) so boolean `true` or spoofed headers can never bypass per-client IP extraction.
+export function normalizeTrustProxy(value) {
+  if (typeof value === 'boolean' || value === null || value === undefined || value === '') return 0
+  const hops = typeof value === 'number' ? value : /^\d+$/.test(String(value).trim()) ? Number(String(value).trim()) : NaN
+  return Number.isInteger(hops) && hops >= 0 && hops <= 10 ? hops : 0
+}
 
 // Ends a streamed Ask SyncAI answer that broke off part-way (a character no answer contains).
 export const STREAM_ERROR = '\u0000'
@@ -138,21 +146,36 @@ const ALLOWED_METHODS = {
   '/notifications/read': ['POST'],
 }
 
-// `requestsPerWindow` is per IP address over 15 minutes; every API call checks a token and may write to the database.
-// `trustProxy` is how many proxies sit in front (1 behind Railway Edge directly; 2 behind Railway Edge + Caddy), so the rate limit sees each person's real IP.
-// `cases` is the Case Action Centre store (see cases.js); without one the case routes answer 503.
-// `assistant` answers Ask SyncAI questions (see assistant.js); without one the route answers 503.
+// `requestsPerWindow` caps unauthenticated/failed-auth traffic per IP (15m), while verified authenticated users each
+// receive their own `userRequestsPerWindow` bucket so staff sharing office/campus Wi-Fi NAT do not exhaust each other.
+// `/api/health` and `/api/whatsapp/stream` use separate isolated buckets; AI and outbound WhatsApp keep tighter per-user limits.
 export function createApp({ verifyToken, users, duties, cases = null, emailIntake = null, emailIntakePerMinute,
-  requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30, whatsapp = null, whatsappPerWindow = 60, whatsappSync = null, readEmailSource = createEmailSourceReader() }) {
+  requestsPerWindow = 300, userRequestsPerWindow = 1000, healthPerWindow = 1200, sseConnectPerWindow = 120,
+  trustProxy = 0, assistant = null, assistantPerWindow = 30, whatsapp = null, whatsappPerWindow = 60,
+  whatsappSync = null, readEmailSource = createEmailSourceReader() }) {
   const app = express()
   const planningAdvisor = createPlanningAdvisor({ assistant })
+  const clientIpKey = (req) => ipKeyGenerator(req.ip || '127.0.0.1')
+  const makeLimiter = (limit, keyGenerator, windowMs = 15 * 60 * 1000, message = 'Too many requests. Wait a few minutes and try again.') => rateLimit({
+    windowMs,
+    limit,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    keyGenerator,
+    handler: (_req, res) => fail(res, 429, message),
+  })
+  const unauthIpLimit = makeLimiter(requestsPerWindow, (req) => `unauth:${clientIpKey(req)}`)
+  const userLimit = makeLimiter(userRequestsPerWindow, (req) => `user:${req.user.id}`)
+  const healthLimit = makeLimiter(healthPerWindow, (req) => `health:${clientIpKey(req)}`, 15 * 60 * 1000, 'Too many health check requests. Wait a few minutes and try again.')
+  const sseConnectLimit = makeLimiter(sseConnectPerWindow, (req) => `sse:${req.user.id}`, 15 * 60 * 1000, 'Too many live stream reconnections. Wait a few moments and try again.')
+  const webhookIpLimit = makeLimiter(Math.max(requestsPerWindow, 1200), (req) => `webhook:${clientIpKey(req)}`)
   const planningAiLimit = rateLimit({
     windowMs: 10 * 60 * 1000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false,
     keyGenerator: (req) => req.user.id,
     handler: (_req, res) => res.status(429).json({ status: 'busy', message: 'AI review is busy. The schedule remains available.' }),
   })
   app.disable('x-powered-by')
-  app.set('trust proxy', trustProxy)
+  app.set('trust proxy', normalizeTrustProxy(trustProxy))
 
   // The API only ever returns JSON about people: never cache it, never sniff it, never frame it, never leak the URL.
   app.use((_req, res, next) => {
@@ -167,16 +190,6 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     })
     next()
   })
-  app.use(
-    '/api',
-    rateLimit({
-      windowMs: 15 * 60 * 1000,
-      limit: requestsPerWindow,
-      standardHeaders: 'draft-8',
-      legacyHeaders: false,
-      handler: (_req, res) => fail(res, 429, 'Too many requests. Wait a few minutes and try again.'),
-    }),
-  )
   // Integration credentials are checked before parsing the smaller integration payload.
   app.post('/api/integrations/email-intake', ...emailIntakeReceiver(emailIntake, emailIntakePerMinute))
   // Writes only accept JSON (except case evidence upload routes which accept multipart/form-data).
@@ -197,7 +210,7 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   async function authenticate(req, res, next) {
     const token = req.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
     if (!token) {
-      return res.status(401).json({ code: 'auth_required', message: 'Sign in to continue.' })
+      return unauthIpLimit(req, res, () => res.status(401).json({ code: 'auth_required', message: 'Sign in to continue.' }))
     }
     let identity
     try {
@@ -221,7 +234,8 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
         code,
         ...diag,
       }))
-      return res.status(status).json({ code, message })
+      if (status === 503) return res.status(status).json({ code, message })
+      return unauthIpLimit(req, res, () => res.status(status).json({ code, message }))
     }
     try {
       req.user = await users.upsertFromToken(identity)
@@ -243,7 +257,8 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     }
     req.identity = identity
     req.planningAuth = { officerId: req.user.id, tenantId: identity.tenantId, assertion: token }
-    next()
+    const postAuthLimiter = req.path === '/whatsapp/stream' ? sseConnectLimit : userLimit
+    return postAuthLimiter(req, res, next)
   }
 
   // Approved, with one of the given roles. Checked on every request from the database, never from the browser.
@@ -255,7 +270,7 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
 
   const api = express.Router()
 
-  api.get('/health', async (_req, res) => {
+  api.get('/health', healthLimit, async (_req, res) => {
     try {
       await users.ping()
       res.json({ ok: true, db: 'up' })
@@ -1041,6 +1056,7 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   })
 
   // Meta WhatsApp webhooks: never require Entra ID user auth; strictly verify token / HMAC-SHA256 over raw body.
+  api.use('/webhooks/whatsapp', webhookIpLimit)
   mountWhatsAppWebhookRoutes(api, {
     whatsapp,
     processWebhook: cases ? (parsed) => cases.processWebhookPayload(parsed) : null,
@@ -1066,6 +1082,9 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     return receipt ? res.json(receipt) : fail(res, 404, 'Intake item not found.')
   })
 
+  // Apply unauthenticated IP protection to any unmatched API route or wrong-method probe before 405/404.
+  api.use(unauthIpLimit)
+
   // A known path with the wrong method is 405 with an Allow header, not 404. Registered after every route.
   for (const [path, methods] of Object.entries(ALLOWED_METHODS)) {
     api.all(path, (_req, res) => {
@@ -1075,7 +1094,7 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   }
 
   app.use('/api', api)
-  app.use((_req, res) => fail(res, 404, 'Not found.'))
+  app.use(unauthIpLimit, (_req, res) => fail(res, 404, 'Not found.'))
   app.use((err, req, res, _next) => {
     // Broken team rules carry a code the app translates into the person's language.
     if (err.expose && err.code) return res.status(err.status).json({ message: err.message, code: err.code, ...err.extra })

@@ -1,4 +1,5 @@
-import { useCallback, lazy, Suspense, useEffect, useState } from 'react'
+import { useCallback, lazy, Suspense, useContext, useEffect, useState, useSyncExternalStore } from 'react'
+import { MsalContext } from '@azure/msal-react'
 import { Badge, Button, Skeleton, SkeletonItem, Spinner } from '@fluentui/react-components'
 import {
   ArrowRight16Regular, BrainCircuit24Regular, BriefcaseSearch20Regular, ChatSparkle20Regular, CalendarLtr20Regular, CalendarLtr24Regular,
@@ -17,6 +18,7 @@ import SettingsPanel from '../components/SettingsPanel.jsx'
 import WhatsAppIntegrationCard from '../components/WhatsAppIntegrationCard.jsx'
 import { clearReturnSection, returnSection } from '../auth/msal.js'
 import { apiRequest } from '../lib/api.js'
+import { isGraphFeatureConnected, subscribeGraphConnection } from '../lib/graph.js'
 import { useLocale, useT } from '../lib/i18n.js'
 import { memberSections } from '../lib/sections.js'
 import { canUseCaseCentre, caseSummary, visibleCases } from '../features/cases/caseLogic.js'
@@ -87,9 +89,10 @@ export default function MemberPortal({ me, photo, chat, tenantId, getToken, onSi
       ) : current === 'cases' ? (
         <CaseActionCentre me={me} getToken={getToken} deepLink={caseLink} onCasesChanged={() => setCasesVersion((v) => v + 1)} />
       ) : current === 'tasks' ? (
-        <ComingSoon icon={<TaskListLtr24Regular />} title={t('nav.tasks')} heading={t('member.tasks.heading')} text={t('member.tasks.text')}>
+        <>
+          <PageHeader icon={<TaskListLtr24Regular />} title={t('nav.tasks')} description={t('todo.lead')} />
           <MicrosoftToDo me={me} getToken={getToken} onOpenPlan={(link) => { setPlanLink(link); setSection('plan') }} />
-        </ComingSoon>
+        </>
       ) : current === 'plan' ? (
         <Suspense fallback={<Spinner label={t('app.loading')} />}>
           <TeamCalendar key={me.id} me={me} getToken={getToken} deepLink={planLink} />
@@ -351,27 +354,54 @@ function Overview({ me, name, goTo, onOpenCasesFiltered, getToken, casesVersion 
   )
 }
 
-// What's ready for this person and what's still to come, from their real account state.
+function useGraphSetupStates(account) {
+  const sig = useSyncExternalStore(
+    subscribeGraphConnection,
+    () => `${isGraphFeatureConnected('tasks', account)}:${isGraphFeatureConnected('calendar', account)}`,
+  )
+  const [tasks, calendar] = sig.split(':')
+  return { tasks: tasks === 'true', calendar: calendar === 'true' }
+}
+
+// What's ready for this person and their live Microsoft 365 connections, from their real account state.
 function SetupCard({ me, wide }) {
   const t = useT()
+  const msal = useContext(MsalContext)
+  const account = msal?.instance?.getActiveAccount?.() ?? msal?.accounts?.[0] ?? null
+  const graphConnected = useGraphSetupStates(account)
   const approval = { active: 'done', pending: 'waiting', disabled: 'off' }[me.status]
   const isAdminAccount = me.role === 'admin'
   const placed = (me.teams ?? []).some((team) => team.kind === (me.role === 'manager' ? 'manager' : 'member'))
+  const graphStepState = (key) => {
+    if (me.status === 'disabled') return { state: 'off', text: t('member.setup.off') }
+    if (me.status === 'pending') return { state: 'waiting', text: t('member.setup.waiting') }
+    return graphConnected[key]
+      ? { state: 'done', text: t('member.setup.connected') }
+      : { state: 'not-connected', text: t('cal.notConnected') }
+  }
   const steps = isAdminAccount
     ? [
-      { key: 'signedIn', state: 'done' },
-      { key: 'approved', state: approval },
-      { key: 'adminAccess', state: approval },
+      { key: 'signedIn', state: 'done', text: t('member.setup.done') },
+      { key: 'approved', state: approval, text: t(`member.setup.${approval}`) },
+      { key: 'adminAccess', state: approval, text: t(`member.setup.${approval}`) },
     ]
     : [
-      { key: 'signedIn', state: 'done' },
-      { key: 'approved', state: approval },
-      { key: me.role === 'manager' ? 'teamManager' : 'team', state: placed ? 'done' : me.status === 'disabled' ? 'off' : 'waiting' },
-      { key: 'tasks', state: 'soon' },
-      { key: 'calendar', state: 'soon' },
+      { key: 'signedIn', state: 'done', text: t('member.setup.done') },
+      { key: 'approved', state: approval, text: t(`member.setup.${approval}`) },
+      {
+        key: me.role === 'manager' ? 'teamManager' : 'team',
+        state: placed ? 'done' : me.status === 'disabled' ? 'off' : 'waiting',
+        text: placed ? t('member.setup.done') : me.status === 'disabled' ? t('member.setup.off') : t('member.setup.waiting'),
+      },
+      { key: 'tasks', ...graphStepState('tasks') },
+      { key: 'calendar', ...graphStepState('calendar') },
     ]
-  const icon = { done: <CheckmarkCircle20Filled />, waiting: <Clock20Regular />, off: <DismissCircle20Regular />, soon: <Circle20Regular /> }
-  const label = { done: t('member.setup.done'), waiting: t('member.setup.waiting'), off: t('member.setup.off'), soon: t('member.soon') }
+  const icon = {
+    done: <CheckmarkCircle20Filled />,
+    waiting: <Clock20Regular />,
+    off: <DismissCircle20Regular />,
+    'not-connected': <Circle20Regular />,
+  }
 
   return (
     <section className={`panel member-side setup-card ${wide ? 'wide' : ''}`} aria-labelledby="setup-h">
@@ -384,25 +414,11 @@ function SetupCard({ me, wide }) {
           <li key={s.key} className={`setup-step ${s.state}`}>
             <span className="setup-icon" aria-hidden="true">{icon[s.state]}</span>
             <span className="setup-name">{t(`member.setup.${s.key}`)}</span>
-            <span className="setup-state">{label[s.state]}</span>
+            <span className="setup-state">{s.text}</span>
           </li>
         ))}
       </ol>
     </section>
-  )
-}
-
-function ComingSoon({ icon, title, heading, text, children }) {
-  const t = useT()
-  return (
-    <>
-      <PageHeader icon={icon} title={title} badge={<span className="hero-badge">{t('member.soon')}</span>} description={heading} />
-      {children}
-      <section className="panel coming-soon">
-        <span className="coming-icon" aria-hidden="true">{icon}</span>
-        <p className="muted">{text}</p>
-      </section>
-    </>
   )
 }
 

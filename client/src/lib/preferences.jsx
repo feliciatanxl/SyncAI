@@ -24,6 +24,11 @@ const SYNCAI_BRAND = {
 
 const syncLightTheme = {
   ...createLightTheme(SYNCAI_BRAND),
+  colorNeutralForeground3: '#546173',
+  colorNeutralForeground3Hover: '#475569',
+  colorNeutralForeground3Pressed: '#334155',
+  colorNeutralForeground3Selected: '#475569',
+  colorNeutralForeground4: '#546173',
   fontFamilyBase: '"Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif',
   fontFamilyMonospace: '"Cascadia Mono", "Consolas", ui-monospace, SFMono-Regular, monospace',
 }
