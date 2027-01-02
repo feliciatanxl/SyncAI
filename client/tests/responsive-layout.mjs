@@ -352,7 +352,13 @@ async function run() {
       }
     })
     await page.route('https://**/*', (route) => {
-      if (route.request().url().includes('graph.microsoft.com')) {
+      let hostname = ''
+      try {
+        hostname = new URL(route.request().url()).hostname
+      } catch {
+        hostname = ''
+      }
+      if (hostname === 'graph.microsoft.com') {
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ value: [] }) })
       }
       return route.abort()
