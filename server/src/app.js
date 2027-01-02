@@ -156,19 +156,116 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   const app = express()
   const planningAdvisor = createPlanningAdvisor({ assistant })
   const clientIpKey = (req) => ipKeyGenerator(req.ip || '127.0.0.1')
-  const makeLimiter = (limit, keyGenerator, windowMs = 15 * 60 * 1000, message = 'Too many requests. Wait a few minutes and try again.') => rateLimit({
-    windowMs,
-    limit,
+  const authResolutionCache = new WeakMap()
+
+  async function resolveRequestAuth(req) {
+    if (authResolutionCache.has(req)) return authResolutionCache.get(req)
+    const token = req.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
+    if (!token) {
+      const outcome = { ok: false, status: 401, code: 'auth_required', message: 'Sign in to continue.', diag: null }
+      authResolutionCache.set(req, outcome)
+      return outcome
+    }
+    let identity
+    try {
+      identity = await verifyToken(token)
+    } catch (err) {
+      const status = err?.status === 403 || err?.status === 503 ? err.status : 401
+      const code = err?.code || (status === 503 ? 'auth_service_unavailable' : 'token_invalid')
+      const message = err?.code && err?.message
+        ? err.message
+        : 'Your sign-in has expired or is not valid. Sign in again.'
+      const diag = err?.diagnostic || {
+        errorName: err?.name || 'Error',
+        errorCode: err?.code || err?.cause?.code || 'ERR_UNKNOWN',
+        claim: err?.claim || null,
+        reason: typeof err?.message === 'string' ? err.message.slice(0, 200) : 'verification_failed',
+      }
+      const outcome = { ok: false, status, code, message, diag }
+      authResolutionCache.set(req, outcome)
+      return outcome
+    }
+    try {
+      const user = await users.upsertFromToken(identity)
+      const outcome = { ok: true, user, identity, token }
+      authResolutionCache.set(req, outcome)
+      return outcome
+    } catch (err) {
+      const pgCode = err?.code || err?.cause?.code
+      if (DB_DOWN_CODES.has(pgCode) || /timeout|terminating connection|Connection terminated/i.test(err?.message || '')) {
+        const outcome = {
+          ok: false,
+          status: 503,
+          dbUnavailable: true,
+          code: 'database_unavailable',
+          message: 'SyncAI database is temporarily unavailable. Try again shortly.',
+          errorName: err?.name || 'Error',
+          errorCode: pgCode || 'DB_UNAVAILABLE',
+        }
+        authResolutionCache.set(req, outcome)
+        return outcome
+      }
+      const outcome = { ok: false, unexpectedErr: err }
+      authResolutionCache.set(req, outcome)
+      return outcome
+    }
+  }
+
+  const unauthIpLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: requestsPerWindow,
     standardHeaders: 'draft-8',
     legacyHeaders: false,
-    keyGenerator,
-    handler: (_req, res) => fail(res, 429, message),
+    keyGenerator: (req) => `unauth:${clientIpKey(req)}`,
+    skip: async (req) => {
+      if (req.path === '/health' || req.path === '/webhooks/whatsapp') return true
+      const outcome = await resolveRequestAuth(req)
+      if (outcome.ok || outcome.unexpectedErr || outcome.status === 503) return true
+      return false
+    },
+    handler: (_req, res) => fail(res, 429, 'Too many requests. Wait a few minutes and try again.'),
   })
-  const unauthIpLimit = makeLimiter(requestsPerWindow, (req) => `unauth:${clientIpKey(req)}`)
-  const userLimit = makeLimiter(userRequestsPerWindow, (req) => `user:${req.user.id}`)
-  const healthLimit = makeLimiter(healthPerWindow, (req) => `health:${clientIpKey(req)}`, 15 * 60 * 1000, 'Too many health check requests. Wait a few minutes and try again.')
-  const sseConnectLimit = makeLimiter(sseConnectPerWindow, (req) => `sse:${req.user.id}`, 15 * 60 * 1000, 'Too many live stream reconnections. Wait a few moments and try again.')
-  const webhookIpLimit = makeLimiter(Math.max(requestsPerWindow, 1200), (req) => `webhook:${clientIpKey(req)}`)
+  const userLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: userRequestsPerWindow,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    keyGenerator: (req) => `user:${req.user.id}`,
+    skip: async (req) => {
+      if (req.path === '/health' || req.path === '/webhooks/whatsapp' || req.path === '/whatsapp/stream') return true
+      const outcome = await resolveRequestAuth(req)
+      if (!outcome.ok) return true
+      req.user = outcome.user
+      req.identity = outcome.identity
+      req.planningAuth = { officerId: outcome.user.id, tenantId: outcome.identity.tenantId, assertion: outcome.token }
+      return false
+    },
+    handler: (_req, res) => fail(res, 429, 'Too many requests. Wait a few minutes and try again.'),
+  })
+  const healthLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: healthPerWindow,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    keyGenerator: (req) => `health:${clientIpKey(req)}`,
+    handler: (_req, res) => fail(res, 429, 'Too many health check requests. Wait a few minutes and try again.'),
+  })
+  const sseConnectLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: sseConnectPerWindow,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    keyGenerator: (req) => `sse:${req.user.id}`,
+    handler: (_req, res) => fail(res, 429, 'Too many live stream reconnections. Wait a few moments and try again.'),
+  })
+  const webhookIpLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: Math.max(requestsPerWindow, 1200),
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    keyGenerator: (req) => `webhook:${clientIpKey(req)}`,
+    handler: (_req, res) => fail(res, 429, 'Too many requests. Wait a few minutes and try again.'),
+  })
   const planningAiLimit = rateLimit({
     windowMs: 10 * 60 * 1000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false,
     keyGenerator: (req) => req.user.id,
@@ -208,57 +305,33 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   const DB_DOWN_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', '57P01', '57P02', '57P03', '08000', '08001', '08003', '08006'])
 
   async function authenticate(req, res, next) {
-    const token = req.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
-    if (!token) {
-      return unauthIpLimit(req, res, () => res.status(401).json({ code: 'auth_required', message: 'Sign in to continue.' }))
-    }
-    let identity
-    try {
-      identity = await verifyToken(token)
-    } catch (err) {
-      const status = err?.status === 403 || err?.status === 503 ? err.status : 401
-      const code = err?.code || (status === 503 ? 'auth_service_unavailable' : 'token_invalid')
-      const message = err?.code && err?.message
-        ? err.message
-        : 'Your sign-in has expired or is not valid. Sign in again.'
-      const diag = err?.diagnostic || {
-        errorName: err?.name || 'Error',
-        errorCode: err?.code || err?.cause?.code || 'ERR_UNKNOWN',
-        claim: err?.claim || null,
-        reason: typeof err?.message === 'string' ? err.message.slice(0, 200) : 'verification_failed',
-      }
-      console.warn('[auth] Token verification failed', JSON.stringify({
-        method: req.method,
-        path: req.path,
-        status,
-        code,
-        ...diag,
-      }))
-      if (status === 503) return res.status(status).json({ code, message })
-      return unauthIpLimit(req, res, () => res.status(status).json({ code, message }))
-    }
-    try {
-      req.user = await users.upsertFromToken(identity)
-    } catch (err) {
-      const pgCode = err?.code || err?.cause?.code
-      if (DB_DOWN_CODES.has(pgCode) || /timeout|terminating connection|Connection terminated/i.test(err?.message || '')) {
+    const outcome = await resolveRequestAuth(req)
+    if (outcome.unexpectedErr) throw outcome.unexpectedErr
+    if (!outcome.ok) {
+      if (outcome.dbUnavailable) {
         console.error('[auth] User upsert failed because PostgreSQL is unavailable', JSON.stringify({
           method: req.method,
           path: req.path,
-          errorName: err?.name || 'Error',
-          errorCode: pgCode || 'DB_UNAVAILABLE',
+          errorName: outcome.errorName,
+          errorCode: outcome.errorCode,
         }))
-        return res.status(503).json({
-          code: 'database_unavailable',
-          message: 'SyncAI database is temporarily unavailable. Try again shortly.',
-        })
+        return res.status(503).json({ code: outcome.code, message: outcome.message })
       }
-      throw err
+      if (outcome.diag) {
+        console.warn('[auth] Token verification failed', JSON.stringify({
+          method: req.method,
+          path: req.path,
+          status: outcome.status,
+          code: outcome.code,
+          ...outcome.diag,
+        }))
+      }
+      return res.status(outcome.status).json({ code: outcome.code, message: outcome.message })
     }
-    req.identity = identity
-    req.planningAuth = { officerId: req.user.id, tenantId: identity.tenantId, assertion: token }
-    const postAuthLimiter = req.path === '/whatsapp/stream' ? sseConnectLimit : userLimit
-    return postAuthLimiter(req, res, next)
+    req.user = outcome.user
+    req.identity = outcome.identity
+    req.planningAuth = { officerId: outcome.user.id, tenantId: outcome.identity.tenantId, assertion: outcome.token }
+    next()
   }
 
   // Approved, with one of the given roles. Checked on every request from the database, never from the browser.
@@ -278,6 +351,19 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
       res.status(503).json({ ok: false, db: 'down' })
     }
   })
+
+  // Meta WhatsApp webhooks: never require Entra ID user auth; strictly verify token / HMAC-SHA256 over raw body.
+  api.use('/webhooks/whatsapp', webhookIpLimit)
+  mountWhatsAppWebhookRoutes(api, {
+    whatsapp,
+    processWebhook: cases ? (parsed) => cases.processWebhookPayload(parsed) : null,
+    fail,
+  })
+
+  // Rate limit unauthenticated/failed-auth traffic by IP, then verified authenticated traffic by req.user.id
+  // directly inside Express's router chain before all protected routes.
+  api.use(unauthIpLimit)
+  api.use(userLimit)
 
   // Pending and disabled accounts can still load their own account status.
   const ownRecord = async (user) => ({ ...user, teams: await users.teamsOf(user.id) })
@@ -832,7 +918,7 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     if (!cases?.verifyWhatsAppConnection) return fail(res, 503, 'The case service is not available.')
     res.json(await cases.verifyWhatsAppConnection(req.user, { whatsappSync }))
   })
-  api.get('/whatsapp/stream', authenticate, allow('manager', 'member'), (req, res) => {
+  api.get('/whatsapp/stream', authenticate, allow('manager', 'member'), sseConnectLimit, (req, res) => {
     if (!whatsappSync || !cases) return fail(res, 503, 'Live WhatsApp stream is not available.')
     return whatsappSync.subscribe(req, res)
   })
@@ -1055,14 +1141,6 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     res.status(201).json(await cases.logCommunicationAction(req.user, req.params.id, req.body))
   })
 
-  // Meta WhatsApp webhooks: never require Entra ID user auth; strictly verify token / HMAC-SHA256 over raw body.
-  api.use('/webhooks/whatsapp', webhookIpLimit)
-  mountWhatsAppWebhookRoutes(api, {
-    whatsapp,
-    processWebhook: cases ? (parsed) => cases.processWebhookPayload(parsed) : null,
-    fail,
-  })
-
   // Approvals and reassignment have no backend workflow yet: refused plainly, never simulated.
   const notYet = (what) => (_req, res) => res.status(501).json({ message: `${what} is not available yet.`, code: 'not_available' })
   api.post('/cases/:id/request/decision', ...caseAccess, notYet('Deciding case requests'))
@@ -1081,9 +1159,6 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     const receipt = UUID.test(req.params.id) && await emailIntake.get(req.user, req.params.id)
     return receipt ? res.json(receipt) : fail(res, 404, 'Intake item not found.')
   })
-
-  // Apply unauthenticated IP protection to any unmatched API route or wrong-method probe before 405/404.
-  api.use(unauthIpLimit)
 
   // A known path with the wrong method is 405 with an Allow header, not 404. Registered after every route.
   for (const [path, methods] of Object.entries(ALLOWED_METHODS)) {
