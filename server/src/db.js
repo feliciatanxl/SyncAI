@@ -354,9 +354,10 @@ export async function verifySchema(pool, registry = MIGRATIONS) {
     `SELECT t FROM unnest($1::text[]) AS t WHERE current_schema() IS NULL OR to_regclass(format('%I.%I', current_schema(), t)) IS NULL`, [REQUIRED_TABLES],
   )).rows.map((r) => r.t)
   const columns = (await pool.query(
-    `SELECT r.t || '.' || r.c AS col FROM unnest($1::text[], $2::text[]) AS r(t, c)
+    `SELECT r.t || '.' || r.c AS col FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS r(t, c, ord)
      WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns
-                       WHERE table_schema = current_schema() AND table_name = r.t AND column_name = r.c)`,
+                       WHERE table_schema = current_schema() AND table_name = r.t AND column_name = r.c)
+     ORDER BY r.ord`,
     [REQUIRED_COLUMNS.map((x) => x[0]), REQUIRED_COLUMNS.map((x) => x[1])],
   )).rows.map((r) => r.col)
   const recordedRows = !tables.includes('schema_migrations')

@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FluentProvider, webDarkTheme, webLightTheme } from '@fluentui/react-components'
 import { PreferencesContext } from '../lib/i18n.js'
+import MyTeam from '../components/MyTeam.jsx'
+import { graphRequest, resetGraphConnectionState } from '../lib/graph.js'
 import CaseActionCentre from '../features/cases/CaseActionCentre.jsx'
 import { CASE_STRINGS } from '../features/cases/caseStrings.js'
 import MemberPortal from './MemberPortal.jsx'
@@ -375,5 +379,122 @@ describe('Enterprise UI refinements (Unmatched Banner, Workload KPI Grid, Overla
     expect(document.querySelector('[role="dialog"].case-details-dialog')).toBeNull()
     expect(document.querySelector(`input[aria-label="${en['cases.search']}"]`).value).toBe('corridor')
     expect(document.querySelector('tbody').textContent).toContain('CAS-2026-302')
+  })
+
+  it('QA-13: shows live Microsoft To Do and Outlook connection states without Coming soon labels', async () => {
+    resetGraphConnectionState()
+    globalThis.fetch = vi.fn(async (url) => {
+      const target = String(url)
+      if (target.startsWith('https://graph.microsoft.com/v1.0/me/todo/')) {
+        return new Response(JSON.stringify({ value: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (target.startsWith('/api/notifications')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (target.startsWith('/api/cases')) {
+        return new Response(JSON.stringify({
+          cases: [], archivedCount: 0, cancelledCount: 0, unmatchedWhatsappCount: 0,
+          officers, managedOfficerIds: ['u1', 'm1'], teams, categories: [],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (target.startsWith('/api/planning/calendar')) {
+        return new Response(JSON.stringify({ assignments: [], fixedHistory: [], accepted: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } })
+    })
+
+    await renderNode(
+      <MemberPortal
+        me={member}
+        photo={null}
+        chat={[[], () => {}]}
+        tenantId="tenant-1"
+        getToken={async () => 'tok'}
+        onSignOut={() => {}}
+        onSwitchAccount={() => {}}
+      />,
+    )
+
+    const setupText = () => document.querySelector('.setup-card')?.textContent || ''
+    expect(setupText()).not.toContain('Coming soon')
+    expect(setupText()).toContain('Microsoft To Do')
+    expect(setupText()).toContain('Outlook Calendar')
+    expect(setupText()).toContain('Not connected')
+
+    // Connecting To Do via Microsoft Graph updates SetupCard state live without reloading
+    await act(async () => {
+      await graphRequest('/me/todo/lists', { getToken: async () => 'graph-tok' })
+    })
+    expect(setupText()).toContain('Connected')
+
+    // Opening My tasks shows MicrosoftToDo directly without any Coming soon badge or placeholder section
+    await act(async () => byText('nav button', 'My tasks').click())
+    expect(document.body.textContent).not.toContain('Coming soon')
+    expect(document.querySelector('.coming-soon')).toBeNull()
+    expect(document.querySelector('.todo-panel')).toBeTruthy()
+    resetGraphConnectionState()
+  })
+
+  it('QA-20 & QA-21: wraps Tamil MyTeam badges cleanly and ensures light-theme muted text contrast >= 4.5:1', async () => {
+    globalThis.fetch = vi.fn(async (url) => {
+      const target = String(url)
+      if (target === '/api/my-teams') {
+        return new Response(JSON.stringify([{
+          id: 'tm1',
+          name: 'Zone A',
+          members: [{ id: 'u1', displayName: 'Officer One', email: 'off@em.sg', role: 'member', status: 'active', lastActiveAt: null }],
+        }]), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (target.startsWith('/api/cases')) {
+        return new Response(JSON.stringify({
+          cases: [1, 2, 3, 4].map((i) => ({
+            id: `c-${i}`,
+            number: `CAS-2026-90${i}`,
+            title: `Overdue item ${i}`,
+            stage: 'in_progress',
+            urgency: 'high',
+            ownerId: 'u1',
+            teamId: 'tm1',
+            deadline: past(i),
+            archivedAt: null,
+            cancelledAt: null,
+          })),
+          managedOfficerIds: ['u1', 'm1'],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    unmount()
+    el = document.createElement('div')
+    document.body.append(el)
+    root = createRoot(el)
+    await act(async () => {
+      root.render(
+        <PreferencesContext.Provider value={{ language: 'ta' }}>
+          <FluentProvider theme={webLightTheme}>
+            <MyTeam me={manager} getToken={async () => 'tok'} />
+          </FluentProvider>
+        </PreferencesContext.Provider>,
+      )
+    })
+
+    expect(document.body.textContent).toContain('4 செயல்பாட்டில் · 4 காலாவதியானது')
+    const siteCss = readFileSync(resolve(process.cwd(), 'src/styles/site.css'), 'utf8')
+    expect(siteCss).toMatch(/\.managed-team-person-meta \.fui-Badge[\s\S]*white-space:\s*normal/)
+
+    const tokensCss = readFileSync(resolve(process.cwd(), 'src/styles/tokens.css'), 'utf8')
+    const mutedMatch = tokensCss.match(/--sync-text-muted:\s*(#[0-9A-Fa-f]{6})/)
+    expect(mutedMatch).toBeTruthy()
+    const mutedHex = mutedMatch[1]
+    const lum = (hex) => {
+      const [r, g, b] = hex.slice(1).match(/../g).map((h) => parseInt(h, 16) / 255)
+        .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    const contrast = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05)
+    for (const lightSurface of ['#FFFFFF', '#F8FAFC', '#F5F7FA', '#F1F5F9', '#EFF6FC']) {
+      expect(contrast(mutedHex, lightSurface), `${mutedHex} on ${lightSurface}`).toBeGreaterThanOrEqual(4.5)
+    }
   })
 })

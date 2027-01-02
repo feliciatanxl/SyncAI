@@ -1,5 +1,5 @@
 import express from 'express'
-import { rateLimit } from 'express-rate-limit'
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit'
 import { ACTIONS } from './activity.js'
 import { UUID, calendarRange, dutyChange, dutyInput, ownTaskBatch, ownTaskChange } from './duties.js'
 import { emailIntakeReceiver } from './emailIntake.js'
@@ -22,6 +22,14 @@ const ROLES = ['admin', 'manager', 'member']
 const STATUSES = ['pending', 'active', 'disabled']
 
 const fail = (res, status, message) => res.status(status).json({ message })
+
+// Restricts Express `trust proxy` to a bounded non-negative proxy hop count (0 = direct, 1 = Railway Edge,
+// 2 = Railway Edge + Caddy) so boolean `true` or spoofed headers can never bypass per-client IP extraction.
+export function normalizeTrustProxy(value) {
+  if (typeof value === 'boolean' || value === null || value === undefined || value === '') return 0
+  const hops = typeof value === 'number' ? value : /^\d+$/.test(String(value).trim()) ? Number(String(value).trim()) : NaN
+  return Number.isInteger(hops) && hops >= 0 && hops <= 10 ? hops : 0
+}
 
 // Ends a streamed Ask SyncAI answer that broke off part-way (a character no answer contains).
 export const STREAM_ERROR = '\u0000'
@@ -138,21 +146,133 @@ const ALLOWED_METHODS = {
   '/notifications/read': ['POST'],
 }
 
-// `requestsPerWindow` is per IP address over 15 minutes; every API call checks a token and may write to the database.
-// `trustProxy` is how many proxies sit in front (1 behind Railway Edge directly; 2 behind Railway Edge + Caddy), so the rate limit sees each person's real IP.
-// `cases` is the Case Action Centre store (see cases.js); without one the case routes answer 503.
-// `assistant` answers Ask SyncAI questions (see assistant.js); without one the route answers 503.
+// `requestsPerWindow` caps unauthenticated/failed-auth traffic per IP (15m), while verified authenticated users each
+// receive their own `userRequestsPerWindow` bucket so staff sharing office/campus Wi-Fi NAT do not exhaust each other.
+// `/api/health` and `/api/whatsapp/stream` use separate isolated buckets; AI and outbound WhatsApp keep tighter per-user limits.
 export function createApp({ verifyToken, users, duties, cases = null, emailIntake = null, emailIntakePerMinute,
-  requestsPerWindow = 300, trustProxy = 0, assistant = null, assistantPerWindow = 30, whatsapp = null, whatsappPerWindow = 60, whatsappSync = null, readEmailSource = createEmailSourceReader() }) {
+  requestsPerWindow = 300, userRequestsPerWindow = 1000, healthPerWindow = 1200, sseConnectPerWindow = 120,
+  trustProxy = 0, assistant = null, assistantPerWindow = 30, whatsapp = null, whatsappPerWindow = 60,
+  whatsappSync = null, readEmailSource = createEmailSourceReader() }) {
   const app = express()
   const planningAdvisor = createPlanningAdvisor({ assistant })
+  const clientIpKey = (req) => ipKeyGenerator(req.ip || '127.0.0.1')
+  const authResolutionCache = new WeakMap()
+
+  async function resolveRequestAuth(req) {
+    if (authResolutionCache.has(req)) return authResolutionCache.get(req)
+    const token = req.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
+    if (!token) {
+      const outcome = { ok: false, status: 401, code: 'auth_required', message: 'Sign in to continue.', diag: null }
+      authResolutionCache.set(req, outcome)
+      return outcome
+    }
+    let identity
+    try {
+      identity = await verifyToken(token)
+    } catch (err) {
+      const status = err?.status === 403 || err?.status === 503 ? err.status : 401
+      const code = err?.code || (status === 503 ? 'auth_service_unavailable' : 'token_invalid')
+      const message = err?.code && err?.message
+        ? err.message
+        : 'Your sign-in has expired or is not valid. Sign in again.'
+      const diag = err?.diagnostic || {
+        errorName: err?.name || 'Error',
+        errorCode: err?.code || err?.cause?.code || 'ERR_UNKNOWN',
+        claim: err?.claim || null,
+        reason: typeof err?.message === 'string' ? err.message.slice(0, 200) : 'verification_failed',
+      }
+      const outcome = { ok: false, status, code, message, diag }
+      authResolutionCache.set(req, outcome)
+      return outcome
+    }
+    try {
+      const user = await users.upsertFromToken(identity)
+      const outcome = { ok: true, user, identity, token }
+      authResolutionCache.set(req, outcome)
+      return outcome
+    } catch (err) {
+      const pgCode = err?.code || err?.cause?.code
+      if (DB_DOWN_CODES.has(pgCode) || /timeout|terminating connection|Connection terminated/i.test(err?.message || '')) {
+        const outcome = {
+          ok: false,
+          status: 503,
+          dbUnavailable: true,
+          code: 'database_unavailable',
+          message: 'SyncAI database is temporarily unavailable. Try again shortly.',
+          errorName: err?.name || 'Error',
+          errorCode: pgCode || 'DB_UNAVAILABLE',
+        }
+        authResolutionCache.set(req, outcome)
+        return outcome
+      }
+      const outcome = { ok: false, unexpectedErr: err }
+      authResolutionCache.set(req, outcome)
+      return outcome
+    }
+  }
+
+  const unauthIpLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: requestsPerWindow,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    keyGenerator: (req) => `unauth:${clientIpKey(req)}`,
+    skip: async (req) => {
+      if (req.path === '/health' || req.path === '/webhooks/whatsapp') return true
+      const outcome = await resolveRequestAuth(req)
+      if (outcome.ok || outcome.unexpectedErr || outcome.status === 503) return true
+      return false
+    },
+    handler: (_req, res) => fail(res, 429, 'Too many requests. Wait a few minutes and try again.'),
+  })
+  const userLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: userRequestsPerWindow,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    keyGenerator: (req) => `user:${req.user.id}`,
+    skip: async (req) => {
+      if (req.path === '/health' || req.path === '/webhooks/whatsapp' || req.path === '/whatsapp/stream') return true
+      const outcome = await resolveRequestAuth(req)
+      if (!outcome.ok) return true
+      req.user = outcome.user
+      req.identity = outcome.identity
+      req.planningAuth = { officerId: outcome.user.id, tenantId: outcome.identity.tenantId, assertion: outcome.token }
+      return false
+    },
+    handler: (_req, res) => fail(res, 429, 'Too many requests. Wait a few minutes and try again.'),
+  })
+  const healthLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: healthPerWindow,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    keyGenerator: (req) => `health:${clientIpKey(req)}`,
+    handler: (_req, res) => fail(res, 429, 'Too many health check requests. Wait a few minutes and try again.'),
+  })
+  const sseConnectLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: sseConnectPerWindow,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    keyGenerator: (req) => `sse:${req.user.id}`,
+    handler: (_req, res) => fail(res, 429, 'Too many live stream reconnections. Wait a few moments and try again.'),
+  })
+  const webhookIpLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: Math.max(requestsPerWindow, 1200),
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    keyGenerator: (req) => `webhook:${clientIpKey(req)}`,
+    handler: (_req, res) => fail(res, 429, 'Too many requests. Wait a few minutes and try again.'),
+  })
   const planningAiLimit = rateLimit({
     windowMs: 10 * 60 * 1000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false,
     keyGenerator: (req) => req.user.id,
     handler: (_req, res) => res.status(429).json({ status: 'busy', message: 'AI review is busy. The schedule remains available.' }),
   })
   app.disable('x-powered-by')
-  app.set('trust proxy', trustProxy)
+  app.set('trust proxy', normalizeTrustProxy(trustProxy))
 
   // The API only ever returns JSON about people: never cache it, never sniff it, never frame it, never leak the URL.
   app.use((_req, res, next) => {
@@ -167,16 +287,6 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     })
     next()
   })
-  app.use(
-    '/api',
-    rateLimit({
-      windowMs: 15 * 60 * 1000,
-      limit: requestsPerWindow,
-      standardHeaders: 'draft-8',
-      legacyHeaders: false,
-      handler: (_req, res) => fail(res, 429, 'Too many requests. Wait a few minutes and try again.'),
-    }),
-  )
   // Integration credentials are checked before parsing the smaller integration payload.
   app.post('/api/integrations/email-intake', ...emailIntakeReceiver(emailIntake, emailIntakePerMinute))
   // Writes only accept JSON (except case evidence upload routes which accept multipart/form-data).
@@ -195,54 +305,32 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   const DB_DOWN_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', '57P01', '57P02', '57P03', '08000', '08001', '08003', '08006'])
 
   async function authenticate(req, res, next) {
-    const token = req.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
-    if (!token) {
-      return res.status(401).json({ code: 'auth_required', message: 'Sign in to continue.' })
-    }
-    let identity
-    try {
-      identity = await verifyToken(token)
-    } catch (err) {
-      const status = err?.status === 403 || err?.status === 503 ? err.status : 401
-      const code = err?.code || (status === 503 ? 'auth_service_unavailable' : 'token_invalid')
-      const message = err?.code && err?.message
-        ? err.message
-        : 'Your sign-in has expired or is not valid. Sign in again.'
-      const diag = err?.diagnostic || {
-        errorName: err?.name || 'Error',
-        errorCode: err?.code || err?.cause?.code || 'ERR_UNKNOWN',
-        claim: err?.claim || null,
-        reason: typeof err?.message === 'string' ? err.message.slice(0, 200) : 'verification_failed',
-      }
-      console.warn('[auth] Token verification failed', JSON.stringify({
-        method: req.method,
-        path: req.path,
-        status,
-        code,
-        ...diag,
-      }))
-      return res.status(status).json({ code, message })
-    }
-    try {
-      req.user = await users.upsertFromToken(identity)
-    } catch (err) {
-      const pgCode = err?.code || err?.cause?.code
-      if (DB_DOWN_CODES.has(pgCode) || /timeout|terminating connection|Connection terminated/i.test(err?.message || '')) {
+    const outcome = await resolveRequestAuth(req)
+    if (outcome.unexpectedErr) throw outcome.unexpectedErr
+    if (!outcome.ok) {
+      if (outcome.dbUnavailable) {
         console.error('[auth] User upsert failed because PostgreSQL is unavailable', JSON.stringify({
           method: req.method,
           path: req.path,
-          errorName: err?.name || 'Error',
-          errorCode: pgCode || 'DB_UNAVAILABLE',
+          errorName: outcome.errorName,
+          errorCode: outcome.errorCode,
         }))
-        return res.status(503).json({
-          code: 'database_unavailable',
-          message: 'SyncAI database is temporarily unavailable. Try again shortly.',
-        })
+        return res.status(503).json({ code: outcome.code, message: outcome.message })
       }
-      throw err
+      if (outcome.diag) {
+        console.warn('[auth] Token verification failed', JSON.stringify({
+          method: req.method,
+          path: req.path,
+          status: outcome.status,
+          code: outcome.code,
+          ...outcome.diag,
+        }))
+      }
+      return res.status(outcome.status).json({ code: outcome.code, message: outcome.message })
     }
-    req.identity = identity
-    req.planningAuth = { officerId: req.user.id, tenantId: identity.tenantId, assertion: token }
+    req.user = outcome.user
+    req.identity = outcome.identity
+    req.planningAuth = { officerId: outcome.user.id, tenantId: outcome.identity.tenantId, assertion: outcome.token }
     next()
   }
 
@@ -255,7 +343,7 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
 
   const api = express.Router()
 
-  api.get('/health', async (_req, res) => {
+  api.get('/health', healthLimit, async (_req, res) => {
     try {
       await users.ping()
       res.json({ ok: true, db: 'up' })
@@ -263,6 +351,19 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
       res.status(503).json({ ok: false, db: 'down' })
     }
   })
+
+  // Meta WhatsApp webhooks: never require Entra ID user auth; strictly verify token / HMAC-SHA256 over raw body.
+  api.use('/webhooks/whatsapp', webhookIpLimit)
+  mountWhatsAppWebhookRoutes(api, {
+    whatsapp,
+    processWebhook: cases ? (parsed) => cases.processWebhookPayload(parsed) : null,
+    fail,
+  })
+
+  // Rate limit unauthenticated/failed-auth traffic by IP, then verified authenticated traffic by req.user.id
+  // directly inside Express's router chain before all protected routes.
+  api.use(unauthIpLimit)
+  api.use(userLimit)
 
   // Pending and disabled accounts can still load their own account status.
   const ownRecord = async (user) => ({ ...user, teams: await users.teamsOf(user.id) })
@@ -817,7 +918,7 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     if (!cases?.verifyWhatsAppConnection) return fail(res, 503, 'The case service is not available.')
     res.json(await cases.verifyWhatsAppConnection(req.user, { whatsappSync }))
   })
-  api.get('/whatsapp/stream', authenticate, allow('manager', 'member'), (req, res) => {
+  api.get('/whatsapp/stream', authenticate, allow('manager', 'member'), sseConnectLimit, (req, res) => {
     if (!whatsappSync || !cases) return fail(res, 503, 'Live WhatsApp stream is not available.')
     return whatsappSync.subscribe(req, res)
   })
@@ -1040,13 +1141,6 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
     res.status(201).json(await cases.logCommunicationAction(req.user, req.params.id, req.body))
   })
 
-  // Meta WhatsApp webhooks: never require Entra ID user auth; strictly verify token / HMAC-SHA256 over raw body.
-  mountWhatsAppWebhookRoutes(api, {
-    whatsapp,
-    processWebhook: cases ? (parsed) => cases.processWebhookPayload(parsed) : null,
-    fail,
-  })
-
   // Approvals and reassignment have no backend workflow yet: refused plainly, never simulated.
   const notYet = (what) => (_req, res) => res.status(501).json({ message: `${what} is not available yet.`, code: 'not_available' })
   api.post('/cases/:id/request/decision', ...caseAccess, notYet('Deciding case requests'))
@@ -1075,7 +1169,7 @@ export function createApp({ verifyToken, users, duties, cases = null, emailIntak
   }
 
   app.use('/api', api)
-  app.use((_req, res) => fail(res, 404, 'Not found.'))
+  app.use(unauthIpLimit, (_req, res) => fail(res, 404, 'Not found.'))
   app.use((err, req, res, _next) => {
     // Broken team rules carry a code the app translates into the person's language.
     if (err.expose && err.code) return res.status(err.status).json({ message: err.message, code: err.code, ...err.extra })

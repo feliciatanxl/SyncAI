@@ -21,7 +21,7 @@
 
   --sync-text: #1F2937;
   --sync-text-secondary: #475569;
-  --sync-text-muted: #64748B;
+  --sync-text-muted: #546173;
 
   --sync-border: #E2E8F0;
   --sync-border-strong: #CBD5E1;
@@ -127,6 +127,7 @@
   --colorNeutralForeground1: var(--sync-text);
   --colorNeutralForeground2: var(--sync-text-secondary);
   --colorNeutralForeground3: var(--sync-text-muted);
+  --colorNeutralForeground4: var(--sync-text-muted);
   --colorNeutralStroke1: var(--sync-border-strong);
   --colorNeutralStroke2: var(--sync-border);
   --colorBrandBackground: var(--sync-primary);
@@ -150,6 +151,7 @@
   --colorNeutralForeground1: var(--sync-text);
   --colorNeutralForeground2: var(--sync-text-secondary);
   --colorNeutralForeground3: var(--sync-text-muted);
+  --colorNeutralForeground4: var(--sync-text-muted);
   --colorNeutralStroke1: var(--sync-border-strong);
   --colorNeutralStroke2: var(--sync-border);
   --colorBrandBackground2: var(--sync-primary-tint);
